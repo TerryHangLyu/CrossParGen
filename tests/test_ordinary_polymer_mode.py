@@ -354,6 +354,8 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
 
     def fake_first_relax(target: Path, **kwargs):
         assert kwargs["execute"] is True
+        assert kwargs["ntomp"] == 12
+        assert kwargs["lammps_ranks"] == 12
         assert kwargs["initial_cleanup_contract"].profile.value == "initial_packed_source"
         assert kwargs["initial_cleanup_contract"].expected_component_count == 10
         workdir = target / "first_dry_relaxation"
@@ -374,24 +376,25 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
         "probe_lammps_acceleration",
         lambda *_args, **_kwargs: {"available": True},
     )
-    monkeypatch.setattr(
-        dry2d,
-        "select_lammps_acceleration",
-        lambda *_args, **_kwargs: {"accepted": True, "selected": "cpu"},
-    )
-    monkeypatch.setattr(
-        dry2d,
-        "run_cleanup_profile",
-        lambda _target, **kwargs: {
+    def fake_acceleration(*_args, **kwargs):
+        assert kwargs["cpu_ranks"] == 12
+        return {"accepted": True, "selected": "cpu"}
+
+    monkeypatch.setattr(dry2d, "select_lammps_acceleration", fake_acceleration)
+
+    def fake_cleanup(_target, **kwargs):
+        assert kwargs["ntomp"] == 12
+        assert kwargs["lammps_ranks"] == 12
+        return {
             "accepted": True,
             "final_structure": str(kwargs["source_gro"]),
             "final_topology": str(kwargs["source_topology"]),
-        },
-    )
-    monkeypatch.setattr(
-        final_annealing,
-        "run_non_crosslinked_final_annealing",
-        lambda _target, **kwargs: {
+        }
+
+    monkeypatch.setattr(dry2d, "run_cleanup_profile", fake_cleanup)
+    def fake_final_annealing(_target, **kwargs):
+        assert kwargs["options"]["ntomp"] == 12
+        return {
             "accepted": True,
             "final_structure": str(
                 package / "first_dry_relaxation" / "first_dry_post_em.gro"
@@ -399,7 +402,12 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
             "final_topology": str(
                 package / "first_dry_relaxation" / "topol.top"
             ),
-        },
+        }
+
+    monkeypatch.setattr(
+        final_annealing,
+        "run_non_crosslinked_final_annealing",
+        fake_final_annealing,
     )
 
     def forbidden(*_args, **_kwargs):
@@ -421,6 +429,8 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
         execute_cleanup=True,
         execute_formal_annealing=True,
         anneal_until_energy_saturated=True,
+        gromacs_ntomp=12,
+        lammps_ranks=12,
     )
 
     assert result["accepted"] is True
@@ -431,6 +441,8 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
         "mpiexec": True,
     }
     assert result["source_cleanup"]["accepted"] is True
+    assert result["runtime_resources"]["effective_gromacs_ntomp"] == 12
+    assert result["runtime_resources"]["effective_lammps_ranks"] == 12
 
 
 def test_auto_resp_materializes_requested_ordinary_chain(

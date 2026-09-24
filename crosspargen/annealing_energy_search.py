@@ -287,6 +287,9 @@ def _normalized_scientific_configuration(config: dict[str, Any]) -> dict[str, An
     """Remove executable-discovery session metadata from a run configuration."""
 
     normalized = {**config}
+    # Thread count and executable-discovery details are runtime choices, not
+    # physical inputs. They may change while continuing a compatible checkpoint.
+    normalized.pop("ntomp", None)
     gromacs = normalized.get("gromacs")
     if isinstance(gromacs, dict):
         normalized["gromacs"] = {
@@ -462,8 +465,13 @@ def run_annealing_energy_search(
                     "Existing annealing-energy search has different configuration; "
                     "use a new --run-dir."
                 )
+            ntomp_changed = existing.get("configuration", {}).get("ntomp") != (
+                configuration.get("ntomp")
+            )
             migration_reason = (
-                "runtime_discovery_metadata_changed"
+                "runtime_resources_changed"
+                if same_scientific_configuration and ntomp_changed
+                else "runtime_discovery_metadata_changed"
                 if same_scientific_configuration
                 else "failed_high_temperature_2fs_phase_reduced_to_1fs"
             )
@@ -476,6 +484,11 @@ def run_annealing_energy_search(
                     "current_phase_schedule": configuration["phase_schedule"],
                     "previous_gromacs": existing["configuration"].get("gromacs"),
                     "current_gromacs": configuration.get("gromacs"),
+                    "previous_gromacs_ntomp": existing["configuration"].get("ntomp"),
+                    "current_gromacs_ntomp": configuration.get("ntomp"),
+                    "checkpoint_physical_inputs_compatible": bool(
+                        same_scientific_configuration
+                    ),
                     "completed_cycle_records_preserved": [
                         int(row["cycle"]) for row in existing_records
                     ],

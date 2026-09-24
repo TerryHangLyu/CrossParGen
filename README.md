@@ -109,6 +109,16 @@ and `--mpiexec-command` remain available as expert overrides. See
 `docs/install_gpu_nvidia.md` for the dependency boundary and verification
 details.
 
+Build CPU resources are explicit and independent: `--gromacs-ntomp N` applies
+`-ntmpi 1 -ntomp N` to every GROMACS relaxation, cleanup, formal annealing,
+adaptive annealing, resume, and fallback stage; `--lammps-ranks N` applies
+`N` MPI ranks with one thread per rank to every multi-rank LAMMPS stage. Both
+default to 8. The historical `--annealing-ntomp` spelling remains an alias for
+`--gromacs-ntomp`; conflicting values are rejected. Requests larger than the
+current taskset/cpuset's distinct physical-core allocation fail before MD.
+Each build writes `runtime_resources.json` with requested/effective settings,
+the parent CPU set, executed MD commands, and LAMMPS rank-affinity evidence.
+
 CPU LAMMPS stages use one MPI rank per selected physical core. CrossParGen
 derives the eligible CPUs from the current process affinity (or the optional
 `CROSSPARGEN_CPU_IDS`/`CPU_CORES` reservation), removes inherited OpenMP
@@ -212,6 +222,7 @@ crosspargen dry2d-build \
   --run-dir ./runs/181_dry2d \
   --chains 10 --cus-per-chain 150 --crosslinks 120 \
   --box-height-nm 10 --candidate-count 2 \
+  --gromacs-ntomp 12 --lammps-ranks 12 \
   --execute-topology --execute-cleanup --execute-formal-annealing
 
 crosspargen bulk3d-build \
@@ -219,6 +230,7 @@ crosspargen bulk3d-build \
   --run-dir ./runs/181_bulk3d \
   --chains 20 --cus-per-chain 150 --crosslinks 240 \
   --box-nm 30.654 30.654 30.654 --candidate-count 1 \
+  --gromacs-ntomp 12 --lammps-ranks 12 \
   --execute-topology --execute-cleanup --execute-formal-annealing
 ```
 

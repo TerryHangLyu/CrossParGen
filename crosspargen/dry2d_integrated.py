@@ -29,6 +29,7 @@ from .lammps_acceleration import (
     probe_lammps_acceleration,
     select_lammps_acceleration,
 )
+from .runtime_resources import validate_build_resources
 from .polyconf_dry_builder import (
     DEFAULT_PACKING_MAXIMUM_TRIALS_PER_CHAIN,
     DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM,
@@ -820,6 +821,7 @@ def write_first_relaxation_plan(
     mpiexec_command: str = "mpiexec",
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_ranks: int = 8,
     geometry_mode: str = "dry_2d_membrane",
     target_box_height_nm: float | None = None,
 ) -> dict[str, Any]:
@@ -866,6 +868,12 @@ def write_first_relaxation_plan(
             "dry_2d_crosslink_script first dry relaxation: GROMACS EM, "
             "annealing, atom-wise wrapping before crosslink selection"
         ),
+        "runtime_resources": {
+            "gromacs_ntmpi": 1,
+            "gromacs_ntomp": ntomp,
+            "lammps_ranks": lammps_ranks,
+            "lammps_threads_per_rank": 1,
+        },
     }
     input_pdb = (
         Path(str(unlinked_audit.get("pdb", ""))).resolve()
@@ -1274,6 +1282,7 @@ def write_first_relaxation_plan(
             mpiexec_command=mpiexec_command,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_ranks=lammps_ranks,
             stage_label=f"pre_anneal_{initial_cleanup_contract.profile.value}",
             pbc_dimensions="xyz" if bulk3d_mode else "xy",
             target_box_height_nm=(
@@ -4123,6 +4132,8 @@ def run_formal_post_crosslink_annealing(
     workdir = package_dir / "formal_annealing"
     workdir.mkdir(parents=True, exist_ok=True)
     schedule = {
+        "gromacs_ntmpi": 1,
+        "gromacs_ntomp": ntomp,
         "dt_ps": 0.001,
         "nsteps": 11000000,
         "total_time_ns": 11.0,
@@ -4910,6 +4921,8 @@ def run_formal_post_crosslink_bulk3d_annealing(
     shutil.copy2(em_source, workdir / "formal_em.mdp")
     shutil.copy2(anneal_source, workdir / "formal_annealing.mdp")
     schedule = {
+        "gromacs_ntmpi": 1,
+        "gromacs_ntomp": ntomp,
         "dt_ps": 0.001,
         "nsteps": 11000000,
         "total_time_ns": 11.0,
@@ -5794,6 +5807,96 @@ def _reuse_completed_candidate(
     return existing
 
 
+def _runtime_command_provenance(
+    package_dir: Path, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Collect executed MD commands and rank-affinity evidence into one audit."""
+    gromacs: list[list[str]] = []
+    lammps: list[list[str]] = []
+    mpiexec: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for child in value.values():
+                visit(child)
+            return
+        if isinstance(value, list):
+            if value and all(isinstance(item, str) for item in value):
+                command = [str(item) for item in value]
+                key = tuple(command)
+                if key not in seen:
+                    seen.add(key)
+                    basenames = [Path(item).name for item in command]
+                    if "mdrun" in command:
+                        gromacs.append(command)
+                    if any(name.startswith("lmp") for name in basenames):
+                        lammps.append(command)
+                    if basenames and basenames[0] in {"mpiexec", "mpirun", "orterun"}:
+                        mpiexec.append(command)
+            else:
+                for child in value:
+                    visit(child)
+
+    visit(payload)
+    affinity_audits: list[dict[str, Any]] = []
+    candidates = sorted(package_dir.rglob("*affinity_audit.json"))
+    candidates.extend(sorted(package_dir.rglob("lammps_stage_audit.json")))
+    for path in dict.fromkeys(candidates):
+        try:
+            record = read_json(path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        affinity = record.get("affinity_audit", record)
+        records = affinity.get("records", []) if isinstance(affinity, dict) else []
+        if not records and not (
+            isinstance(affinity, dict)
+            and ("selected_cpu_ids" in affinity or "observed_cpu_ids" in affinity)
+        ):
+            continue
+        affinity_audits.append(
+            {
+                "path": str(path),
+                "accepted": affinity.get("accepted"),
+                "expected_rank_count": affinity.get("expected_rank_count"),
+                "observed_rank_count": affinity.get("observed_rank_count"),
+                "selected_cpu_ids": affinity.get("selected_cpu_ids"),
+                "observed_cpu_ids": affinity.get("observed_cpu_ids"),
+                "rank_cpus_allowed_list": [
+                    {
+                        "global_rank": row.get("global_rank"),
+                        "local_rank": row.get("local_rank"),
+                        "pid": row.get("pid"),
+                        "selected_cpu": row.get("selected_cpu"),
+                        "cpus_allowed_list": row.get("cpus_allowed"),
+                    }
+                    for row in records
+                ],
+            }
+        )
+    return {
+        "gromacs_mdrun_commands": gromacs,
+        "lammps_commands": lammps,
+        "mpiexec_commands": mpiexec,
+        "lammps_rank_affinity_audits": affinity_audits,
+    }
+
+
+def _finalize_runtime_resource_audit(
+    package_dir: Path,
+    runtime_resources: dict[str, Any],
+    completion: dict[str, Any],
+) -> dict[str, Any]:
+    finalized = {
+        **runtime_resources,
+        "finalized_at": utc_timestamp(),
+        "actual_commands": _runtime_command_provenance(package_dir, completion),
+    }
+    write_json(package_dir / "runtime_resources.json", finalized)
+    completion["runtime_resources"] = finalized
+    return completion
+
+
 def run_one_system(
     system: str,
     *,
@@ -5818,6 +5921,9 @@ def run_one_system(
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
     request_gpu: bool = True,
+    gromacs_ntomp: int = 8,
+    lammps_ranks: int = 8,
+    runtime_resource_options: dict[str, Any] | None = None,
     package_dir_override: Path | None = None,
     source_package: Path | None = None,
     target_run_dir: Path | None = None,
@@ -5835,6 +5941,56 @@ def run_one_system(
         if package_dir_override is not None
         else run_root / f"system{system}" / "package"
     )
+    resource_request = runtime_resource_options or {
+        "requested_gromacs_ntomp": gromacs_ntomp,
+        "effective_gromacs_ntomp": gromacs_ntomp,
+        "gromacs_ntmpi": 1,
+        "gromacs_resource_source": "python_api",
+        "legacy_annealing_ntomp": None,
+        "requested_lammps_ranks": lammps_ranks,
+        "effective_lammps_ranks": lammps_ranks,
+        "lammps_threads_per_rank": 1,
+        "lammps_resource_source": "python_api",
+    }
+    runtime_resources = validate_build_resources(resource_request)
+    runtime_resources.update(
+        {
+            "created_at": utc_timestamp(),
+            "phase": "build_runtime_resource_contract",
+            "geometry_mode": geometry_mode,
+            "original_cli_tokens": list(original_cli_tokens),
+        }
+    )
+    if not runtime_resources["accepted"]:
+        package_dir.mkdir(parents=True, exist_ok=True)
+        write_json(package_dir / "runtime_resources.json", runtime_resources)
+        blocked = {
+            "created_at": utc_timestamp(),
+            "phase": "build_runtime_resource_validation",
+            "system": system,
+            "accepted": False,
+            "blocked": True,
+            "blocker": "requested_resources_exceed_parent_cpu_affinity",
+            "package_dir": str(package_dir),
+            "runtime_resources": runtime_resources,
+            "remaining_required_gates": ["runtime_resource_validation"],
+        }
+        write_json(
+            package_dir
+            / (
+                "bulk3d_completion_audit.json"
+                if geometry_mode == "periodic_3d_bulk"
+                else "dry2d_completion_audit.json"
+            ),
+            blocked,
+        )
+        return blocked
+    gromacs_ntomp = int(runtime_resources["effective_gromacs_ntomp"])
+    lammps_ranks = int(runtime_resources["effective_lammps_ranks"])
+    annealing_energy_search_options = dict(
+        annealing_energy_search_options or {}
+    )
+    annealing_energy_search_options["ntomp"] = gromacs_ntomp
     completed = _reuse_completed_candidate(
         package_dir / "dry2d_completion_audit.json",
         system=system,
@@ -5847,9 +6003,19 @@ def run_one_system(
         uniformity_report_only=uniformity_report_only,
     )
     if completed is not None:
+        previous_resources = completed.get("runtime_resources", {})
+        runtime_resources["reused_existing_completed_stage"] = True
+        runtime_resources["resource_settings_changed_on_reuse"] = bool(
+            previous_resources.get("effective_gromacs_ntomp")
+            not in (None, gromacs_ntomp)
+            or previous_resources.get("effective_lammps_ranks")
+            not in (None, lammps_ranks)
+        )
+        write_json(package_dir / "runtime_resources.json", runtime_resources)
         return completed
 
     reuse = _copy_required_package(source, package_dir, system=system)
+    write_json(package_dir / "runtime_resources.json", runtime_resources)
     normalized = read_json(package_dir / "normalized_chemical_input.json")
     ordinary_mode = normalized.get("polymer_mode") == "ordinary_polymer"
     bulk3d_mode = geometry_mode == "periodic_3d_bulk"
@@ -5972,7 +6138,7 @@ def run_one_system(
         lammps_acceleration_plan = select_lammps_acceleration(
             lammps_acceleration,
             lammps_capabilities,
-            cpu_ranks=8,
+            cpu_ranks=lammps_ranks,
             gpu_id=lammps_gpu_id,
         )
         runtime_tools["lammps_acceleration"] = lammps_acceleration_plan
@@ -6065,6 +6231,7 @@ def run_one_system(
         unlinked_audit=unlinked,
         execute=execute_first_relaxation,
         gmx_executable=resolved_gmx,
+        ntomp=gromacs_ntomp,
         request_gpu=request_gpu,
         initial_cleanup_contract=(
             CleanupContract(
@@ -6080,6 +6247,7 @@ def run_one_system(
         mpiexec_command=resolved_mpiexec,
         lammps_acceleration=lammps_acceleration,
         lammps_gpu_id=lammps_gpu_id,
+        lammps_ranks=lammps_ranks,
         geometry_mode=geometry_mode,
         target_box_height_nm=(None if bulk3d_mode else target.box_height_nm),
     )
@@ -6110,11 +6278,13 @@ def run_one_system(
                 crosslinker_resname=None,
             ),
             gmx_executable=resolved_gmx,
+            ntomp=gromacs_ntomp,
             request_gpu=request_gpu,
             lammps_command=resolved_lammps,
             mpiexec_command=resolved_mpiexec,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_ranks=lammps_ranks,
             pbc_dimensions=pbc_dimensions,
             target_box_height_nm=(
                 target.box_height_nm if pbc_dimensions == "xy" else None
@@ -6152,7 +6322,7 @@ def run_one_system(
                 options=annealing_energy_search_options,
             )
         verify_target("ordinary_dry_output")
-        return complete_ordinary_dry2d(
+        ordinary_completion = complete_ordinary_dry2d(
             package_dir,
             system=system,
             source_package=source,
@@ -6170,6 +6340,11 @@ def run_one_system(
             cus_per_chain=cus_per_chain,
             requested_crosslink_stages=requested_crosslink_stages,
         )
+        ordinary_completion = _finalize_runtime_resource_audit(
+            package_dir, runtime_resources, ordinary_completion
+        )
+        write_json(completion_path, ordinary_completion)
+        return ordinary_completion
     if execute_cleanup and not source_cleanup.get("accepted"):
         completion = {
             "created_at": utc_timestamp(),
@@ -6340,11 +6515,13 @@ def run_one_system(
                 expected_crosslinker_external_bonds=2,
             ),
             gmx_executable=resolved_gmx,
+            ntomp=gromacs_ntomp,
             request_gpu=request_gpu,
             lammps_command=resolved_lammps,
             mpiexec_command=resolved_mpiexec,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_ranks=lammps_ranks,
             pbc_dimensions=pbc_dimensions,
             target_box_height_nm=(
                 target.box_height_nm if pbc_dimensions == "xy" else None
@@ -6359,6 +6536,7 @@ def run_one_system(
                 system=system,
                 count=target.expected_counterions,
                 gmx_executable=resolved_gmx,
+                ntomp=gromacs_ntomp,
                 pbc_dimensions=pbc_dimensions,
             )
             counterions = {
@@ -6399,6 +6577,7 @@ def run_one_system(
                 package_dir,
                 system=system,
                 gmx_executable=resolved_gmx,
+                ntomp=gromacs_ntomp,
                 execute=execute_formal_annealing,
                 request_gpu=request_gpu,
             )
@@ -6408,6 +6587,7 @@ def run_one_system(
             package_dir,
             system=system,
             gmx_executable=resolved_gmx,
+            ntomp=gromacs_ntomp,
             execute=execute_formal_annealing,
             request_gpu=request_gpu,
         )
@@ -6584,6 +6764,7 @@ def run_one_system(
         "target_system": target_payload,
         "target_system_stage_audits": target_stage_audits,
         "runtime_executables": runtime_tools,
+        "runtime_resources": runtime_resources,
         "chains": chains,
         "cus_per_chain": cus_per_chain,
         "crosslinks": crosslinks,
@@ -6616,6 +6797,9 @@ def run_one_system(
             if not passed
         ],
     }
+    completion = _finalize_runtime_resource_audit(
+        package_dir, runtime_resources, completion
+    )
     write_json(completion_path, completion)
     return completion
 
@@ -6739,6 +6923,9 @@ def run_generic_candidate_set(
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
     request_gpu: bool = True,
+    gromacs_ntomp: int = 8,
+    lammps_ranks: int = 8,
+    runtime_resource_options: dict[str, Any] | None = None,
     original_cli_tokens: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run a bounded candidate search for an arbitrary chemistry package.
@@ -6899,6 +7086,9 @@ def run_generic_candidate_set(
                 lammps_acceleration=lammps_acceleration,
                 lammps_gpu_id=lammps_gpu_id,
                 request_gpu=request_gpu,
+                gromacs_ntomp=gromacs_ntomp,
+                lammps_ranks=lammps_ranks,
+                runtime_resource_options=runtime_resource_options,
                 package_dir_override=candidate_package,
                 source_package=source_package,
                 target_run_dir=candidate_run_dir,
@@ -6947,6 +7137,7 @@ def run_generic_candidate_set(
         "candidate_count_limit": candidate_count,
         "candidate_count_attempted": len(candidate_results),
         "min_successful_candidates": min_successful_candidates,
+        "runtime_resources": runtime_resource_options,
         "stopped_early_after_success": len(candidate_results) < candidate_count,
         "shared_first_dry_package": (
             str(shared_first_dry_package)
@@ -6981,6 +7172,8 @@ def run_systems(
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
     request_gpu: bool = True,
+    gromacs_ntomp: int = 8,
+    lammps_ranks: int = 8,
 ) -> dict[str, Any]:
     run_root = run_root.resolve()
     run_root.mkdir(parents=True, exist_ok=True)
@@ -7026,6 +7219,8 @@ def run_systems(
                     lammps_acceleration=lammps_acceleration,
                     lammps_gpu_id=lammps_gpu_id,
                     request_gpu=request_gpu,
+                    gromacs_ntomp=gromacs_ntomp,
+                    lammps_ranks=lammps_ranks,
                     package_dir_override=candidate_package,
                 )
                 if (
@@ -7102,6 +7297,8 @@ def run_systems(
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
             request_gpu=request_gpu,
+            gromacs_ntomp=gromacs_ntomp,
+            lammps_ranks=lammps_ranks,
         )
         for system in systems
     ]

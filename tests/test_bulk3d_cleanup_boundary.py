@@ -329,7 +329,7 @@ def test_experimental_entrypoints_share_the_ring_soft_implementation() -> None:
     os.environ.get("CROSSPARGEN_RUN_MPI_AFFINITY_TEST") != "1",
     reason="set CROSSPARGEN_RUN_MPI_AFFINITY_TEST=1 for the bulk helper integration test",
 )
-def test_bulk_helper_real_lammps_uses_eight_distinct_cores(
+def test_bulk_helper_real_lammps_uses_twelve_distinct_cores(
     monkeypatch, tmp_path: Path
 ) -> None:
     mpirun = shutil.which("mpirun")
@@ -362,7 +362,7 @@ def test_bulk_helper_real_lammps_uses_eight_distinct_cores(
         log_prefix="real_bulk",
         env=os.environ.copy(),
         mpiexec_command=mpirun,
-        lammps_np=8,
+        lammps_np=12,
         allow_serial_fallback=True,
     )
 
@@ -370,8 +370,8 @@ def test_bulk_helper_real_lammps_uses_eight_distinct_cores(
     assert audit["mpi_lammps_success"] is True
     assert audit["serial_fallback"] is False
     affinity = audit["mpi_affinity"]
-    assert affinity["distinct_cpu_count"] == 8
-    assert affinity["distinct_physical_core_count"] == 8
+    assert affinity["distinct_cpu_count"] == 12
+    assert affinity["distinct_physical_core_count"] == 12
     assert all(
         record["cpus_allowed_list"] == str(record["selected_cpu"])
         for record in affinity["records"]

@@ -88,3 +88,57 @@ def test_core_geometry_keeps_local_improper_deviations_as_warnings() -> None:
     }
 
     assert copolymer_cleanup._core_geometry_accepted(qc) is True
+
+
+def test_formal_make_dry_accepts_twelve_lammps_ranks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    package_dir = tmp_path / "package"
+    workdir = tmp_path / "raw"
+    package_dir.mkdir()
+    workdir.mkdir()
+    (workdir / "conf.gro").write_text("test coordinates\n", encoding="utf-8")
+    (workdir / "topol.top").write_text("test topology\n", encoding="utf-8")
+    commands: list[list[str]] = []
+
+    def fake_run_logged(command, _cwd, _log):
+        commands.append(command)
+        formal_dir = package_dir / "make_dry_style_cleanup"
+        if "prepare" in command:
+            (formal_dir / "prepare_audit.json").write_text(
+                json.dumps({"success": True}), encoding="utf-8"
+            )
+        else:
+            (formal_dir / "soft_min_z_centered.gro").write_text(
+                "formal output\n", encoding="utf-8"
+            )
+            (formal_dir / "lammps_stage_audit.json").write_text(
+                json.dumps(
+                    {
+                        "success": True,
+                        "ranks": 12,
+                        "lammps_acceleration": {
+                            "requested": "auto",
+                            "selected": "cpu",
+                            "accepted": True,
+                        },
+                        "engine_health": {"passed": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return 0
+
+    monkeypatch.setattr(copolymer_cleanup, "_run_logged", fake_run_logged)
+    _output, audit = copolymer_cleanup._run_formal_make_dry_precleanup(
+        package_dir,
+        workdir,
+        system="181",
+        lammps_command="/opt/lammps/lmp",
+        mpiexec_command="/opt/lammps/mpiexec",
+        ranks=12,
+    )
+
+    assert audit["lammps_ranks"] == 12
+    assert audit["lammps_effective_ranks"] == 12
+    assert commands[1][commands[1].index("--lammps-ranks") + 1] == "12"

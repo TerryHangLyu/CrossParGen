@@ -69,6 +69,118 @@ def test_dry2d_cli_passes_adaptive_annealing_options(
         "maxh_per_segment": 0.05,
     }
     assert captured["uniformity_report_only"] is True
+    assert captured["gromacs_ntomp"] == 16
+    assert captured["lammps_ranks"] == 8
+    assert captured["runtime_resource_options"]["gromacs_resource_source"] == (
+        "cli:annealing_ntomp_legacy_alias"
+    )
+
+
+def test_dry2d_cli_passes_independent_resource_options(
+    monkeypatch, tmp_path: Path
+) -> None:
+    captured = {}
+
+    def fake_run_one(system, **kwargs):
+        captured["system"] = system
+        captured.update(kwargs)
+        return {"accepted": True}
+
+    monkeypatch.setattr(cli, "run_one_dry2d_system", fake_run_one)
+    args = cli.build_parser().parse_args(
+        [
+            "dry2d-build",
+            "--package-dir",
+            str(tmp_path / "chemistry"),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--chains",
+            "10",
+            "--cus-per-chain",
+            "150",
+            "--crosslinks",
+            "120",
+            "--candidate-count",
+            "1",
+            "--gromacs-ntomp",
+            "12",
+            "--lammps-ranks",
+            "12",
+        ]
+    )
+
+    assert args.func(args) == 0
+    assert captured["gromacs_ntomp"] == 12
+    assert captured["lammps_ranks"] == 12
+    resources = captured["runtime_resource_options"]
+    assert resources["requested_gromacs_ntomp"] == 12
+    assert resources["requested_lammps_ranks"] == 12
+    assert resources["gromacs_ntmpi"] == 1
+
+
+def test_dry2d_cli_rejects_conflicting_gromacs_aliases(tmp_path: Path) -> None:
+    args = cli.build_parser().parse_args(
+        [
+            "dry2d-build",
+            "--package-dir",
+            str(tmp_path / "chemistry"),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--chains",
+            "10",
+            "--cus-per-chain",
+            "150",
+            "--crosslinks",
+            "120",
+            "--gromacs-ntomp",
+            "12",
+            "--annealing-ntomp",
+            "8",
+        ]
+    )
+
+    assert args.func(args) == 2
+
+
+def test_bulk3d_cli_passes_independent_resource_options(
+    monkeypatch, tmp_path: Path
+) -> None:
+    captured = {}
+
+    def fake_run_one(system, **kwargs):
+        captured["system"] = system
+        captured.update(kwargs)
+        return {"accepted": True}
+
+    monkeypatch.setattr(cli, "run_one_dry2d_system", fake_run_one)
+    args = cli.build_parser().parse_args(
+        [
+            "bulk3d-build",
+            "--package-dir",
+            str(tmp_path / "chemistry"),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--chains",
+            "20",
+            "--cus-per-chain",
+            "150",
+            "--crosslinks",
+            "240",
+            "--box-nm",
+            "20",
+            "20",
+            "20",
+            "--gromacs-ntomp",
+            "12",
+            "--lammps-ranks",
+            "12",
+        ]
+    )
+
+    assert args.func(args) == 0
+    assert captured["geometry_mode"] == "periodic_3d_bulk"
+    assert captured["gromacs_ntomp"] == 12
+    assert captured["lammps_ranks"] == 12
 
 
 def test_dry2d_cli_requires_formal_annealing_for_adaptive_stage(

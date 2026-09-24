@@ -83,6 +83,7 @@ def run_cleanup_profile(
     mpiexec_command: str = "mpiexec",
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_ranks: int = 8,
     stage_label: str | None = None,
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
@@ -145,6 +146,7 @@ def run_cleanup_profile(
         mpiexec_command=mpiexec_command,
         lammps_acceleration=lammps_acceleration,
         lammps_gpu_id=lammps_gpu_id,
+        lammps_ranks=lammps_ranks,
         profile=contract.profile.value,
         pbc_dimensions=pbc_dimensions,
         target_box_height_nm=target_box_height_nm,
@@ -192,6 +194,12 @@ def run_cleanup_profile(
         "source_gro_sha256": _sha256(source_gro),
         "source_topology": str(source_topology),
         "source_topology_sha256": _sha256(source_topology),
+        "runtime_resources": {
+            "gromacs_ntmpi": 1,
+            "gromacs_ntomp": ntomp,
+            "lammps_ranks": lammps_ranks,
+            "lammps_threads_per_rank": 1,
+        },
         "boundary_contract": {
             "pbc": pbc_dimensions,
             "box_nm": list(source_box_nm),

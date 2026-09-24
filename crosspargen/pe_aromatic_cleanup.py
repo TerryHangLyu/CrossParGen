@@ -365,6 +365,7 @@ def _repair_to_pre_em_clean(
     target_box_height_nm: float | None = None,
     lammps_profile: str = "nve_limit",
     lammps_run_steps: int = 5000,
+    lammps_ranks: int = 8,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     reference = _load_reference_cleanup_module()
     bulk3d_parallel_soft = pbc_dimensions == "xyz"
@@ -373,7 +374,7 @@ def _repair_to_pre_em_clean(
         ntomp,
         lammps_command=lammps_command,
         mpiexec_command=mpiexec_command,
-        lammps_np=8 if bulk3d_parallel_soft else 1,
+        lammps_np=lammps_ranks if bulk3d_parallel_soft else 1,
         allow_serial_fallback=bulk3d_parallel_soft,
         pbc_dimensions=pbc_dimensions,
         target_box_height_nm=target_box_height_nm,
@@ -456,6 +457,7 @@ def _run_bulk3d_soft_npt_after_clean(
             None,
             "nve_limit",
             5000,
+            lammps_ranks=lammps_np,
         )
         final_qc = _qc(workdir, final_gro, f"{prefix}_final_qc", jobs)
 

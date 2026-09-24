@@ -26,7 +26,7 @@ from .topology import parse_gromacs_topology
 
 
 MAKE_DRY_RUN_STEPS = 200_000
-MAKE_DRY_LAMMPS_RANKS = 8
+DEFAULT_MAKE_DRY_LAMMPS_RANKS = 8
 
 
 def _fixed_z_em_mdp(*, integrator: str) -> str:
@@ -60,7 +60,7 @@ def _run_formal_make_dry_precleanup(
     mpiexec_command: str,
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
-    ranks: int = MAKE_DRY_LAMMPS_RANKS,
+    ranks: int = DEFAULT_MAKE_DRY_LAMMPS_RANKS,
     run_steps: int = MAKE_DRY_RUN_STEPS,
     target_box_height_nm: float | None = None,
 ) -> tuple[str, dict[str, Any]]:
@@ -438,6 +438,7 @@ def _run_force_fallback(
     mpiexec_command: str,
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
+    lammps_ranks: int = 8,
 ) -> dict[str, Any]:
     """Recover cases where geometry is clean but true-force EM remains too high."""
     steps: list[dict[str, Any]] = []
@@ -509,6 +510,7 @@ def _run_force_fallback(
         mpiexec_command,
         pbc_dimensions,
         target_box_height_nm,
+        lammps_ranks=lammps_ranks,
     )
     steps.append(
         {
@@ -575,6 +577,7 @@ def _run_residual_geometry_fallback(
     mpiexec_command: str,
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
+    lammps_ranks: int = 8,
 ) -> dict[str, Any]:
     """Final fallback for a small persistent piercing/bond cluster after EM."""
     steps: list[dict[str, Any]] = [
@@ -613,6 +616,7 @@ def _run_residual_geometry_fallback(
         mpiexec_command,
         pbc_dimensions,
         target_box_height_nm,
+        lammps_ranks=lammps_ranks,
     )
     steps.append(
         {
@@ -676,6 +680,7 @@ def run_copolymer_cleanup(
     mpiexec_command: str = "mpiexec",
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_ranks: int = 8,
     max_em_attempts: int = 5,
     profile: str = "post_crosslink_product",
     pbc_dimensions: str = "xy",
@@ -713,6 +718,7 @@ def run_copolymer_cleanup(
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
             target_box_height_nm=target_box_height_nm,
+            ranks=lammps_ranks,
         )
     initial_qc = _qc(workdir, formal_start_gro, "cleanup_initial", jobs)
     pre_em_gro = formal_start_gro
@@ -730,6 +736,7 @@ def run_copolymer_cleanup(
             mpiexec_command,
             pbc_dimensions,
             target_box_height_nm,
+            lammps_ranks=lammps_ranks,
         )
     if pbc_dimensions == "xyz":
         box_restore_audit = {
@@ -823,6 +830,7 @@ def run_copolymer_cleanup(
                 mpiexec_command=mpiexec_command,
                 pbc_dimensions=pbc_dimensions,
                 target_box_height_nm=target_box_height_nm,
+                lammps_ranks=lammps_ranks,
             )
             if force_fallback.get("accepted"):
                 final_em_gro = force_fallback["final_em_gro"]
@@ -857,6 +865,7 @@ def run_copolymer_cleanup(
                     mpiexec_command=mpiexec_command,
                     pbc_dimensions=pbc_dimensions,
                     target_box_height_nm=target_box_height_nm,
+                    lammps_ranks=lammps_ranks,
                 )
                 if residual_fallback.get("accepted"):
                     final_em_gro = residual_fallback["final_em_gro"]
@@ -889,6 +898,7 @@ def run_copolymer_cleanup(
             mpiexec_command,
             pbc_dimensions,
             target_box_height_nm,
+            lammps_ranks=lammps_ranks,
         )
         if pbc_dimensions == "xyz" and attempt == 1:
             current_gro, _bulk_npt_qc, bulk_npt = (
@@ -900,6 +910,7 @@ def run_copolymer_cleanup(
                     ntomp,
                     lammps_command=lammps_command,
                     mpiexec_command=mpiexec_command,
+                    lammps_np=lammps_ranks,
                     run_steps=100000,
                 )
             )
@@ -970,6 +981,12 @@ def run_copolymer_cleanup(
         "mpiexec_command": mpiexec_command,
         "lammps_acceleration_requested": lammps_acceleration,
         "lammps_gpu_id": lammps_gpu_id,
+        "runtime_resources": {
+            "gromacs_ntmpi": 1,
+            "gromacs_ntomp": ntomp,
+            "lammps_ranks": lammps_ranks,
+            "lammps_threads_per_rank": 1,
+        },
         "max_em_attempts": max_em_attempts,
         "initial_qc": initial_qc,
         "soft_stage_executed": bool(repair_attempts),

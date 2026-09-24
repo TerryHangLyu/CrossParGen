@@ -301,6 +301,45 @@ def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
     assert plan["cpu_affinity_plan"]["selected_cpu_ids"] == list(range(8))
 
 
+def test_lammps_cpu_launch_honors_twelve_rank_request(monkeypatch) -> None:
+    monkeypatch.setattr(MODULE, "probe_lammps_acceleration", lambda *args, **kwargs: {})
+
+    def fake_select(_requested, _capabilities, *, cpu_ranks, gpu_id):
+        assert cpu_ranks == 12
+        assert gpu_id == 0
+        return {
+            "accepted": True,
+            "selected": "cpu",
+            "command_flags": [],
+            "mpi_ranks": cpu_ranks,
+            "blocker": None,
+        }
+
+    monkeypatch.setattr(MODULE, "select_lammps_acceleration", fake_select)
+    monkeypatch.setattr(
+        AFFINITY,
+        "plan_lammps_cpu_affinity",
+        lambda ranks: {
+            "required": True,
+            "rank_count": ranks,
+            "selected_cpu_ids": list(range(20, 32)),
+        },
+    )
+    args = SimpleNamespace(
+        lammps="/opt/lmp",
+        mpiexec="/opt/mpirun",
+        lammps_acceleration="cpu",
+        lammps_ranks=12,
+        lammps_gpu_id=0,
+    )
+
+    command, plan = MODULE._lammps_launch(args)
+
+    assert command[command.index("-n") + 1] == "12"
+    assert plan["mpi_ranks"] == 12
+    assert plan["cpu_affinity_plan"]["selected_cpu_ids"] == list(range(20, 32))
+
+
 def _rank_record(rank: int, cpu_id: int) -> dict[str, object]:
     return {
         "global_rank": rank,
@@ -360,14 +399,14 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
     collected: dict[str, object] = {}
 
     def fake_launch(args, *, requested=None):
-        del args
+        assert args.lammps_ranks == 12
         launches.append(requested)
         selected = initial_mode if requested is None else "cpu"
         affinity = (
             {
                 "required": True,
-                "rank_count": 8,
-                "selected_cpu_ids": list(range(8)),
+                "rank_count": 12,
+                "selected_cpu_ids": list(range(20, 32)),
             }
             if selected == "cpu"
             else None
@@ -378,7 +417,7 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
             "accepted": True,
             "fallback_reason": None,
             "command_flags": [],
-            "mpi_ranks": 1 if selected == "gpu" else 8,
+            "mpi_ranks": 1 if selected == "gpu" else args.lammps_ranks,
             "cpu_affinity_plan": affinity,
         }
 
@@ -411,7 +450,11 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
     monkeypatch.setenv("OMP_NUM_THREADS", "12")
     monkeypatch.setenv("OMP_PROC_BIND", "close")
     monkeypatch.setenv("OMP_PLACES", "cores")
-    args = SimpleNamespace(workdir=tmp_path, lammps_acceleration="auto")
+    args = SimpleNamespace(
+        workdir=tmp_path,
+        lammps_acceleration="auto",
+        lammps_ranks=12,
+    )
 
     assert MODULE.run_lammps(args)["success"] is True
     assert launches == [None, "cpu"]
@@ -419,7 +462,9 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
     assert cpu_attempt["env"]["OMP_NUM_THREADS"] == "1"
     assert "OMP_PROC_BIND" not in cpu_attempt["env"]
     assert "OMP_PLACES" not in cpu_attempt["env"]
-    assert cpu_attempt["env"]["CROSSPARGEN_LAMMPS_CPU_IDS"] == "0,1,2,3,4,5,6,7"
+    assert cpu_attempt["env"]["CROSSPARGEN_LAMMPS_CPU_IDS"] == ",".join(
+        str(cpu) for cpu in range(20, 32)
+    )
     assert os.environ["OMP_PROC_BIND"] == "close"
     assert collected["plan"]["runtime_affinity_audit"]["accepted"] is True
 
@@ -477,11 +522,11 @@ def test_explicit_cpu_run_rejects_failed_runtime_affinity(
     os.environ.get("CROSSPARGEN_RUN_MPI_AFFINITY_TEST") != "1",
     reason="set CROSSPARGEN_RUN_MPI_AFFINITY_TEST=1 for the Open MPI integration test",
 )
-def test_openmpi_rank_wrapper_pins_eight_distinct_cores(tmp_path: Path) -> None:
+def test_openmpi_rank_wrapper_pins_twelve_distinct_cores(tmp_path: Path) -> None:
     mpirun = shutil.which("mpirun")
     if mpirun is None:
         pytest.skip("mpirun is unavailable")
-    plan = AFFINITY.plan_lammps_cpu_affinity(8)
+    plan = AFFINITY.plan_lammps_cpu_affinity(12)
     audit_dir = tmp_path / "rank_affinity"
     env = MODULE.lammps_stage_environment(
         os.environ.copy(),
@@ -492,7 +537,7 @@ def test_openmpi_rank_wrapper_pins_eight_distinct_cores(tmp_path: Path) -> None:
         mpirun,
         "--bind-to", "none",
         "--map-by", "slot",
-        "-n", "8",
+        "-n", "12",
         sys.executable,
         str(Path(MODULE.__file__).with_name("lammps_rank_affinity.py")),
         "/bin/sleep", "2",
@@ -510,7 +555,7 @@ def test_openmpi_rank_wrapper_pins_eight_distinct_cores(tmp_path: Path) -> None:
 
     assert returncode == 0
     assert audit["accepted"] is True
-    assert audit["distinct_cpu_count"] == 8
+    assert audit["distinct_cpu_count"] == 12
     assert set(audit["observed_cpu_ids"]) <= set(plan["candidate_cpu_ids"])
 
 
@@ -518,7 +563,7 @@ def test_openmpi_rank_wrapper_pins_eight_distinct_cores(tmp_path: Path) -> None:
     os.environ.get("CROSSPARGEN_RUN_MPI_AFFINITY_TEST") != "1",
     reason="set CROSSPARGEN_RUN_MPI_AFFINITY_TEST=1 for the LAMMPS MPI integration test",
 )
-def test_real_lammps_keeps_eight_rank_affinities(tmp_path: Path) -> None:
+def test_real_lammps_keeps_twelve_rank_affinities(tmp_path: Path) -> None:
     mpirun = shutil.which("mpirun")
     lammps = shutil.which("lmp")
     if mpirun is None or lammps is None:
@@ -538,7 +583,7 @@ def test_real_lammps_keeps_eight_rank_affinities(tmp_path: Path) -> None:
         "shell sleep 2\n",
         encoding="ascii",
     )
-    plan = AFFINITY.plan_lammps_cpu_affinity(8)
+    plan = AFFINITY.plan_lammps_cpu_affinity(12)
     audit_dir = tmp_path / "lammps_rank_affinity"
     env = MODULE.lammps_stage_environment(
         os.environ.copy(),
@@ -549,7 +594,7 @@ def test_real_lammps_keeps_eight_rank_affinities(tmp_path: Path) -> None:
         mpirun,
         "--bind-to", "none",
         "--map-by", "slot",
-        "-n", "8",
+        "-n", "12",
         sys.executable,
         str(Path(MODULE.__file__).with_name("lammps_rank_affinity.py")),
         lammps, "-in", str(input_path),
@@ -567,7 +612,7 @@ def test_real_lammps_keeps_eight_rank_affinities(tmp_path: Path) -> None:
 
     assert returncode == 0
     assert audit["accepted"] is True
-    assert audit["distinct_cpu_count"] == 8
+    assert audit["distinct_cpu_count"] == 12
     assert all(
         record["live_cpus_allowed"] == [record["selected_cpu"]]
         for record in audit["records"]

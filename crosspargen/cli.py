@@ -96,6 +96,10 @@ from .portable_package import (
     resolve_build_package,
     validate_cpgpkg,
 )
+from .runtime_resources import (
+    resolve_build_resource_options,
+    validate_build_resources,
+)
 
 
 def cmd_audit_references(args: argparse.Namespace) -> int:
@@ -591,7 +595,9 @@ def cmd_copolymer_input(args: argparse.Namespace) -> int:
         annealing_energy_tolerance_per_atom=0.001,
         annealing_pressure_bar=100.0,
         annealing_high_temperature=1500.0,
-        annealing_ntomp=8,
+        annealing_ntomp=None,
+        gromacs_ntomp=getattr(args, "gromacs_ntomp", 8),
+        lammps_ranks=getattr(args, "lammps_ranks", 8),
         annealing_maxh_per_segment=0.03,
         skip_first_relaxation=False,
         min_successful_candidates=args.dry2d_min_successful_candidates,
@@ -1341,6 +1347,8 @@ def cmd_dry2d_integrated(args: argparse.Namespace) -> int:
         mpiexec_command=args.mpiexec_command,
         lammps_acceleration=args.lammps_acceleration,
         lammps_gpu_id=args.lammps_gpu_id,
+        gromacs_ntomp=args.gromacs_ntomp,
+        lammps_ranks=args.lammps_ranks,
     )
     print(
         f"accepted={summary['accepted']} "
@@ -1353,6 +1361,22 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     geometry_mode = getattr(args, "geometry_mode", "dry_2d_membrane")
     bulk3d_mode = geometry_mode == "periodic_3d_bulk"
     run_dir = Path(args.run_dir).resolve()
+    try:
+        runtime_resources = resolve_build_resource_options(
+            gromacs_ntomp=getattr(args, "gromacs_ntomp", None),
+            annealing_ntomp=getattr(args, "annealing_ntomp", None),
+            lammps_ranks=getattr(args, "lammps_ranks", None),
+        )
+        runtime_resources = validate_build_resources(runtime_resources)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not runtime_resources["accepted"]:
+        print(
+            "error: " + "; ".join(runtime_resources["failures"]),
+            file=sys.stderr,
+        )
+        return 2
     try:
         source_package, portable = resolve_build_package(
             package_dir=getattr(args, "package_dir", None),
@@ -1495,7 +1519,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         ),
         "pressure_bar": args.annealing_pressure_bar,
         "high_temperature_k": args.annealing_high_temperature,
-        "ntomp": args.annealing_ntomp,
+        "ntomp": runtime_resources["effective_gromacs_ntomp"],
         "maxh_per_segment": args.annealing_maxh_per_segment,
     }
     candidate_count = 1 if ordinary_mode else args.candidate_count
@@ -1525,6 +1549,9 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             lammps_acceleration=args.lammps_acceleration,
             lammps_gpu_id=args.lammps_gpu_id,
             request_gpu=not args.cpu_only,
+            gromacs_ntomp=runtime_resources["effective_gromacs_ntomp"],
+            lammps_ranks=runtime_resources["effective_lammps_ranks"],
+            runtime_resource_options=runtime_resources,
             original_cli_tokens=tuple(sys.argv[1:]),
         )
         print(
@@ -1556,6 +1583,9 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         lammps_acceleration=args.lammps_acceleration,
         lammps_gpu_id=args.lammps_gpu_id,
         request_gpu=not args.cpu_only,
+        gromacs_ntomp=runtime_resources["effective_gromacs_ntomp"],
+        lammps_ranks=runtime_resources["effective_lammps_ranks"],
+        runtime_resource_options=runtime_resources,
         package_dir_override=run_dir / "package",
         source_package=source_package,
         target_run_dir=run_dir,
@@ -1928,6 +1958,7 @@ def cmd_copolymer_cleanup(args: argparse.Namespace) -> int:
         request_gpu=not args.cpu_only,
         lammps_command=args.lammps,
         mpiexec_command=args.mpiexec,
+        lammps_ranks=args.lammps_ranks,
     )
     final = audit["acceptance"]
     print(
@@ -2444,6 +2475,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Successful candidates required before --auto-dry2d stops.",
     )
     copolymer.add_argument(
+        "--gromacs-ntomp",
+        type=int,
+        default=8,
+        help="OpenMP threads for every auto-dry2d GROMACS mdrun stage.",
+    )
+    copolymer.add_argument(
+        "--lammps-ranks",
+        type=int,
+        default=8,
+        help="MPI ranks for every auto-dry2d multi-rank LAMMPS stage.",
+    )
+    copolymer.add_argument(
         "--orca",
         default="orca",
         help="ORCA executable used only when --qm-backend orca is selected.",
@@ -2767,7 +2810,24 @@ def build_parser() -> argparse.ArgumentParser:
     dry2d_build.add_argument(
         "--annealing-high-temperature", type=float, default=1500.0
     )
-    dry2d_build.add_argument("--annealing-ntomp", type=int, default=8)
+    dry2d_build.add_argument(
+        "--gromacs-ntomp",
+        type=int,
+        default=None,
+        help="OpenMP threads for every GROMACS mdrun stage (default: 8).",
+    )
+    dry2d_build.add_argument(
+        "--annealing-ntomp",
+        type=int,
+        default=None,
+        help="Deprecated alias for --gromacs-ntomp.",
+    )
+    dry2d_build.add_argument(
+        "--lammps-ranks",
+        type=int,
+        default=None,
+        help="MPI ranks for every multi-rank LAMMPS stage (default: 8).",
+    )
     dry2d_build.add_argument(
         "--annealing-maxh-per-segment", type=float, default=0.03
     )
@@ -2843,7 +2903,24 @@ def build_parser() -> argparse.ArgumentParser:
     bulk3d_build.add_argument(
         "--annealing-high-temperature", type=float, default=1500.0
     )
-    bulk3d_build.add_argument("--annealing-ntomp", type=int, default=8)
+    bulk3d_build.add_argument(
+        "--gromacs-ntomp",
+        type=int,
+        default=None,
+        help="OpenMP threads for every GROMACS mdrun stage (default: 8).",
+    )
+    bulk3d_build.add_argument(
+        "--annealing-ntomp",
+        type=int,
+        default=None,
+        help="Deprecated alias for --gromacs-ntomp.",
+    )
+    bulk3d_build.add_argument(
+        "--lammps-ranks",
+        type=int,
+        default=None,
+        help="MPI ranks for every multi-rank LAMMPS stage (default: 8).",
+    )
     bulk3d_build.add_argument("--annealing-maxh-per-segment", type=float, default=0.03)
     bulk3d_build.add_argument("--skip-first-relaxation", action="store_true")
     bulk3d_build.add_argument("--min-successful-candidates", type=int, default=1)
@@ -2950,6 +3027,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
     )
     dry2d.add_argument("--lammps-gpu-id", type=int, default=0)
+    dry2d.add_argument("--gromacs-ntomp", type=int, default=8)
+    dry2d.add_argument("--lammps-ranks", type=int, default=8)
     dry2d.set_defaults(func=cmd_dry2d_integrated)
 
     cu_state_typing = sub.add_parser(
@@ -3174,6 +3253,7 @@ def build_parser() -> argparse.ArgumentParser:
     copolymer_cleanup.add_argument("--mpiexec", default="mpiexec")
     copolymer_cleanup.add_argument("--jobs", type=int, default=32)
     copolymer_cleanup.add_argument("--ntomp", type=int, default=8)
+    copolymer_cleanup.add_argument("--lammps-ranks", type=int, default=8)
     copolymer_cleanup.add_argument("--cpu-only", action="store_true")
     copolymer_cleanup.set_defaults(func=cmd_copolymer_cleanup)
 

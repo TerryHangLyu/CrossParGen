@@ -66,9 +66,9 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
         encoding="utf-8",
     )
 
-    observed: dict[str, bool] = {}
+    observed: dict[str, object] = {}
 
-    def fake_grompp(workdir: Path, **_: object) -> dict[str, object]:
+    def fake_grompp(workdir: Path, **kwargs: object) -> dict[str, object]:
         observed["include"] = (
             '#include "xpoly_wall_atomtypes.itp"'
             in (workdir / "topol.top").read_text(encoding="ascii")
@@ -76,17 +76,20 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
         observed["definition"] = "W       W" in (
             workdir / "xpoly_wall_atomtypes.itp"
         ).read_text(encoding="ascii")
+        observed["ntomp"] = kwargs["ntomp"]
         return {"success": False}
 
     monkeypatch.setattr(dry2d, "_single_forcefield_dir", lambda _: forcefield)
     monkeypatch.setattr(dry2d, "_run_gmx_grompp_mdrun", fake_grompp)
 
     audit, _ = dry2d.run_formal_post_crosslink_annealing(
-        package, system="TEST", execute=True, request_gpu=False
+        package, system="TEST", execute=True, request_gpu=False, ntomp=12
     )
 
-    assert observed == {"include": True, "definition": True}
+    assert observed == {"include": True, "definition": True, "ntomp": 12}
     assert audit["wall_atomtype_overlay"]["accepted"] is True
+    assert audit["gromacs_ntmpi"] == 1
+    assert audit["gromacs_ntomp"] == 12
 
 
 def test_first_dry_plan_uses_validated_11ns_schedule(tmp_path: Path) -> None:
