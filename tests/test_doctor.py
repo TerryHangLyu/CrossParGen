@@ -38,6 +38,27 @@ def test_dry2d_profile_requires_polyconf(monkeypatch) -> None:
     assert report["success"] is False
 
 
+def test_dry2d_profile_requires_bundled_cleanup_runtime(monkeypatch) -> None:
+    monkeypatch.setattr(
+        doctor,
+        "validate_cleanup_runtime",
+        lambda: {
+            "accepted": False,
+            "runtime_dir": "/missing/pe_cc_smoke",
+            "required_file_count": 15,
+            "missing": ["lammps_soft_relax.py"],
+        },
+    )
+
+    report = doctor.build_doctor_report(profile="dry2d")
+
+    runtime = report["bundled_components"]["cleanup_runtime"]
+    assert runtime["required"] is True
+    assert runtime["status"] == "fail"
+    assert "bundled:cleanup_runtime" in report["failures"]
+    assert report["success"] is False
+
+
 def test_strict_mode_rejects_distribution_version_mismatch(monkeypatch) -> None:
     def fake_version(name: str) -> str | None:
         if name == "crosspargen":

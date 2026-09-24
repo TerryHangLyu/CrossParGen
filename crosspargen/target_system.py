@@ -170,6 +170,10 @@ def build_target_system(
     explicit_sequence = [
         int(row["cu_library_index"]) for row in expanded_sequence
     ]
+    if architecture_mode == "legacy_single_cru":
+        # The stored sequence records the parameterization run's requested DP,
+        # but legacy --CRU chemistry remains repeatable at build time.
+        explicit_sequence = []
     branch_indices = tuple(
         int(value) for value in normalized.get("branching_indices", [])
     )

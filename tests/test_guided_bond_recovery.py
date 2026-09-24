@@ -9,7 +9,7 @@ import sys
 from types import SimpleNamespace
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "pe_cc_smoke" / "experimental_squeeze_guided_bonds.py"
 
 

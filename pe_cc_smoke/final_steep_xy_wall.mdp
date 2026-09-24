@@ -1,0 +1,32 @@
+; Conservative final ordinary EM for post-soft cleanup validation.
+integrator        = steep
+emtol             = 500.0
+emstep            = 0.001
+nsteps            = 300000
+
+nstxout_compressed = 1000
+nstvout            = 0
+nstfout            = 0
+nstenergy          = 1000
+nstlog             = 1000
+
+nstlist           = 1
+cutoff-scheme     = Verlet
+ns_type           = grid
+rlist             = 1.5
+rcoulomb          = 1.2
+rvdw              = 1.2
+rvdw-switch       = 0.9
+vdw-modifier      = Potential-shift-Verlet
+DispCorr          = EnerPres
+
+pbc               = xy
+wall_r_linpot     = 0.2
+ewald-geometry    = 3dc
+nwall             = 2
+wall-atomtype     = W W
+wall-type         = 12-6
+
+coulombtype       = PME
+periodic_molecules = yes
+constraints       = none

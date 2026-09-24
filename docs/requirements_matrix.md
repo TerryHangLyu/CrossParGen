@@ -75,8 +75,10 @@ mainline implementations in this order:
 2. Port the PS-DVB pre-cleanup relief stage into a more general reusable
    geometry-preparation module instead of keeping it only inside
    `reproduce.py`.
-3. Port the strict cleanup runner execution interface from
-   `xlink50_pushout_intermol_20260711/` and `pe_cc_smoke/` into native
-   `crosspargen/cleanup/`, beyond the current wrapper/evaluator.
+3. Continue decomposing the strict cleanup implementation now bundled under
+   `pe_cc_smoke/` into smaller native `crosspargen` modules. The production
+   runtime is self-contained and no longer reads a sibling development tree,
+   but the compatibility modules intentionally preserve the validated legacy
+   algorithm while this refactor proceeds.
 4. Port RESP/RTP charge writing after the fragment-replacement and topology
    contracts are stable.

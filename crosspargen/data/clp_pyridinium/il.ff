@@ -75,11 +75,11 @@ F     F    18.998  -0.12   lj    2.95   0.22175
 N4    NT   14.007   0.12   lj    3.25   0.71128
 N3    NT   14.007   0.03   lj    3.25   0.71128
 H3    HN    1.008   0.31   lj    1.00   0.00000
-# ethylammonium
+# ethylammonium 
 N1    NT  14.007  -0.48   lj    3.25   0.71128
-HN    HN   1.008   0.35   lj    0.00   0.00000
+HN    HN   1.008   0.35   lj    0.00   0.00000   
 C1N   CT  12.011   0.20   lj    3.50   0.27614
-CEN   CT  12.011  -0.32   lj    3.50   0.27614
+CEN   CT  12.011  -0.32   lj    3.50   0.27614   
 H1N   HC   1.008   0.08   lj    2.50   0.12552
 HCN   HC   1.008   0.13   lj    2.50   0.12552
 # alcohols OPLS-AA JACS 118 (1996) 11225; JPC 100 (1996) 18010
@@ -100,7 +100,7 @@ C1PS  CT   12.011  -0.18   lj    3.50   0.27614
 # isoalkylphosphonium
 CPI4  CT   12.011  -0.45   lj    3.50   0.27614
 CI4   CT   12.011   0.32   lj    3.50   0.27614
-HI4   HC    1.008  -0.05   lj    2.50   0.12552
+HI4   HC    1.008  -0.05   lj    2.50   0.12552   
 # ethers OPLS-AA JACS 118 (1996) 11225; JPC 100 (1996) 18010
 CSO   CT   12.011   0.14   lj    3.50   0.27614
 C3O   CT   12.011   0.11   lj    3.50   0.27614
@@ -322,7 +322,7 @@ NT  CT  CT   harm   109.5   470.3
 CT  NT  CT   harm   107.2   433.5
 HC  CT  NT   harm   109.5   292.9
 HN  NT  CT   harm   109.5   292.9
-# ethylammonium
+# ethylammonium 
 HN  NT  HN   harm   109.5   292.9
 # guanidinium
 CG  NG  HG   harm   121.6   293.1
@@ -479,7 +479,7 @@ CT  PT  CT  HC   opls    0.0000    0.0000    0.9270    0.0000
 CT  PT  CT  CT   opls    0.0000    0.0000    1.1330    0.0000
 PT  CT  CT  HC   opls    0.0000    0.0000    0.4650    0.0000
 PT  CT  CT  CT   opls   -3.2480    0.9880   -0.7150    0.0000
-# ethers OPLS-AA JACS 118 (1996) 11225; JPC 100 (1996) 18010;
+# ethers OPLS-AA JACS 118 (1996) 11225; JPC 100 (1996) 18010; 
 CT  CT  CT  OY    opls   7.1588   -2.0920    2.7740    0.0000
 CT  CT  OY  CT    opls   2.7196   -1.0460    2.8033    0.0000
 OY  CT  CT  OY    opls  -2.3012    0.0000    0.0000    0.0000

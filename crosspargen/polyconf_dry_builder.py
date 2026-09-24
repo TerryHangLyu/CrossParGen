@@ -545,6 +545,11 @@ def materialize_uncrosslinked_chain_source(
     normalized = read_json(package_dir / "normalized_chemical_input.json")
     cu_count = len(normalized["ordered_CU"])
     architecture_sequence = architecture_cu_sequence(normalized)
+    if (normalized.get("architecture") or {}).get("mode") == "legacy_single_cru":
+        # Legacy --CRU input describes a repeatable CRU, not one immutable
+        # finite chain. The build-time DP may therefore be changed as long as
+        # it remains an integer multiple of the CRU size.
+        architecture_sequence = []
     if architecture_sequence and len(architecture_sequence) != cus_per_chain:
         raise ValueError(
             f"Explicit architecture contains {len(architecture_sequence)} CUs, "
@@ -859,6 +864,8 @@ def run_polyconf_topology_probe(
     package_dir = package_dir.resolve()
     normalized = read_json(package_dir / "normalized_chemical_input.json")
     architecture_sequence = architecture_cu_sequence(normalized)
+    if (normalized.get("architecture") or {}).get("mode") == "legacy_single_cru":
+        architecture_sequence = []
     derived_cus = len(architecture_sequence)
     requested_cus = int(cus_per_chain or derived_cus)
     if requested_cus < 2:

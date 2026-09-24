@@ -41,10 +41,11 @@ xpoly-mainline = "crosspargen.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["crosspargen*", "xpoly_mainline*"]
+include = ["crosspargen*", "pe_cc_smoke*", "xpoly_mainline*"]
 
 [tool.setuptools.package-data]
 crosspargen = ["data/clp_pyridinium/*", "data/mature_polyconf/*.json", "data/mature_polyconf/*/*.pdb"]
+pe_cc_smoke = ["*.mdp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

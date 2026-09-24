@@ -15,6 +15,7 @@ from typing import Any
 
 from . import __version__
 from .audit import utc_timestamp, write_json
+from .cleanup_runtime import validate_cleanup_runtime
 from .external_tools import resolve_executable
 from .lammps_acceleration import parse_lammps_help
 from .qm_resp_backend import resolve_qm_python, resolve_xtb
@@ -32,6 +33,7 @@ PROFILE_REQUIREMENTS = {
         "lammps",
         "mpiexec",
         "intermol",
+        "cleanup_runtime",
     },
     "gpu-dry2d": {
         "numpy",
@@ -41,6 +43,7 @@ PROFILE_REQUIREMENTS = {
         "lammps",
         "mpiexec",
         "intermol",
+        "cleanup_runtime",
         "nvidia_smi",
     },
     "auto-dry2d": {
@@ -51,6 +54,7 @@ PROFILE_REQUIREMENTS = {
         "lammps",
         "mpiexec",
         "intermol",
+        "cleanup_runtime",
         "qm_python",
         "xtb",
     },
@@ -67,6 +71,7 @@ PROFILE_REQUIREMENTS = {
         "gmx",
         "lammps",
         "mpiexec",
+        "cleanup_runtime",
     },
 }
 
@@ -268,11 +273,32 @@ def build_doctor_report(
     }
     qm_probe, xtb_probe = _qm_stack_probe(required)
     executables.update({"qm_python": qm_probe, "xtb": xtb_probe})
+    cleanup_runtime = validate_cleanup_runtime()
+    cleanup_runtime.update(
+        {
+            "key": "cleanup_runtime",
+            "required": "cleanup_runtime" in required,
+            "available": bool(cleanup_runtime["accepted"]),
+            "origin": cleanup_runtime["runtime_dir"],
+            "status": (
+                "pass"
+                if cleanup_runtime["accepted"]
+                else "fail"
+                if "cleanup_runtime" in required
+                else "skip"
+            ),
+        }
+    )
+    bundled_components = {"cleanup_runtime": cleanup_runtime}
     failures = [
         f"python:{key}" for key, value in packages.items() if value["status"] == "fail"
     ] + [
         f"executable:{key}"
         for key, value in executables.items()
+        if value["status"] == "fail"
+    ] + [
+        f"bundled:{key}"
+        for key, value in bundled_components.items()
         if value["status"] == "fail"
     ]
     warnings = ["CrossParGen:distribution-version-mismatch"] if identity_warning else []
@@ -389,6 +415,7 @@ def build_doctor_report(
         "python_isolation": python_isolation,
         "python_packages": packages,
         "executables": executables,
+        "bundled_components": bundled_components,
         "capabilities": capabilities,
     }
 

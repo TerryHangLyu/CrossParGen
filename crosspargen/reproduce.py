@@ -8,6 +8,7 @@ from typing import Any
 
 from .audit import read_json, utc_timestamp, write_json
 from .cleanup import evaluate_cleanup_file
+from .cleanup_runtime import require_cleanup_runtime
 from .references import ReferencePaths
 from .regression import audit_charge_constraints
 from .replacement import audit_fragment_replacement_outputs
@@ -103,7 +104,7 @@ def _run_bond_qc(
     result = run_command_with_audit(
         [
             sys.executable,
-            str(refs.project_root / "pe_cc_smoke" / "bond_length_param_qc.py"),
+            str(require_cleanup_runtime() / "bond_length_param_qc.py"),
             "--workdir",
             str(workdir),
             "--gro",
@@ -140,7 +141,7 @@ def _run_piercing_qc(
     result = run_command_with_audit(
         [
             sys.executable,
-            str(refs.project_root / "pe_cc_smoke" / "geometry_untangle.py"),
+            str(require_cleanup_runtime() / "geometry_untangle.py"),
             "detect",
             "--workdir",
             str(workdir),
@@ -191,7 +192,7 @@ def _run_bond_relief(
     result = run_command_with_audit(
         [
             sys.executable,
-            str(refs.project_root / "pe_cc_smoke" / "relieve_bond_param_deviations.py"),
+            str(require_cleanup_runtime() / "relieve_bond_param_deviations.py"),
             "--workdir",
             str(workdir),
             "--gro",

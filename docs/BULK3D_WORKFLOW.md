@@ -23,7 +23,7 @@ After the RESP and force-field package exists, run:
 
 ```bash
 crosspargen bulk3d-build \
-  --package-dir ./runs/example/package \
+  --chemistry-package ./EXAMPLE_LIGPARGEN_RESP.cpgpkg \
   --run-dir ./runs/example/bulk3d \
   --system-label EXAMPLE \
   --chains 10 \
@@ -35,6 +35,11 @@ crosspargen bulk3d-build \
   --execute-cleanup \
   --execute-formal-annealing
 ```
+
+`--package-dir ./runs/example/package` remains available for legacy mutable
+packages. A validated `.cpgpkg` is preferred for repeated or cross-machine
+construction because it SHA256-locks the complete chemistry and force-field
+payload and is also accepted by `dry2d-build`.
 
 The scale and box options may be omitted from `bulk3d-build` when they were
 stored by `copolymer-input`. Explicit values that conflict with the stored

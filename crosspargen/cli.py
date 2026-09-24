@@ -35,6 +35,7 @@ from .polyconf_dry_builder import (
     pack_uncrosslinked_chains,
     run_polyconf_topology_probe,
 )
+from .polymer_architecture import architecture_cu_sequence
 from .cli_architecture import prepare_copolymer_architecture_args
 from .capabilities import CAPABILITY_SCHEMA_VERSION, capability_matrix
 from .cleanup import evaluate_cleanup_file
@@ -88,6 +89,12 @@ from .annealing_energy_search import run_annealing_energy_search
 from .academic_opls_parameterization import (
     SUPPORTED_ACADEMIC_OPLS_BACKENDS,
     backend_root_name,
+)
+from .portable_package import (
+    export_cpgpkg,
+    normalize_forcefield_directory,
+    resolve_build_package,
+    validate_cpgpkg,
 )
 
 
@@ -361,6 +368,80 @@ def cmd_dgeba_deta_epoxide_overlay_resp(args: argparse.Namespace) -> int:
 _prepare_copolymer_architecture_args = prepare_copolymer_architecture_args
 
 
+def _finalize_portable_chemistry_package(
+    package_dir: Path,
+    args: argparse.Namespace,
+    pipeline_audit: dict[str, object],
+) -> dict[str, object] | None:
+    """Run the final topology gate and freeze an immutable chemistry package."""
+
+    if not getattr(args, "auto_portable_package", False):
+        return None
+    package_dir = package_dir.resolve()
+    normalized = read_json(package_dir / "normalized_chemical_input.json")
+    system_name = str(
+        read_json(package_dir / "chemical_input_audit.json").get("name")
+        or normalized.get("name")
+        or package_dir.name
+    )
+    forcefield = normalize_forcefield_directory(
+        package_dir, system_name=system_name
+    )
+    pipeline_audit["forcefield_dir"] = str(forcefield)
+
+    architecture = architecture_cu_sequence(normalized)
+    requested_cus = getattr(args, "cus_per_chain", None)
+    if requested_cus is None:
+        requested_cus = len(architecture) or max(2, len(normalized.get("ordered_CU", [])))
+    runtime = resolve_md_runtime(gmx=getattr(args, "gmx_command", None))
+    gmx_executable = runtime.get("tools", {}).get("gmx", {}).get("executable")
+    if not gmx_executable:
+        raise RuntimeError(
+            "A managed or explicitly allowed GROMACS executable is required for "
+            "the final portable-package topology probe"
+        )
+    topology_probe = run_polyconf_topology_probe(
+        package_dir,
+        gmx_executable=str(gmx_executable),
+        system=system_name,
+        cus_per_chain=int(requested_cus),
+    )
+    pipeline_audit["stages"].append(
+        {
+            "stage": "portable_package_pdb2gmx_grompp_probe",
+            "accepted": bool(topology_probe.get("accepted")),
+            "cus_per_chain": int(requested_cus),
+            "audit": str(package_dir / "polyconf_topology_probe_audit.json"),
+        }
+    )
+    if not topology_probe.get("accepted"):
+        raise RuntimeError(
+            "The PolyConf chain pdb2gmx/grompp topology probe did not pass"
+        )
+
+    requested_output = getattr(args, "portable_package_out", None)
+    exported = export_cpgpkg(
+        package_dir,
+        Path(requested_output).resolve() if requested_output else None,
+        system_name=system_name,
+        require_topology_probe=True,
+    )
+    pipeline_audit["stages"].append(
+        {
+            "stage": "immutable_cpgpkg_export",
+            "accepted": True,
+            "archive": exported["archive"],
+            "archive_sha256": exported["archive_sha256"],
+            "package_id": exported["package_id"],
+            "forcefield_directory": exported["forcefield_directory"],
+        }
+    )
+    pipeline_audit["portable_package"] = exported["archive"]
+    pipeline_audit["portable_package_sha256"] = exported["archive_sha256"]
+    pipeline_audit["portable_package_id"] = exported["package_id"]
+    return exported
+
+
 def cmd_copolymer_input(args: argparse.Namespace) -> int:
     try:
         architecture_spec = _prepare_copolymer_architecture_args(args)
@@ -469,6 +550,11 @@ def cmd_copolymer_input(args: argparse.Namespace) -> int:
     )
     if not pipeline["success"]:
         return 2
+    if pipeline.get("portable_package"):
+        print(
+            f"chemistry_package={pipeline['portable_package']} "
+            f"package_id={pipeline.get('portable_package_id')}"
+        )
     if not auto_dry2d:
         return 0
 
@@ -485,7 +571,8 @@ def cmd_copolymer_input(args: argparse.Namespace) -> int:
     write_json(pipeline_audit_path, pipeline)
     write_json(end_to_end_audit_path, pipeline)
     dry2d_args = argparse.Namespace(
-        package_dir=str(package_dir),
+        package_dir=None if pipeline.get("portable_package") else str(package_dir),
+        chemistry_package=pipeline.get("portable_package"),
         run_dir=str(dry2d_run_dir),
         system_label=args.name,
         chains=None,
@@ -885,6 +972,7 @@ def _run_copolymer_input_auto_resp(
                         "ordinary_polyconf_chain",
                         "The ordinary PolyConf chain-source audit was unaccepted.",
                     )
+            _finalize_portable_chemistry_package(package_dir, args, audit)
             audit.update(
                 {
                     "status": "complete",
@@ -1092,6 +1180,7 @@ def _run_copolymer_input_auto_resp(
                     "ordinary_polyconf_chain",
                     "The ordinary PolyConf chain-source audit was unaccepted.",
                 )
+        _finalize_portable_chemistry_package(package_dir, args, audit)
     except Exception as exc:
         audit["stages"].append(
             {
@@ -1263,9 +1352,19 @@ def cmd_dry2d_integrated(args: argparse.Namespace) -> int:
 def cmd_dry2d_build(args: argparse.Namespace) -> int:
     geometry_mode = getattr(args, "geometry_mode", "dry_2d_membrane")
     bulk3d_mode = geometry_mode == "periodic_3d_bulk"
-    source_package = Path(args.package_dir).resolve()
     run_dir = Path(args.run_dir).resolve()
+    try:
+        source_package, portable = resolve_build_package(
+            package_dir=getattr(args, "package_dir", None),
+            chemistry_package=getattr(args, "chemistry_package", None),
+            extraction_root=run_dir / ".cpgpkg",
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     system_label = args.system_label or infer_system_label(source_package)
+    if portable and not args.system_label:
+        system_label = str(portable.get("system_name") or system_label)
     normalized_path = source_package / "normalized_chemical_input.json"
     normalized = read_json(normalized_path) if normalized_path.is_file() else {}
     ordinary_mode = normalized.get("polymer_mode") == "ordinary_polymer"
@@ -1457,6 +1556,35 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
 def cmd_bulk3d_build(args: argparse.Namespace) -> int:
     args.geometry_mode = "periodic_3d_bulk"
     return cmd_dry2d_build(args)
+
+
+def cmd_package_export(args: argparse.Namespace) -> int:
+    try:
+        result = export_cpgpkg(
+            Path(args.package_dir),
+            Path(args.out).resolve() if args.out else None,
+            system_name=args.system_name,
+            require_topology_probe=not args.allow_missing_topology_probe,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"accepted=True package={result['archive']} "
+        f"package_id={result['package_id']} sha256={result['archive_sha256']}"
+    )
+    return 0
+
+
+def cmd_package_validate(args: argparse.Namespace) -> int:
+    result = validate_cpgpkg(Path(args.chemistry_package))
+    print(
+        f"accepted={result['accepted']} package_id={result.get('package_id')} "
+        f"system={result.get('system_name')} files={result.get('file_count')}"
+    )
+    for failure in result["failures"]:
+        print(f"failure: {failure}", file=sys.stderr)
+    return 0 if result["accepted"] else 2
 
 
 def cmd_bulk3d_audit_existing(args: argparse.Namespace) -> int:
@@ -1819,7 +1947,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"CrossParGen={identity['imported_version']} source={identity['source_root']} "
         f"python={report['runtime']['python_executable']}"
     )
-    for group in ("python_packages", "executables"):
+    for group in ("python_packages", "executables", "bundled_components"):
         for key, item in report[group].items():
             if item["status"] in {"fail", "warn"} or item.get("required"):
                 location = item.get("origin") or item.get("executable") or "not found"
@@ -2240,6 +2368,24 @@ def build_parser() -> argparse.ArgumentParser:
             "when its charge source is resp (the default)."
         ),
     )
+    copolymer.set_defaults(auto_portable_package=True)
+    copolymer.add_argument(
+        "--no-portable-package",
+        dest="auto_portable_package",
+        action="store_false",
+        help=(
+            "Do not run the final pdb2gmx/grompp probe or create the default "
+            "immutable .cpgpkg after parameterization. Intended for diagnostics."
+        ),
+    )
+    copolymer.add_argument(
+        "--portable-package-out",
+        default=None,
+        help=(
+            "Output path for the immutable chemistry archive. Defaults to a "
+            "system-qualified .cpgpkg inside --out-dir."
+        ),
+    )
     copolymer.add_argument(
         "--auto-dry2d",
         action="store_true",
@@ -2473,6 +2619,27 @@ def build_parser() -> argparse.ArgumentParser:
     system181_build.add_argument("--crosslinks", type=int, default=120)
     system181_build.set_defaults(func=cmd_system181_membrane_build)
 
+    package_export = sub.add_parser(
+        "package-export",
+        help="Freeze a completed parameterization directory as an immutable .cpgpkg",
+    )
+    package_export.add_argument("--package-dir", required=True)
+    package_export.add_argument("--out", default=None)
+    package_export.add_argument("--system-name", default=None)
+    package_export.add_argument(
+        "--allow-missing-topology-probe",
+        action="store_true",
+        help="Migration-only escape hatch; production exports should not use this.",
+    )
+    package_export.set_defaults(func=cmd_package_export)
+
+    package_validate = sub.add_parser(
+        "package-validate",
+        help="Verify the manifest, content hashes, and identity of a .cpgpkg",
+    )
+    package_validate.add_argument("--chemistry-package", required=True)
+    package_validate.set_defaults(func=cmd_package_validate)
+
     dry2d_build = sub.add_parser(
         "dry2d-build",
         help=(
@@ -2480,7 +2647,14 @@ def build_parser() -> argparse.ArgumentParser:
             "package and audited system-scale inputs"
         ),
     )
-    dry2d_build.add_argument("--package-dir", required=True)
+    dry2d_source = dry2d_build.add_mutually_exclusive_group(required=True)
+    dry2d_source.add_argument(
+        "--package-dir", help="Legacy mutable chemistry-package directory."
+    )
+    dry2d_source.add_argument(
+        "--chemistry-package",
+        help="Immutable, cross-machine .cpgpkg produced by CrossParGen.",
+    )
     dry2d_build.add_argument("--run-dir", required=True)
     dry2d_build.add_argument("--system-label", default=None)
     dry2d_build.add_argument(
@@ -2589,7 +2763,14 @@ def build_parser() -> argparse.ArgumentParser:
             "topological and spatial crosslink selection"
         ),
     )
-    bulk3d_build.add_argument("--package-dir", required=True)
+    bulk3d_source = bulk3d_build.add_mutually_exclusive_group(required=True)
+    bulk3d_source.add_argument(
+        "--package-dir", help="Legacy mutable chemistry-package directory."
+    )
+    bulk3d_source.add_argument(
+        "--chemistry-package",
+        help="Immutable, cross-machine .cpgpkg produced by CrossParGen.",
+    )
     bulk3d_build.add_argument("--run-dir", required=True)
     bulk3d_build.add_argument("--system-label", default=None)
     bulk3d_build.add_argument("--chains", type=int, default=None)

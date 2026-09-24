@@ -88,6 +88,13 @@ executable; the LAMMPS, MPI, and QM sidecars remain strictly checked.
 GPU4PySCF availability is reported separately; its absence activates the
 audited PySCF CPU fallback rather than invalidating the installation.
 
+The geometry-cleanup compatibility runtime is distributed in the repository
+and wheel under `pe_cc_smoke/`; it is not an external sibling-directory
+requirement. The `dry2d`, `gpu-dry2d`, `auto-dry2d`, and `full` doctor profiles
+validate this bundled runtime as `cleanup_runtime`. A missing
+`lammps_soft_relax.py` or any other required cleanup component therefore makes
+installation validation fail before a membrane run starts.
+
 `dry2d-build` automatically resolves `gmx` from the active environment and
 `lmp`/`mpiexec` from the managed `crosspargen-lammps` sidecar. Its default
 `--lammps-acceleration auto` mode selects `soft/gpu`, `soft/kk`, or CPU from
@@ -166,6 +173,41 @@ Large reference workflows and production trajectories are not committed to
 this source repository. Compact provenance and validation summaries are kept
 in the documentation; external datasets should be published separately with
 stable checksums or archival identifiers.
+
+## One Parameterization, Repeated Builds
+
+Successful `copolymer-input --auto-resp` runs now finish with a PolyConf
+single-chain `pdb2gmx`/`grompp` probe and automatically freeze the accepted
+chemistry as an immutable `.cpgpkg`. The archive contains a content-addressed
+manifest and a system-qualified force-field directory such as
+`PYRIDINE_181_LIGPARGEN_FULL.ff`. It carries the chemistry, RESP charges,
+templates, force field, and provenance needed for construction, but not BOSS,
+LigParGen, QM wavefunctions, trajectories, or Conda environments.
+
+Validate once and use the same file for independent 2D and 3D builds:
+
+```bash
+crosspargen package-validate \
+  --chemistry-package ./PYRIDINE_181_LIGPARGEN_RESP.cpgpkg
+
+crosspargen dry2d-build \
+  --chemistry-package ./PYRIDINE_181_LIGPARGEN_RESP.cpgpkg \
+  --run-dir ./runs/181_dry2d \
+  --chains 10 --cus-per-chain 150 --crosslinks 120 \
+  --box-height-nm 10 --candidate-count 2 \
+  --execute-topology --execute-cleanup --execute-formal-annealing
+
+crosspargen bulk3d-build \
+  --chemistry-package ./PYRIDINE_181_LIGPARGEN_RESP.cpgpkg \
+  --run-dir ./runs/181_bulk3d \
+  --chains 20 --cus-per-chain 150 --crosslinks 240 \
+  --box-nm 30.654 30.654 30.654 --candidate-count 1 \
+  --execute-topology --execute-cleanup --execute-formal-annealing
+```
+
+The legacy mutable `--package-dir` interface remains supported. See
+`docs/portable_chemistry_packages.md` for the archive contract, explicit export
+command, cross-machine boundary, and 091/181/271/361 regression references.
 
 ## Current Entry Points
 

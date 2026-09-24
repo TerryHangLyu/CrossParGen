@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from .audit import utc_timestamp, write_json
+from .cleanup_runtime import PACKAGE_ROOT, require_cleanup_runtime
 from .planarity_qc import run_planarity_qc
 from .topology import write_expanded_qc_topology
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-REFERENCE_CLEANUP_DIR = PROJECT_ROOT / "pe_cc_smoke"
+PROJECT_ROOT = PACKAGE_ROOT
+REFERENCE_CLEANUP_DIR = require_cleanup_runtime()
 
 
 LBFGS_MDP = """; Ordinary unconstrained 3D L-BFGS minimization.

@@ -132,6 +132,7 @@ OPTIONAL_ROOT_FILES = (
     "parameter_completeness_audit.json",
     "system181_current_resp_topology_parameter_probe_audit.json",
     "system181_topology_parameter_probe_audit.json",
+    "polyconf_topology_probe_audit.json",
 )
 
 REQUIRED_DIRS = (
@@ -271,9 +272,19 @@ def _stage_optimized_resp_geometries(
             continue
 
         source_geometry = Path(str(recorded)).expanduser()
-        if not source_geometry.is_absolute():
-            source_geometry = source_audit.parent / source_geometry
-        source_geometry = source_geometry.resolve()
+        if source_geometry.is_absolute():
+            candidates = [source_geometry]
+        else:
+            candidates = [source_audit.parent / source_geometry]
+            candidates.extend(parent / source_geometry for parent in source.parents)
+            candidates.extend(
+                source_audit.parent / backend / "optimized.xyz"
+                for backend in ("gpu4pyscf", "pyscf_cpu", "pyscf")
+            )
+        source_geometry = next(
+            (candidate.resolve() for candidate in candidates if candidate.is_file()),
+            candidates[0].resolve(),
+        )
         if not source_geometry.is_file():
             row["reason"] = "recorded optimized geometry is missing"
             row["source_geometry"] = str(source_geometry)
@@ -385,10 +396,11 @@ def _copy_required_package(source: Path, package_dir: Path, *, system: str) -> d
             }
         )
 
-    optimized_resp_geometries = (
-        []
-        if (package_dir / "uncrosslinked_chain_source/source.json").is_file()
-        else _stage_optimized_resp_geometries(source, package_dir)
+    # Always retain the minimal optimized geometry evidence. A packaged chain
+    # may target one DP, while later dry2d/bulk3d builds are allowed to request
+    # another DP and regenerate the chain without rerunning QM.
+    optimized_resp_geometries = _stage_optimized_resp_geometries(
+        source, package_dir
     )
 
     generated_root = package_dir / "generated_forcefield"
@@ -456,6 +468,23 @@ def build_uncrosslinked_dry_membrane(
         try:
             source = load_uncrosslinked_chain_source(package_dir)
             source_materialized = False
+            if int(source["chain_audit_payload"].get("residue_count", -1)) != int(
+                cus_per_chain
+            ):
+                requested_box = box_nm or (
+                    34.643224,
+                    34.643224,
+                    float(box_height_nm),
+                )
+                shutil.rmtree(package_dir / "uncrosslinked_chain_source")
+                source = materialize_uncrosslinked_chain_source(
+                    package_dir,
+                    system=str(source.get("system") or package_dir.name),
+                    cus_per_chain=cus_per_chain,
+                    box_nm=requested_box,
+                    random_seed=42 + 1009 * int(candidate_index),
+                )
+                source_materialized = True
         except (FileNotFoundError, RuntimeError, ValueError, KeyError):
             requested_box = box_nm or (
                 34.643224,

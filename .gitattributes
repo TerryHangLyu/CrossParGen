@@ -1,0 +1,5 @@
+# Preserve pinned upstream CL&P files byte-for-byte. Whitespace is source data.
+crosspargen/data/clp_pyridinium/il.ff -text -diff
+crosspargen/data/clp_pyridinium/c4pyri.zmat -text -diff
+crosspargen/data/clp_pyridinium/bpycl_ff.itp -text -diff
+crosspargen/data/clp_pyridinium/bpycl_bpy.itp -text -diff

@@ -21,6 +21,12 @@ The preferred English term for `主干` in this project is **mainline workflow**
 | `cleanup` | `xlink50_pushout_intermol_20260711/`, `pe_cc_smoke/` | QC-driven ring push, LAMMPS soft, GROMACS EM, retry |
 | `audit` | all successful dated workflows | JSON/CSV evidence records |
 
+The validated cleanup compatibility runtime is now shipped inside the source
+distribution as `pe_cc_smoke/`. This name records provenance; it no longer
+means that a separate sibling directory must exist. Production entry points
+resolve it through `crosspargen.cleanup_runtime`, and installation doctor
+profiles reject an incomplete bundle.
+
 ## Current Mainline Execution Path
 
 Chemical input normalization is now executable through

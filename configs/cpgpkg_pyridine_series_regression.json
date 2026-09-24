@@ -1,0 +1,46 @@
+{
+  "schema": "crosspargen.cpgpkg-regression/v1",
+  "reference_date": "2026-09-24",
+  "systems": {
+    "091": {
+      "system_name": "PYRIDINE_091_LIGPARGEN_RESP",
+      "normalized_chemical_input_sha256": "c70a50349bbd391c3983be423f3ef95c36f388abc6879a4646b9d0b7db95e92a",
+      "resp_charge_table_sha256": "35f6ca30815d3bcce6d8921ca82f6c2a4f5f53ca052d199a6b3e0543a40cdf89",
+      "aminoacids_rtp_sha256": "4c9797411e3f19b928a02cebb4d4aaa5522b4e6e1c7fe329be976e7c42bc0813",
+      "ffnonbonded_itp_sha256": "c0a98ca183fd823e0b2f40f0977171fae3f41e5b643acce655e080fa32806747",
+      "ffbonded_itp_sha256": "56c1e49b218f541747b889db35ce5d90f887e2ca769a4fbfc45a0f33c24faa30",
+      "resp_model_count": 5,
+      "polyconf_template_count": 12
+    },
+    "181": {
+      "system_name": "PYRIDINE_181_LIGPARGEN_RESP",
+      "normalized_chemical_input_sha256": "ea687b68244d7ddf51ba2a78b5f63b7cd4455b3187ab3245b4efe277f24d6efb",
+      "resp_charge_table_sha256": "eeb1a4fdb6cacfcd09e56c076a362f27c1237246c867fc099ea2500d08af81df",
+      "aminoacids_rtp_sha256": "106feb32cae62a09a6508692014c49e2dcef922164601f5405569241942ee47d",
+      "ffnonbonded_itp_sha256": "5204c43299c6ee58aefb63e1d21e11fa5a1bf8d9fd7db7da4af6f1b4af823d6d",
+      "ffbonded_itp_sha256": "6f7ce6a2ece7a10a377469da4753e9902526cd2244a31a66feb41fd38b87710a",
+      "resp_model_count": 6,
+      "polyconf_template_count": 12
+    },
+    "271": {
+      "system_name": "PYRIDINE_271_LIGPARGEN_RESP",
+      "normalized_chemical_input_sha256": "89bd64def4fc50bfd76952941d81e2c4f7c9c849bfe26a7f3c7f0da6dbe076be",
+      "resp_charge_table_sha256": "6eaac81002e271fdf9a449fb14f8ec8721d3cebc2b4266831e6706d48c5c27c2",
+      "aminoacids_rtp_sha256": "5edf40bfad8e5a1648c9e760df5d9114eb378367f93a9409a099252a517da127",
+      "ffnonbonded_itp_sha256": "6d296be270898b3988c86947fcfb5400d5fe4482a7bc5c63e52ea0b0dae6dc49",
+      "ffbonded_itp_sha256": "1723a86554dca2b64a3c8ee3d5602ea109511f4e9f9874a4e9cbe7deda8dfc65",
+      "resp_model_count": 6,
+      "polyconf_template_count": 12
+    },
+    "361": {
+      "system_name": "PYRIDINE_361_LIGPARGEN_RESP",
+      "normalized_chemical_input_sha256": "85d463ae719ccb109e01a31313363c300936fb4ac83a9a8741adf4ef738654bb",
+      "resp_charge_table_sha256": "7b172fd34080c3af38131598f3b0eddf86e9060f9ff6e2d7e786e2f57e9358ba",
+      "aminoacids_rtp_sha256": "3e9c7083488d00d4eae494bc082806334838b05892d462ffa264cadf4c6fd6b3",
+      "ffnonbonded_itp_sha256": "5563d496ddf89242879dd39e51aad7158b9070c9489dbd5fae0ccd65f7ee2234",
+      "ffbonded_itp_sha256": "967df6d36a3a3916f46fe21470fb60e2a8acd5d203565536f06403a41006fc28",
+      "resp_model_count": 6,
+      "polyconf_template_count": 12
+    }
+  }
+}

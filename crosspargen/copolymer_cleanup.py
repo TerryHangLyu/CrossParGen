@@ -12,6 +12,7 @@ from .audit import utc_timestamp, write_json
 from .fixed_z_box import FIXED_Z_BOX_POLICY_VERSION, enforce_fixed_z_gro
 from .pe_aromatic_cleanup import (
     PROJECT_ROOT,
+    REFERENCE_CLEANUP_DIR,
     _qc,
     _read_json,
     _repair_to_pre_em_clean,
@@ -92,11 +93,7 @@ def _run_formal_make_dry_precleanup(
         and centered.stat().st_size > 0
     )
 
-    script = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "run_make_dry_style_cleanup.py"
-    )
+    module_command = [sys.executable, "-m", "crosspargen.make_dry_cleanup"]
     common = [
         "--workdir", str(formal_dir),
         "--system", system,
@@ -112,14 +109,13 @@ def _run_formal_make_dry_precleanup(
     if mpiexec_command:
         common.extend(["--mpiexec", mpiexec_command])
     prepare_command = [
-        sys.executable,
-        str(script),
+        *module_command,
         "prepare",
         *common,
         "--source-gro", str(source_gro),
         "--source-top", str(source_top),
     ]
-    lammps_stage_command = [sys.executable, str(script), "lammps", *common]
+    lammps_stage_command = [*module_command, "lammps", *common]
     prepare_rc: int | None = None
     lammps_rc: int | None = None
     if not reusable:
@@ -374,7 +370,7 @@ def _push_piercing_bonds_outward(
     summary_json = f"{prefix}_pushbond.json"
     command = [
         sys.executable,
-        str(PROJECT_ROOT / "pe_cc_smoke" / "experimental_push_piercing_bonds_outward.py"),
+        str(REFERENCE_CLEANUP_DIR / "experimental_push_piercing_bonds_outward.py"),
         "--workdir",
         ".",
         "--gro",

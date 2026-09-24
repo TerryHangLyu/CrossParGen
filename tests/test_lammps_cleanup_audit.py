@@ -1,15 +1,8 @@
-import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
 from crosspargen import pe_aromatic_cleanup
-
-
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_make_dry_style_cleanup.py"
-SPEC = importlib.util.spec_from_file_location("run_make_dry_style_cleanup", SCRIPT)
-assert SPEC is not None and SPEC.loader is not None
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
+from crosspargen import make_dry_cleanup as MODULE
 
 
 def test_lammps_engine_health_requires_clean_completion_signals() -> None:
