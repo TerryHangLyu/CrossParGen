@@ -121,6 +121,22 @@ run_install_step \
   "$conda_frontend" run --name "$environment_name" \
     crosspargen bootstrap-gromacs "${bootstrap_args[@]}"
 
+gromacs_strategy="$($conda_frontend run --name "$environment_name" \
+  python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("strategy") or "")' \
+  "$root_dir/crosspargen_gromacs_bootstrap.json")"
+
+doctor_args=(
+  --profile auto-dry2d
+  --require-managed-env-tools
+  --strict
+  --out "$root_dir/crosspargen_install_doctor.json"
+)
+if [[ "$gromacs_strategy" == "reuse_system_gromacs" ]]; then
+  # bootstrap-gromacs has already version-probed this executable. It is an
+  # intentional installation strategy even though it lives outside Conda.
+  doctor_args+=(--allow-system-gmx)
+fi
+
 if [[ "$skip_qm" == "0" ]]; then
   if [[ ! -f "$qm_environment_file" ]]; then
     echo "CrossParGen: QM environment file was not found: $qm_environment_file" >&2
@@ -177,12 +193,13 @@ if [[ "$skip_lammps" == "0" ]]; then
   "$conda_frontend" run --name "$lammps_environment_name" lmp -h >/dev/null
   "$conda_frontend" run --name "$lammps_environment_name" mpiexec --version >/dev/null
 
+  if [[ "$gromacs_strategy" == "reuse_system_gromacs" ]]; then
+    echo "CrossParGen: validating installation with the bootstrap-verified system GROMACS"
+  else
+    echo "CrossParGen: validating installation with GROMACS managed inside $environment_name"
+  fi
   "$conda_frontend" run --name "$environment_name" \
-    crosspargen doctor \
-      --profile auto-dry2d \
-      --require-managed-env-tools \
-      --strict \
-      --out "$root_dir/crosspargen_install_doctor.json"
+    crosspargen doctor "${doctor_args[@]}"
 else
   "$conda_frontend" run --name "$environment_name" \
     crosspargen doctor \
@@ -200,9 +217,14 @@ else
   echo "  QM installation skipped because CROSSPARGEN_SKIP_QM=1"
 fi
 if [[ "$skip_lammps" == "0" ]]; then
-  echo "  GROMACS: managed by $environment_name"
   echo "  LAMMPS/OpenMPI: managed by $lammps_environment_name"
-  echo "  crosspargen doctor --profile auto-dry2d --require-managed-env-tools --strict"
+  if [[ "$gromacs_strategy" == "reuse_system_gromacs" ]]; then
+    echo "  GROMACS: bootstrap-verified system installation"
+    echo "  crosspargen doctor --profile auto-dry2d --require-managed-env-tools --allow-system-gmx --strict"
+  else
+    echo "  GROMACS: managed by $environment_name"
+    echo "  crosspargen doctor --profile auto-dry2d --require-managed-env-tools --strict"
+  fi
 else
   echo "  LAMMPS installation skipped because CROSSPARGEN_SKIP_LAMMPS=1"
   echo "  crosspargen doctor --profile typing --strict"

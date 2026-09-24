@@ -169,6 +169,24 @@ def test_host_gpu_installer_manages_lammps_sidecar_by_default() -> None:
     assert '--require-managed-env-tools' in installer
 
 
+def test_host_gpu_installer_accepts_a_bootstrap_verified_system_gromacs() -> None:
+    root = Path(__file__).resolve().parents[1]
+    installer = (root / "scripts" / "install_crosspargen_host_gpu.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'gromacs_strategy=' in installer
+    assert '"$gromacs_strategy" == "reuse_system_gromacs"' in installer
+    assert 'doctor_args+=(--allow-system-gmx)' in installer
+    assert "bootstrap-verified system GROMACS" in installer
+    assert "GROMACS: managed by $environment_name" in installer
+    assert "GROMACS: bootstrap-verified system installation" in installer
+    assert (
+        "crosspargen doctor --profile auto-dry2d --require-managed-env-tools "
+        "--allow-system-gmx --strict"
+    ) in installer
+
+
 def test_host_gpu_installer_manages_qm_sidecar_by_default() -> None:
     root = Path(__file__).resolve().parents[1]
     installer = (root / "scripts" / "install_crosspargen_host_gpu.sh").read_text(

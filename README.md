@@ -81,6 +81,10 @@ verified before use.
 After installation, validate the managed QM fallback stack and both MD engines
 with
 `crosspargen doctor --profile auto-dry2d --require-managed-env-tools --strict`.
+When the installer deliberately reuses a qualified site GROMACS installation
+(`strategy=reuse_system_gromacs`), it automatically adds and prints
+`--allow-system-gmx`. This exception applies only to the already-probed GROMACS
+executable; the LAMMPS, MPI, and QM sidecars remain strictly checked.
 GPU4PySCF availability is reported separately; its absence activates the
 audited PySCF CPU fallback rather than invalidating the installation.
 
