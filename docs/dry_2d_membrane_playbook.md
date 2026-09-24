@@ -146,6 +146,14 @@ The accelerator choice, executable capability probe, effective rank count,
 and any automatic GPU-to-CPU runtime fallback are recorded in
 `lammps_stage_audit.json`.
 
+For the 8-rank CPU path, CrossParGen performs stage-local rank placement rather
+than inheriting `OMP_PROC_BIND`/`OMP_PLACES` from an outer resource script.
+Each rank is pinned to a different reserved physical core before LAMMPS starts.
+The live `Cpus_allowed_list` records are checked in
+`lammps_rank_affinity_audit.json`; the same check applies after an automatic
+GPU/KOKKOS-to-CPU fallback. These child-process settings do not modify the
+OpenMP configuration subsequently used by GROMACS.
+
 ### 8. Run residual CrossParGen geometry repair
 
 The long soft-NPT profile can still leave local defects. Run the established

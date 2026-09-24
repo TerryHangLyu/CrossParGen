@@ -7,9 +7,11 @@ import json
 import math
 import os
 import re
+import signal
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +110,8 @@ CPU_REPAIR_LBFGS_MDP = (
 )
 LAMMPS_RESTART_INTERVAL_STEPS = 10000
 MAX_PRE_EXPANSION_BONDED_Z_DELTA_NM = 0.3
+LAMMPS_AFFINITY_AUDIT_TIMEOUT_S = 30.0
+LAMMPS_AFFINITY_FAILURE_RETURN_CODE = 97
 
 
 def run_logged(command: list[str], cwd: Path, log: Path, env: dict[str, str] | None = None) -> int:
@@ -122,6 +126,137 @@ def run_logged(command: list[str], cwd: Path, log: Path, env: dict[str, str] | N
             check=False,
         )
     return completed.returncode
+
+
+def _parse_cpu_id_list(value: str) -> list[int]:
+    ids: list[int] = []
+    for token in re.split(r"[\s,]+", value.strip()):
+        if not token:
+            continue
+        if "-" in token:
+            start_text, end_text = token.split("-", 1)
+            start, end = int(start_text), int(end_text)
+            if end < start:
+                raise ValueError(f"Invalid CPU range: {token}")
+            ids.extend(range(start, end + 1))
+        else:
+            ids.append(int(token))
+    return list(dict.fromkeys(ids))
+
+
+def _physical_core_key(cpu_id: int) -> tuple[int, int]:
+    topology = Path(f"/sys/devices/system/cpu/cpu{cpu_id}/topology")
+    try:
+        package = int((topology / "physical_package_id").read_text().strip())
+        core = int((topology / "core_id").read_text().strip())
+    except (OSError, ValueError):
+        return (0, cpu_id)
+    return (package, core)
+
+
+def _reserved_cpu_candidates() -> tuple[list[int], str]:
+    allowed = sorted(os.sched_getaffinity(0))
+    explicit = os.environ.get("CROSSPARGEN_CPU_IDS")
+    source = "CROSSPARGEN_CPU_IDS"
+    if explicit is None:
+        explicit = os.environ.get("CPU_CORES")
+        source = "CPU_CORES"
+    if explicit is None or not explicit.strip():
+        return allowed, "os.sched_getaffinity(0)"
+
+    text = explicit.strip()
+    if text.isdigit():
+        count = int(text)
+        if count < 1 or count > len(allowed):
+            raise RuntimeError(
+                f"{source}={text} cannot select from allowed CPUs {allowed}"
+            )
+        return allowed[:count], f"{source}_count"
+
+    requested = _parse_cpu_id_list(text)
+    outside = sorted(set(requested) - set(allowed))
+    if outside:
+        raise RuntimeError(
+            f"{source} requests CPUs outside the parent affinity: {outside}; "
+            f"allowed={allowed}"
+        )
+    return requested, f"{source}_list"
+
+
+def plan_lammps_cpu_affinity(ranks: int) -> dict[str, Any]:
+    if ranks < 1:
+        raise ValueError("LAMMPS MPI rank count must be positive")
+    candidates, source = _reserved_cpu_candidates()
+    selected: list[int] = []
+    selected_keys: list[tuple[int, int]] = []
+    seen_cores: set[tuple[int, int]] = set()
+    for cpu_id in candidates:
+        key = _physical_core_key(cpu_id)
+        if key in seen_cores:
+            continue
+        seen_cores.add(key)
+        selected.append(cpu_id)
+        selected_keys.append(key)
+        if len(selected) == ranks:
+            break
+    if len(selected) < ranks:
+        raise RuntimeError(
+            f"LAMMPS requested {ranks} MPI ranks but only {len(selected)} distinct "
+            f"physical cores are available in {candidates}"
+        )
+    return {
+        "required": True,
+        "rank_count": ranks,
+        "selection_source": source,
+        "parent_allowed_cpu_ids": sorted(os.sched_getaffinity(0)),
+        "candidate_cpu_ids": candidates,
+        "selected_cpu_ids": selected,
+        "selected_physical_cores": [list(value) for value in selected_keys],
+        "mapping": [
+            {
+                "local_rank": rank,
+                "cpu_id": cpu_id,
+                "physical_core": list(core),
+            }
+            for rank, (cpu_id, core) in enumerate(zip(selected, selected_keys, strict=True))
+        ],
+    }
+
+
+def lammps_stage_environment(
+    base: dict[str, str],
+    *,
+    affinity_plan: dict[str, Any] | None,
+    affinity_dir: Path | None,
+) -> dict[str, str]:
+    env = dict(base)
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
+    env.pop("OMP_PLACES", None)
+    env.pop("OMP_PROC_BIND", None)
+    env.update(
+        {
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "UCX_TLS": env.get("UCX_TLS", "self,tcp"),
+        }
+    )
+    if affinity_plan and affinity_plan.get("required"):
+        env["CROSSPARGEN_LAMMPS_CPU_IDS"] = ",".join(
+            str(value) for value in affinity_plan["selected_cpu_ids"]
+        )
+        env["CROSSPARGEN_LAMMPS_EXPECTED_RANKS"] = str(
+            affinity_plan["rank_count"]
+        )
+        if affinity_dir is not None:
+            env["CROSSPARGEN_LAMMPS_AFFINITY_DIR"] = str(affinity_dir.resolve())
+    else:
+        env.pop("CROSSPARGEN_LAMMPS_CPU_IDS", None)
+        env.pop("CROSSPARGEN_LAMMPS_EXPECTED_RANKS", None)
+        env.pop("CROSSPARGEN_LAMMPS_AFFINITY_DIR", None)
+    return env
 
 
 def add_periodic_lammps_restart(
@@ -646,11 +781,193 @@ def _lammps_launch(
     lammps_part = [str(args.lammps), *plan["command_flags"], "-in", "soft_eq.input"]
     command = lammps_part
     if plan["mpi_ranks"] > 1:
+        affinity_plan = (
+            plan_lammps_cpu_affinity(int(plan["mpi_ranks"]))
+            if plan["selected"] == "cpu"
+            else None
+        )
+        plan["cpu_affinity_plan"] = affinity_plan
         command = [
-            str(args.mpiexec), "--bind-to", "none", "--map-by", "slot:OVERSUBSCRIBE",
-            "-n", str(plan["mpi_ranks"]), *lammps_part,
+            str(args.mpiexec),
+            "--bind-to",
+            "none",
+            "--map-by",
+            "slot",
+            "-n",
+            str(plan["mpi_ranks"]),
+            *(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("lammps_rank_affinity.py")),
+                ]
+                if affinity_plan is not None
+                else []
+            ),
+            *lammps_part,
         ]
+    else:
+        plan["cpu_affinity_plan"] = None
     return command, plan
+
+
+def _read_rank_affinity_records(audit_dir: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for path in sorted(audit_dir.glob("rank_*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        record["audit_file"] = str(path)
+        records.append(record)
+    return records
+
+
+def _runtime_rank_affinity_audit(
+    records: list[dict[str, Any]],
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    expected_ranks = int(plan["rank_count"])
+    selected = {int(value) for value in plan["selected_cpu_ids"]}
+    failures: list[str] = []
+    if len(records) != expected_ranks:
+        failures.append(
+            f"expected {expected_ranks} rank records, observed {len(records)}"
+        )
+    global_ranks = [record.get("global_rank") for record in records]
+    local_ranks = [record.get("local_rank") for record in records]
+    observed_cpus = [int(record["selected_cpu"]) for record in records]
+    if len(set(global_ranks)) != len(global_ranks):
+        failures.append("MPI global rank records are not unique")
+    if set(local_ranks) != set(range(expected_ranks)):
+        failures.append(
+            f"MPI local ranks do not cover 0..{expected_ranks - 1}: {local_ranks}"
+        )
+    if len(set(observed_cpus)) != expected_ranks:
+        failures.append(
+            f"MPI ranks cover only {len(set(observed_cpus))} distinct CPUs: "
+            f"{observed_cpus}"
+        )
+    outside = sorted(set(observed_cpus) - selected)
+    if outside:
+        failures.append(f"MPI ranks escaped the reserved CPU set: {outside}")
+
+    physical = [_physical_core_key(cpu_id) for cpu_id in observed_cpus]
+    if len(set(physical)) != len(physical):
+        failures.append("MPI ranks do not cover distinct physical cores")
+
+    for record in records:
+        cpu_id = int(record["selected_cpu"])
+        allowed = [int(value) for value in record.get("cpus_allowed", [])]
+        if allowed != [cpu_id]:
+            failures.append(
+                f"rank {record.get('global_rank')} wrapper affinity is {allowed}, "
+                f"expected [{cpu_id}]"
+            )
+        pid = int(record.get("pid", -1))
+        live_allowed: list[int] | None = None
+        if pid > 0:
+            try:
+                live_allowed = sorted(os.sched_getaffinity(pid))
+            except (OSError, ProcessLookupError):
+                live_allowed = None
+        record["live_cpus_allowed"] = live_allowed
+        if live_allowed is not None and live_allowed != [cpu_id]:
+            failures.append(
+                f"rank {record.get('global_rank')} live affinity is "
+                f"{live_allowed}, expected [{cpu_id}]"
+            )
+        if record.get("omp_places") is not None:
+            failures.append(
+                f"rank {record.get('global_rank')} inherited OMP_PLACES"
+            )
+        if record.get("omp_proc_bind") is not None:
+            failures.append(
+                f"rank {record.get('global_rank')} inherited OMP_PROC_BIND"
+            )
+        if record.get("omp_num_threads") != "1":
+            failures.append(
+                f"rank {record.get('global_rank')} OMP_NUM_THREADS is not 1"
+            )
+    return {
+        "accepted": not failures,
+        "required": True,
+        "expected_rank_count": expected_ranks,
+        "observed_rank_count": len(records),
+        "selected_cpu_ids": sorted(selected),
+        "observed_cpu_ids": observed_cpus,
+        "distinct_cpu_count": len(set(observed_cpus)),
+        "distinct_physical_core_count": len(set(physical)),
+        "records": records,
+        "failures": failures,
+    }
+
+
+def _terminate_process_group(process: subprocess.Popen[str]) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=5.0)
+    except (ProcessLookupError, subprocess.TimeoutExpired):
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+
+def run_lammps_logged(
+    command: list[str],
+    cwd: Path,
+    log: Path,
+    env: dict[str, str],
+    affinity_plan: dict[str, Any] | None,
+    affinity_dir: Path | None,
+    *,
+    timeout_s: float = LAMMPS_AFFINITY_AUDIT_TIMEOUT_S,
+) -> tuple[int, dict[str, Any]]:
+    if not affinity_plan or not affinity_plan.get("required"):
+        return run_logged(command, cwd, log, env), {
+            "accepted": True,
+            "required": False,
+            "reason": "LAMMPS launch does not use multi-rank CPU mode",
+        }
+    if affinity_dir is None:
+        raise ValueError("CPU MPI LAMMPS launch requires an affinity audit directory")
+    if affinity_dir.exists():
+        shutil.rmtree(affinity_dir)
+    affinity_dir.mkdir(parents=True)
+
+    with log.open("w", encoding="utf-8") as handle:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            text=True,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + timeout_s
+        records: list[dict[str, Any]] = []
+        while time.monotonic() < deadline:
+            records = _read_rank_affinity_records(affinity_dir)
+            if len(records) >= int(affinity_plan["rank_count"]):
+                break
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+        audit = _runtime_rank_affinity_audit(records, affinity_plan)
+        audit["audit_dir"] = str(affinity_dir)
+        audit["timeout_s"] = timeout_s
+        if not audit["accepted"]:
+            _terminate_process_group(process)
+            audit["launcher_returncode"] = process.returncode
+            return LAMMPS_AFFINITY_FAILURE_RETURN_CODE, audit
+        returncode = process.wait()
+        audit["launcher_returncode"] = returncode
+        return returncode, audit
 
 
 def _collect_lammps_output(
@@ -730,26 +1047,72 @@ def _collect_lammps_output(
 def run_lammps(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
     intermol_dir = workdir / "intermol"
+    affinity_root = intermol_dir / "lammps_affinity"
+    attempts: list[dict[str, Any]] = []
+
+    def execute_attempt(
+        command: list[str],
+        plan: dict[str, Any],
+        *,
+        label: str,
+        stdout_path: Path,
+    ) -> tuple[int, dict[str, Any]]:
+        affinity_plan = plan.get("cpu_affinity_plan")
+        affinity_dir = (
+            affinity_root / label
+            if affinity_plan and affinity_plan.get("required")
+            else None
+        )
+        env = lammps_stage_environment(
+            os.environ.copy(),
+            affinity_plan=affinity_plan,
+            affinity_dir=affinity_dir,
+        )
+        returncode, affinity_audit = run_lammps_logged(
+            command,
+            intermol_dir,
+            stdout_path,
+            env,
+            affinity_plan,
+            affinity_dir,
+        )
+        attempts.append(
+            {
+                "selected": plan["selected"],
+                "command": command,
+                "returncode": returncode,
+                "stdout": str(stdout_path),
+                "cpu_affinity": affinity_audit,
+            }
+        )
+        write_json(
+            workdir / "lammps_rank_affinity_audit.json",
+            {
+                "created_at": utc_timestamp(),
+                "phase": "lammps_rank_affinity",
+                "success": all(
+                    bool(item["cpu_affinity"].get("accepted"))
+                    for item in attempts
+                ),
+                "attempts": attempts,
+            },
+        )
+        if affinity_audit.get("required") and not affinity_audit.get("accepted"):
+            failures = "; ".join(affinity_audit.get("failures", []))
+            raise RuntimeError(
+                "LAMMPS CPU MPI affinity validation failed before the soft-potential "
+                f"stage could continue: {failures}. Inspect "
+                f"{workdir / 'lammps_rank_affinity_audit.json'}"
+            )
+        return returncode, affinity_audit
+
     command, acceleration_plan = _lammps_launch(args)
-    env = os.environ.copy()
-    env.pop("PYTHONHOME", None)
-    env.pop("PYTHONPATH", None)
-    env.update({
-        "OMP_NUM_THREADS": "1",
-        "OPENBLAS_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-        "NUMEXPR_NUM_THREADS": "1",
-        "UCX_TLS": env.get("UCX_TLS", "self,tcp"),
-    })
-    rc = run_logged(command, intermol_dir, intermol_dir / "lammps.stdout", env)
-    attempts = [
-        {
-            "selected": acceleration_plan["selected"],
-            "command": command,
-            "returncode": rc,
-            "stdout": str(intermol_dir / "lammps.stdout"),
-        }
-    ]
+    rc, affinity_audit = execute_attempt(
+        command,
+        acceleration_plan,
+        label=f"initial_{acceleration_plan['selected']}",
+        stdout_path=intermol_dir / "lammps.stdout",
+    )
     if (
         rc != 0
         and args.lammps_acceleration == "auto"
@@ -758,20 +1121,18 @@ def run_lammps(args: argparse.Namespace) -> dict[str, Any]:
         failed_mode = acceleration_plan["selected"]
         command, acceleration_plan = _lammps_launch(args, requested="cpu")
         fallback_stdout = intermol_dir / "lammps_cpu_fallback.stdout"
-        rc = run_logged(command, intermol_dir, fallback_stdout, env)
-        attempts.append(
-            {
-                "selected": "cpu",
-                "command": command,
-                "returncode": rc,
-                "stdout": str(fallback_stdout),
-            }
+        rc, affinity_audit = execute_attempt(
+            command,
+            acceleration_plan,
+            label="cpu_fallback",
+            stdout_path=fallback_stdout,
         )
         acceleration_plan["requested"] = "auto"
         acceleration_plan["fallback_reason"] = (
             f"{failed_mode}_runtime_returncode_{attempts[0]['returncode']}"
         )
     acceleration_plan["runtime_attempts"] = attempts
+    acceleration_plan["runtime_affinity_audit"] = affinity_audit
     return _collect_lammps_output(
         args, command, acceleration_plan, rc, "executed_and_collected"
     )

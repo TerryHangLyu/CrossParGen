@@ -109,6 +109,14 @@ and `--mpiexec-command` remain available as expert overrides. See
 `docs/install_gpu_nvidia.md` for the dependency boundary and verification
 details.
 
+CPU LAMMPS stages use one MPI rank per selected physical core. CrossParGen
+derives the eligible CPUs from the current process affinity (or the optional
+`CROSSPARGEN_CPU_IDS`/`CPU_CORES` reservation), removes inherited OpenMP
+placement variables only from the LAMMPS child environment, and verifies each
+live rank before allowing the soft-potential stage to continue. The audit is
+written to `lammps_rank_affinity_audit.json`; a collapsed or out-of-reservation
+rank layout fails immediately instead of silently running on one CPU.
+
 `environment-gpu-nvidia.yml` remains an explicit expert-operated portable
 profile for exceptional hosts, but it is no longer an automatic fallback.
 `environment-gpu-nvidia-latest.yml` remains the larger opt-in 2026.3 profile.
