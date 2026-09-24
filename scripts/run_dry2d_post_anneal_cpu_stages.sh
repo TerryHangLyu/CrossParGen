@@ -14,7 +14,6 @@ WORK_ROOT=$(cd "${PROJECT_DIR}/.." && pwd)
 SYSTEM_DIR="${RUN_ROOT}/system${SYSTEM}"
 PY="${WORK_ROOT}/.conda_xpoly/bin/python"
 GMX="/shared/easybuild/software/GROMACS/2024.4-foss-2023b-CUDA-12.4.0/bin/gmx"
-V5="${WORK_ROOT}/Algorithms_for_building_2D_membrane/xlink_full_pipeline_v5.py"
 SOURCE_PACKAGE="${PROJECT_DIR}/runs/dry2d_integrated_20260815_1_refreshed_20260816/system181/package"
 ORDINARY_FF="${PROJECT_DIR}/runs/system181_element_ports_20260819/deduplicated_forcefield/10Q5_SYSTEM181_DEDUP.ff"
 PRODUCTION_PACKAGE="${SYSTEM_DIR}/crosslink_package_production"
@@ -40,7 +39,7 @@ cd "${PROJECT_DIR}"
 
 for output in "${PRIMARY}" "${REPLAY}"; do
     "${PY}" scripts/run_v5_selector.py \
-        --gro "${FIRST_DRY}/annealing.gro" --v5 "${V5}" --out "${output}" \
+        --gro "${FIRST_DRY}/annealing.gro" --out "${output}" \
         --chain-count 10 --residues-per-chain 150 \
         --precursor-residue N01 --product-residue B01 --attachment-atom N2 \
         --cu-count-per-cru 10 "${ELIGIBLE_ARGS[@]}" \

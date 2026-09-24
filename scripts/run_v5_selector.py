@@ -9,12 +9,13 @@ from crosspargen.v5_balanced_selector import (
     V5SelectorConfig,
     run_selector,
 )
+from crosspargen.selector_runtime import require_selector_runtime
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the generalized balanced xy-only v5 selector")
     parser.add_argument("--gro", type=Path, required=True)
-    parser.add_argument("--v5", type=Path, required=True)
+    parser.add_argument("--v5", type=Path, default=None)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--chain-count", type=int, default=10)
     parser.add_argument("--residues-per-chain", type=int, default=150)
@@ -31,7 +32,7 @@ def main() -> None:
     audit = run_selector(
         gro_path=args.gro,
         output_dir=args.out,
-        v5_path=args.v5,
+        v5_path=args.v5 or require_selector_runtime(),
         chain_count=args.chain_count,
         residues_per_chain=args.residues_per_chain,
         site_definition=ReactionSiteDefinition(

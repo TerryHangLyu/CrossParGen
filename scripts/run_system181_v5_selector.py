@@ -9,12 +9,13 @@ from crosspargen.v5_balanced_selector import (
     V5SelectorConfig,
     run_selector,
 )
+from crosspargen.selector_runtime import require_selector_runtime
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gro", type=Path, required=True)
-    parser.add_argument("--v5", type=Path, required=True)
+    parser.add_argument("--v5", type=Path, default=None)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=1009179)
     parser.add_argument("--min-distance-A", type=float, default=10.0)
@@ -22,7 +23,7 @@ def main() -> None:
     audit = run_selector(
         gro_path=args.gro,
         output_dir=args.out,
-        v5_path=args.v5,
+        v5_path=args.v5 or require_selector_runtime(),
         chain_count=10,
         residues_per_chain=150,
         site_definition=ReactionSiteDefinition(

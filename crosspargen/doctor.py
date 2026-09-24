@@ -19,6 +19,7 @@ from .cleanup_runtime import validate_cleanup_runtime
 from .external_tools import resolve_executable
 from .lammps_acceleration import parse_lammps_help
 from .qm_resp_backend import resolve_qm_python, resolve_xtb
+from .selector_runtime import validate_selector_runtime
 
 
 PROFILE_REQUIREMENTS = {
@@ -34,6 +35,7 @@ PROFILE_REQUIREMENTS = {
         "mpiexec",
         "intermol",
         "cleanup_runtime",
+        "selector_runtime",
     },
     "gpu-dry2d": {
         "numpy",
@@ -44,6 +46,7 @@ PROFILE_REQUIREMENTS = {
         "mpiexec",
         "intermol",
         "cleanup_runtime",
+        "selector_runtime",
         "nvidia_smi",
     },
     "auto-dry2d": {
@@ -55,6 +58,7 @@ PROFILE_REQUIREMENTS = {
         "mpiexec",
         "intermol",
         "cleanup_runtime",
+        "selector_runtime",
         "qm_python",
         "xtb",
     },
@@ -72,6 +76,7 @@ PROFILE_REQUIREMENTS = {
         "lammps",
         "mpiexec",
         "cleanup_runtime",
+        "selector_runtime",
     },
 }
 
@@ -289,7 +294,26 @@ def build_doctor_report(
             ),
         }
     )
-    bundled_components = {"cleanup_runtime": cleanup_runtime}
+    selector_runtime = validate_selector_runtime()
+    selector_runtime.update(
+        {
+            "key": "selector_runtime",
+            "required": "selector_runtime" in required,
+            "available": bool(selector_runtime["accepted"]),
+            "origin": selector_runtime["selector_path"],
+            "status": (
+                "pass"
+                if selector_runtime["accepted"]
+                else "fail"
+                if "selector_runtime" in required
+                else "skip"
+            ),
+        }
+    )
+    bundled_components = {
+        "cleanup_runtime": cleanup_runtime,
+        "selector_runtime": selector_runtime,
+    }
     failures = [
         f"python:{key}" for key, value in packages.items() if value["status"] == "fail"
     ] + [

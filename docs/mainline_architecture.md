@@ -27,6 +27,12 @@ means that a separate sibling directory must exist. Production entry points
 resolve it through `crosspargen.cleanup_runtime`, and installation doctor
 profiles reject an incomplete bundle.
 
+The mature xy-only candidate generator used by the two-dimensional
+crosslink-site selector is likewise distributed as
+`crosspargen/pinned_v5_selector.py`. `crosspargen.selector_runtime` verifies
+its pinned SHA256 before selection, so production builds do not read the old
+sibling `Algorithms_for_building_2D_membrane/` development tree.
+
 ## Current Mainline Execution Path
 
 Chemical input normalization is now executable through

@@ -59,6 +59,28 @@ def test_dry2d_profile_requires_bundled_cleanup_runtime(monkeypatch) -> None:
     assert report["success"] is False
 
 
+def test_dry2d_profile_requires_bundled_selector_runtime(monkeypatch) -> None:
+    monkeypatch.setattr(
+        doctor,
+        "validate_selector_runtime",
+        lambda: {
+            "accepted": False,
+            "selector_path": "/missing/pinned_v5_selector.py",
+            "expected_sha256": "expected",
+            "actual_sha256": None,
+            "missing": ["pinned_v5_selector.py"],
+        },
+    )
+
+    report = doctor.build_doctor_report(profile="dry2d")
+
+    runtime = report["bundled_components"]["selector_runtime"]
+    assert runtime["required"] is True
+    assert runtime["status"] == "fail"
+    assert "bundled:selector_runtime" in report["failures"]
+    assert report["success"] is False
+
+
 def test_strict_mode_rejects_distribution_version_mismatch(monkeypatch) -> None:
     def fake_version(name: str) -> str | None:
         if name == "crosspargen":

@@ -15,9 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .audit import utc_timestamp, write_csv_rows, write_json
-
-
-PINNED_V5_SHA256 = "9b3dd7bf61263be7a935c9c1d9f19f5fe15b9a78b9c5f3d20216ec7cd697a7a4"
+from .selector_runtime import PINNED_V5_SHA256
 
 
 @dataclass(frozen=True)

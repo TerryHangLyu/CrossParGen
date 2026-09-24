@@ -95,6 +95,11 @@ validate this bundled runtime as `cleanup_runtime`. A missing
 `lammps_soft_relax.py` or any other required cleanup component therefore makes
 installation validation fail before a membrane run starts.
 
+The validated two-dimensional crosslink-site selector is also bundled as
+`crosspargen/pinned_v5_selector.py`. Its SHA256 is checked before every use,
+and the same doctor profiles report it as `selector_runtime`. A clean clone no
+longer needs a sibling `Algorithms_for_building_2D_membrane` directory.
+
 `dry2d-build` automatically resolves `gmx` from the active environment and
 `lmp`/`mpiexec` from the managed `crosspargen-lammps` sidecar. Its default
 `--lammps-acceleration auto` mode selects `soft/gpu`, `soft/kk`, or CPU from

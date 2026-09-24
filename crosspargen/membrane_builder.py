@@ -18,6 +18,7 @@ from .academic_opls_parameterization import (
 from .audit import read_json, utc_timestamp, write_csv_rows, write_json
 from .cu_state_forcefield import state_to_gromacs_residue
 from .fixed_z_box import enforce_fixed_z_gro
+from .selector_runtime import require_selector_runtime
 from .v5_balanced_selector import (
     ReactionSiteDefinition,
     V5SelectorConfig,
@@ -991,11 +992,7 @@ def _select_links_with_pinned_v5(
         if relaxed_source is not None
         else package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
     )
-    v5_path = (
-        Path(__file__).resolve().parents[2]
-        / "Algorithms_for_building_2D_membrane"
-        / "xlink_full_pipeline_v5.py"
-    )
+    v5_path = require_selector_runtime()
     selector_audit = run_v5_selector(
         gro_path=source_gro,
         output_dir=output_dir,
@@ -1490,7 +1487,7 @@ def write_membrane_plan(
             "CU-state all-atom coordinate assembly, RTP/force-field/specbond generation, "
             "pdb2gmx, cleanup loop, and final QC still require implementation."
         ),
-        "selector_reference": "Algorithms_for_building_2D_membrane: xy PBC, no z-boundary links, balanced selector/candidate audit",
+        "selector_reference": "bundled pinned v5 selector: xy PBC, no z-boundary links, balanced selector/candidate audit",
         "crosslink_selection_report": str(package_dir / "crosslink_selection_report.csv"),
         "endpoint_plan": str(package_dir / "membrane_endpoint_plan.csv"),
         "balance_summary": str(package_dir / "crosslink_balance_summary.json"),
