@@ -31,6 +31,13 @@ from crosspargen.fixed_z_box import (
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
 )
+from crosspargen.audit import utc_timestamp, write_json
+from crosspargen.lammps_mpi_affinity import (
+    AFFINITY_FAILURE_RETURN_CODE,
+    build_lammps_cpu_mpi_command,
+    lammps_stage_environment,
+    run_rank_affinity_logged,
+)
 
 from bond_length_param_qc import parse_gro, parse_topology
 
@@ -567,31 +574,158 @@ def run_lammps_with_mpi_fallback(
     serial_cmd = [lammps_command, "-in", input_name]
     if lammps_np <= 1:
         run_logged(serial_cmd, workdir, f"{log_prefix}_serial.stdout", env=env)
-        return {"requested_np": lammps_np, "used_np": 1, "serial_fallback": False}
-
-    mpi_cmd = [mpiexec_command, "-n", str(lammps_np), *serial_cmd]
-    try:
-        run_logged(mpi_cmd, workdir, f"{log_prefix}_mpi.stdout", env=env)
         return {
+            "success": True,
             "requested_np": lammps_np,
-            "used_np": lammps_np,
+            "used_np": 1,
+            "mpi_affinity_required": False,
+            "mpi_affinity_passed": None,
+            "mpi_lammps_success": None,
             "serial_fallback": False,
+            "serial_fallback_reason": None,
         }
-    except RuntimeError as error:
-        if not allow_serial_fallback:
-            raise
+
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "_", log_prefix).strip("._")
+    attempt = 1
+    while True:
+        attempt_label = (
+            f"{safe_prefix}_mpi_affinity"
+            if attempt == 1
+            else f"{safe_prefix}_mpi_affinity_attempt_{attempt:03d}"
+        )
+        affinity_dir = workdir / attempt_label
+        audit_path = workdir / f"{attempt_label}_audit.json"
+        if not affinity_dir.exists() and not audit_path.exists():
+            break
+        attempt += 1
+
+    execution_audit: dict[str, object] = {
+        "created_at": utc_timestamp(),
+        "phase": "pe_cc_smoke_lammps_mpi_with_serial_fallback",
+        "log_prefix": log_prefix,
+        "input_name": input_name,
+        "success": False,
+        "requested_np": lammps_np,
+        "used_np": None,
+        "mpi_affinity_required": True,
+        "mpi_affinity_passed": False,
+        "mpi_lammps_success": False,
+        "serial_fallback": False,
+        "serial_fallback_reason": None,
+        "serial_fallback_success": None,
+        "serial_fallback_blocked": False,
+        "affinity_audit_dir": str(affinity_dir),
+        "audit_path": str(audit_path),
+    }
+    try:
+        mpi_cmd, affinity_plan = build_lammps_cpu_mpi_command(
+            mpiexec_command,
+            lammps_np,
+            serial_cmd,
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        execution_audit["resource_error"] = str(error)
+        execution_audit["serial_fallback_reason"] = "mpi_affinity_planning_failed"
+        execution_audit["serial_fallback_blocked"] = True
+        write_json(audit_path, execution_audit)
+        raise RuntimeError(
+            "LAMMPS MPI affinity planning failed; serial fallback is forbidden "
+            f"for resource errors: {error}. Inspect {audit_path}"
+        ) from error
+
+    mpi_env = lammps_stage_environment(
+        env,
+        affinity_plan=affinity_plan,
+        affinity_dir=affinity_dir,
+    )
+    mpi_log = workdir / f"{attempt_label}.stdout"
+    print("RUN", " ".join(mpi_cmd), flush=True)
+    try:
+        mpi_returncode, affinity_audit = run_rank_affinity_logged(
+            mpi_cmd,
+            workdir,
+            mpi_log,
+            mpi_env,
+            affinity_plan,
+            affinity_dir,
+        )
+    except OSError as error:
+        execution_audit.update(
+            {
+                "mpi_command": mpi_cmd,
+                "mpi_stdout": str(mpi_log),
+                    "resource_error": str(error),
+                    "serial_fallback_reason": "mpi_launcher_failed",
+                    "serial_fallback_blocked": True,
+            }
+        )
+        write_json(audit_path, execution_audit)
+        raise RuntimeError(
+            "LAMMPS MPI launcher failed before affinity validation; serial "
+            f"fallback is forbidden for resource errors: {error}. "
+            f"Inspect {audit_path}"
+        ) from error
+
+    affinity_passed = bool(affinity_audit.get("accepted"))
+    mpi_success = affinity_passed and mpi_returncode == 0
+    execution_audit.update(
+        {
+            "mpi_command": mpi_cmd,
+            "mpi_stdout": str(mpi_log),
+            "mpi_returncode": mpi_returncode,
+            "mpi_affinity_plan": affinity_plan,
+            "mpi_affinity": affinity_audit,
+            "mpi_affinity_passed": affinity_passed,
+            "mpi_lammps_success": mpi_success,
+        }
+    )
+    if not affinity_passed or mpi_returncode == AFFINITY_FAILURE_RETURN_CODE:
+        execution_audit["serial_fallback_reason"] = "mpi_affinity_validation_failed"
+        execution_audit["serial_fallback_blocked"] = True
+        write_json(audit_path, execution_audit)
+        failures = "; ".join(affinity_audit.get("failures", []))
+        raise RuntimeError(
+            "LAMMPS MPI affinity validation failed; serial fallback is forbidden "
+            f"for resource errors: {failures}. Inspect {audit_path}"
+        )
+
+    if mpi_returncode == 0:
+        execution_audit["used_np"] = lammps_np
+        execution_audit["success"] = True
+        write_json(audit_path, execution_audit)
+        return execution_audit
+
+    mpi_error = (
+        f"command failed returncode={mpi_returncode}: {' '.join(mpi_cmd)}"
+    )
+    execution_audit["mpi_error"] = mpi_error
+    if not allow_serial_fallback:
+        execution_audit["serial_fallback_reason"] = "mpi_lammps_runtime_failed"
+        execution_audit["success"] = False
+        write_json(audit_path, execution_audit)
+        raise RuntimeError(mpi_error)
+
+    execution_audit["serial_fallback"] = True
+    execution_audit["serial_fallback_reason"] = "mpi_lammps_runtime_failed"
+    try:
         run_logged(
             serial_cmd,
             workdir,
             f"{log_prefix}_serial_fallback.stdout",
             env=env,
         )
-        return {
-            "requested_np": lammps_np,
-            "used_np": 1,
-            "serial_fallback": True,
-            "mpi_error": str(error),
-        }
+    except RuntimeError as error:
+        execution_audit["used_np"] = 1
+        execution_audit["serial_fallback_success"] = False
+        execution_audit["serial_error"] = str(error)
+        execution_audit["success"] = False
+        write_json(audit_path, execution_audit)
+        raise
+    execution_audit["used_np"] = 1
+    execution_audit["serial_fallback_success"] = True
+    execution_audit["success"] = True
+    write_json(audit_path, execution_audit)
+    return execution_audit
 
 
 def intermol_soft(workdir: Path, gro: str, prefix: str, args: argparse.Namespace) -> tuple[str, dict]:

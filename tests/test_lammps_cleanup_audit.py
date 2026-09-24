@@ -2,12 +2,14 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from crosspargen import pe_aromatic_cleanup
 from crosspargen import make_dry_cleanup as MODULE
+from crosspargen import lammps_mpi_affinity as AFFINITY
 
 
 def test_lammps_engine_health_requires_clean_completion_signals() -> None:
@@ -241,12 +243,16 @@ def test_lammps_stage_environment_removes_outer_openmp_binding(
 def test_lammps_cpu_affinity_plan_uses_distinct_reserved_physical_cores(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(MODULE.os, "sched_getaffinity", lambda pid: {12, 13, 14, 15})
-    monkeypatch.setattr(MODULE, "_physical_core_key", lambda cpu: (0, cpu))
+    monkeypatch.setattr(
+        AFFINITY.os,
+        "sched_getaffinity",
+        lambda pid: {12, 13, 14, 15},
+    )
+    monkeypatch.setattr(AFFINITY, "physical_core_key", lambda cpu: (0, cpu))
     monkeypatch.setenv("CPU_CORES", "12-15")
     monkeypatch.delenv("CROSSPARGEN_CPU_IDS", raising=False)
 
-    plan = MODULE.plan_lammps_cpu_affinity(3)
+    plan = AFFINITY.plan_lammps_cpu_affinity(3)
 
     assert plan["selection_source"] == "CPU_CORES_list"
     assert plan["selected_cpu_ids"] == [12, 13, 14]
@@ -269,7 +275,7 @@ def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
         },
     )
     monkeypatch.setattr(
-        MODULE,
+        AFFINITY,
         "plan_lammps_cpu_affinity",
         lambda ranks: {
             "required": True,
@@ -309,14 +315,14 @@ def _rank_record(rank: int, cpu_id: int) -> dict[str, object]:
 
 
 def test_runtime_rank_affinity_audit_accepts_one_rank_per_core(monkeypatch) -> None:
-    monkeypatch.setattr(MODULE, "_physical_core_key", lambda cpu: (0, cpu))
+    monkeypatch.setattr(AFFINITY, "physical_core_key", lambda cpu: (0, cpu))
     plan = {
         "required": True,
         "rank_count": 8,
         "selected_cpu_ids": list(range(12, 20)),
     }
 
-    audit = MODULE._runtime_rank_affinity_audit(
+    audit = AFFINITY.runtime_rank_affinity_audit(
         [_rank_record(rank, 12 + rank) for rank in range(8)],
         plan,
     )
@@ -327,14 +333,14 @@ def test_runtime_rank_affinity_audit_accepts_one_rank_per_core(monkeypatch) -> N
 
 
 def test_runtime_rank_affinity_audit_rejects_single_cpu_collapse(monkeypatch) -> None:
-    monkeypatch.setattr(MODULE, "_physical_core_key", lambda cpu: (0, cpu))
+    monkeypatch.setattr(AFFINITY, "physical_core_key", lambda cpu: (0, cpu))
     plan = {
         "required": True,
         "rank_count": 8,
         "selected_cpu_ids": list(range(8)),
     }
 
-    audit = MODULE._runtime_rank_affinity_audit(
+    audit = AFFINITY.runtime_rank_affinity_audit(
         [_rank_record(rank, 0) for rank in range(8)],
         plan,
     )
@@ -447,7 +453,7 @@ def test_explicit_cpu_run_rejects_failed_runtime_affinity(
         MODULE,
         "run_lammps_logged",
         lambda *args, **kwargs: (
-            MODULE.LAMMPS_AFFINITY_FAILURE_RETURN_CODE,
+            AFFINITY.AFFINITY_FAILURE_RETURN_CODE,
             {
                 "required": True,
                 "accepted": False,
@@ -475,7 +481,7 @@ def test_openmpi_rank_wrapper_pins_eight_distinct_cores(tmp_path: Path) -> None:
     mpirun = shutil.which("mpirun")
     if mpirun is None:
         pytest.skip("mpirun is unavailable")
-    plan = MODULE.plan_lammps_cpu_affinity(8)
+    plan = AFFINITY.plan_lammps_cpu_affinity(8)
     audit_dir = tmp_path / "rank_affinity"
     env = MODULE.lammps_stage_environment(
         os.environ.copy(),
@@ -532,7 +538,7 @@ def test_real_lammps_keeps_eight_rank_affinities(tmp_path: Path) -> None:
         "shell sleep 2\n",
         encoding="ascii",
     )
-    plan = MODULE.plan_lammps_cpu_affinity(8)
+    plan = AFFINITY.plan_lammps_cpu_affinity(8)
     audit_dir = tmp_path / "lammps_rank_affinity"
     env = MODULE.lammps_stage_environment(
         os.environ.copy(),
@@ -597,7 +603,7 @@ def test_openmpi_single_cpu_collapse_fails_fast(tmp_path: Path) -> None:
         str(Path(MODULE.__file__).with_name("lammps_rank_affinity.py")),
         "/bin/sleep", "10",
     ]
-    started = MODULE.time.monotonic()
+    started = time.monotonic()
 
     returncode, audit = MODULE.run_lammps_logged(
         command,
@@ -609,10 +615,10 @@ def test_openmpi_single_cpu_collapse_fails_fast(tmp_path: Path) -> None:
         timeout_s=15.0,
     )
 
-    assert returncode == MODULE.LAMMPS_AFFINITY_FAILURE_RETURN_CODE
+    assert returncode == AFFINITY.AFFINITY_FAILURE_RETURN_CODE
     assert audit["accepted"] is False
     assert audit["distinct_cpu_count"] == 1
-    assert MODULE.time.monotonic() - started < 5.0
+    assert time.monotonic() - started < 5.0
 
 
 def test_lbfgs_does_not_report_gpu_use_when_gpu_was_not_requested(

@@ -56,6 +56,20 @@ The bulk workflow uses:
 - no walls and no slab recentering;
 - isotropic C-rescale pressure coupling during formal bulk annealing.
 
+The bulk InterMol/LAMMPS soft stage normally uses 8 CPU MPI ranks. Every rank
+is pinned by the same validated affinity implementation used by formal dry2d
+cleanup. The eligible physical cores come from `CROSSPARGEN_CPU_IDS`,
+`CPU_CORES`, or the parent process affinity. Inherited `OMP_PROC_BIND` and
+`OMP_PLACES` are removed only from the LAMMPS child environment and each rank
+runs with `OMP_NUM_THREADS=1`.
+
+Each attempt writes a prefix-specific `*_mpi_affinity_audit.json` containing
+the selected core, PID, global/local rank, and `Cpus_allowed_list`. Affinity or
+resource failures are hard errors and never trigger serial fallback. Once the
+affinity audit has passed, a LAMMPS geometry or communication-domain failure
+may still use the existing guarded serial retry when that call explicitly
+enables `allow_serial_fallback`.
+
 ## Uniformity gates
 
 The selector must satisfy all of the following before reaction application:

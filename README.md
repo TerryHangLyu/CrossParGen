@@ -113,9 +113,13 @@ CPU LAMMPS stages use one MPI rank per selected physical core. CrossParGen
 derives the eligible CPUs from the current process affinity (or the optional
 `CROSSPARGEN_CPU_IDS`/`CPU_CORES` reservation), removes inherited OpenMP
 placement variables only from the LAMMPS child environment, and verifies each
-live rank before allowing the soft-potential stage to continue. The audit is
-written to `lammps_rank_affinity_audit.json`; a collapsed or out-of-reservation
-rank layout fails immediately instead of silently running on one CPU.
+live rank before allowing the soft-potential stage to continue. This common
+implementation covers formal dry2d cleanup, bulk3d cleanup, pushring, pushout,
+and candidate-repair soft runs. Formal cleanup writes
+`lammps_rank_affinity_audit.json`; reusable cleanup runs write a prefix-specific
+`*_mpi_affinity_audit.json` without overwriting earlier attempts. A collapsed
+or out-of-reservation rank layout fails immediately instead of silently running
+on one CPU.
 
 `environment-gpu-nvidia.yml` remains an explicit expert-operated portable
 profile for exceptional hosts, but it is no longer an automatic fallback.
