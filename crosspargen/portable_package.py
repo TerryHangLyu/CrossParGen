@@ -22,6 +22,7 @@ from .audit import read_json
 
 
 CPGPKG_SCHEMA = "crosspargen.cpgpkg/v1"
+CHAIN_SOURCE_SCHEMA = "crosspargen.uncrosslinked_chain_source/v2"
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 _REQUIRED_FORCEFIELD_FILES = (
     "forcefield.itp",
@@ -126,6 +127,53 @@ def normalize_forcefield_directory(
                 encoding="utf-8",
             )
     return target
+
+
+def normalize_portable_chain_source_contract(package_dir: Path) -> dict[str, Any]:
+    """Remove build-specific packing defaults from a portable chain source."""
+
+    source_path = package_dir / "uncrosslinked_chain_source/source.json"
+    if not source_path.is_file():
+        raise FileNotFoundError(source_path)
+    payload = read_json(source_path)
+    legacy_box = payload.pop("box_nm", None)
+    legacy_packing = {
+        key: payload.pop(key)
+        for key in (
+            "minimum_interchain_distance_nm",
+            "maximum_trials_per_chain",
+            "random_seed",
+        )
+        if key in payload
+    }
+    payload["schema"] = CHAIN_SOURCE_SCHEMA
+    payload["source_role"] = "portable_single_chain_geometry"
+    existing_provenance = payload.get("box_provenance") or {}
+    normalized_provenance = {
+        **existing_provenance,
+        "source": existing_provenance.get(
+            "source",
+            (
+                "legacy_unclassified_build_context"
+                if legacy_box is not None
+                else "portable_single_chain_geometry"
+            ),
+        ),
+        "usable_as_build_default": False,
+        "migration_note": (
+            "The recorded box belonged to the source-producing build and is "
+            "not inherited by later dry2d or bulk3d builds."
+        ),
+    }
+    if legacy_box is not None:
+        normalized_provenance["legacy_box_nm"] = legacy_box
+    payload["box_provenance"] = normalized_provenance
+    if legacy_packing:
+        payload["legacy_packing_context"] = legacy_packing
+    source_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return payload
 
 
 def audit_parameterized_package(
@@ -310,6 +358,7 @@ def export_cpgpkg(
         # temporary path. It is deliberately excluded from immutable chemistry.
         (payload / "rtp_forcefield_reuse_audit.json").unlink(missing_ok=True)
         forcefield = normalize_forcefield_directory(payload, system_name=name)
+        normalize_portable_chain_source_contract(payload)
 
         entries = _payload_entries(payload)
         normalized = read_json(payload / "normalized_chemical_input.json")
@@ -382,9 +431,47 @@ def _safe_member_name(name: str) -> bool:
     return bool(name) and not path.is_absolute() and ".." not in path.parts
 
 
+def chain_source_portability_warnings(contract: dict[str, Any]) -> list[str]:
+    """Describe legacy build context embedded in a portable chain source."""
+
+    warnings: list[str] = []
+    if contract.get("box_nm") is not None:
+        warnings.append(
+            "chain source contains legacy top-level box_nm; current CrossParGen "
+            "ignores it, but this package should be re-exported before use with "
+            "older CrossParGen versions"
+        )
+    legacy_packing_fields = sorted(
+        key
+        for key in (
+            "minimum_interchain_distance_nm",
+            "maximum_trials_per_chain",
+            "random_seed",
+        )
+        if key in contract
+    )
+    if legacy_packing_fields:
+        warnings.append(
+            "chain source contains legacy top-level packing settings: "
+            + ", ".join(legacy_packing_fields)
+        )
+    if contract.get("schema") != CHAIN_SOURCE_SCHEMA:
+        warnings.append(
+            "chain source does not use the current portable schema "
+            f"{CHAIN_SOURCE_SCHEMA}"
+        )
+    provenance = contract.get("box_provenance") or {}
+    if provenance.get("usable_as_build_default") is True:
+        warnings.append(
+            "chain source box provenance incorrectly permits reuse as a build default"
+        )
+    return warnings
+
+
 def validate_cpgpkg(path: Path) -> dict[str, Any]:
     path = path.resolve()
     failures: list[str] = []
+    warnings: list[str] = []
     manifest: dict[str, Any] = {}
     try:
         with zipfile.ZipFile(path) as archive:
@@ -415,6 +502,14 @@ def validate_cpgpkg(path: Path) -> dict[str, Any]:
             extras = sorted(set(names) - expected_names)
             if extras:
                 failures.append(f"unmanifested archive members: {extras}")
+            chain_source_member = (
+                "payload/uncrosslinked_chain_source/source.json"
+            )
+            if chain_source_member in names:
+                chain_source = json.loads(archive.read(chain_source_member))
+                warnings.extend(chain_source_portability_warnings(chain_source))
+            else:
+                warnings.append("portable chain-source contract is missing")
             metadata = {
                 key: manifest.get(key)
                 for key in (
@@ -441,6 +536,7 @@ def validate_cpgpkg(path: Path) -> dict[str, Any]:
         "forcefield_directory": manifest.get("forcefield_directory"),
         "file_count": len(manifest.get("files", [])),
         "failures": failures,
+        "warnings": warnings,
         "manifest": manifest,
     }
 
@@ -519,6 +615,7 @@ def resolve_build_package(
 __all__ = [
     "CPGPKG_SCHEMA",
     "audit_parameterized_package",
+    "chain_source_portability_warnings",
     "export_cpgpkg",
     "extract_cpgpkg",
     "forcefield_directory_name",

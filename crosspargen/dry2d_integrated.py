@@ -30,6 +30,11 @@ from .lammps_acceleration import (
     select_lammps_acceleration,
 )
 from .polyconf_dry_builder import (
+    DEFAULT_PACKING_MAXIMUM_TRIALS_PER_CHAIN,
+    DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM,
+    DEFAULT_PACKING_RANDOM_SEED,
+    INITIAL_PACKING_POLICY_VERSION,
+    initial_packing_box_preflight,
     load_uncrosslinked_chain_source,
     materialize_uncrosslinked_chain_source,
     pack_uncrosslinked_chains,
@@ -511,17 +516,45 @@ def build_uncrosslinked_dry_membrane(
                 f"requested --cus-per-chain {cus_per_chain}"
             )
 
-        source_box_nm = tuple(
-            float(value)
-            for value in source.get("box_nm", (34.643224, 34.643224, box_height_nm))
+        pbc_dimensions = (
+            "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
         )
-        effective_box_nm = (
-            tuple(float(value) for value in box_nm)
-            if box_nm is not None
-            else (source_box_nm[0], source_box_nm[1], float(box_height_nm))
+        z_wall_clearance_nm = (
+            0.0 if geometry_mode == "periodic_3d_bulk" else DRY2D_WALL_CUTOFF_NM
         )
-        if len(effective_box_nm) != 3:
-            raise ValueError("uncrosslinked chain-source box_nm must contain three values")
+        packing_preflight = initial_packing_box_preflight(
+            chain_pdb=Path(source["chain_pdb_path"]),
+            chain_count=chains,
+            box_height_nm=float(box_height_nm),
+            pbc_dimensions=pbc_dimensions,
+            z_wall_clearance_nm=z_wall_clearance_nm,
+            minimum_interchain_distance_nm=(
+                DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM
+            ),
+            requested_box_nm=(
+                tuple(float(value) for value in box_nm)
+                if box_nm is not None
+                else None
+            ),
+            box_source=("explicit_cli" if box_nm is not None else None),
+        )
+        packing_preflight["source_contract_box"] = source.get("legacy_box_nm")
+        packing_preflight["source_contract_box_provenance"] = source.get(
+            "box_provenance"
+        )
+        packing_preflight["source_contract_box_ignored"] = bool(
+            source.get("legacy_box_nm") is not None
+        )
+        packing_preflight_path = package_dir / "initial_packing_box_preflight.json"
+        write_json(packing_preflight_path, packing_preflight)
+        if not packing_preflight["accepted"]:
+            raise ValueError(
+                "Initial packing box preflight failed: "
+                + "; ".join(str(value) for value in packing_preflight["failures"])
+            )
+        effective_box_nm = tuple(
+            float(value) for value in packing_preflight["box_nm"]
+        )
         output_gro = out_dir / "uncrosslinked_dry_membrane.gro"
         output_pdb = out_dir / "uncrosslinked_dry_membrane.pdb"
         packing = pack_uncrosslinked_chains(
@@ -533,17 +566,13 @@ def build_uncrosslinked_dry_membrane(
             chain_count=chains,
             cus_per_chain=cus_per_chain,
             box_nm=effective_box_nm,
-            minimum_interchain_distance_nm=float(
-                source.get("minimum_interchain_distance_nm", 0.25)
+            minimum_interchain_distance_nm=(
+                DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM
             ),
-            maximum_trials_per_chain=int(source.get("maximum_trials_per_chain", 500_000)),
-            random_seed=int(source.get("random_seed", 42)),
-            pbc_dimensions=(
-                "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
-            ),
-            z_wall_clearance_nm=(
-                0.0 if geometry_mode == "periodic_3d_bulk" else DRY2D_WALL_CUTOFF_NM
-            ),
+            maximum_trials_per_chain=DEFAULT_PACKING_MAXIMUM_TRIALS_PER_CHAIN,
+            random_seed=DEFAULT_PACKING_RANDOM_SEED,
+            pbc_dimensions=pbc_dimensions,
+            z_wall_clearance_nm=z_wall_clearance_nm,
         )
 
         normalized = read_json(package_dir / "normalized_chemical_input.json")
@@ -598,6 +627,9 @@ def build_uncrosslinked_dry_membrane(
             "pdb": str(output_pdb),
             "gro": str(output_gro),
             "box_A": [10.0 * value for value in effective_box_nm],
+            "box_provenance": packing_preflight["box_provenance"],
+            "initial_packing_box_preflight": packing_preflight,
+            "initial_packing_box_preflight_audit": str(packing_preflight_path),
             "residue_inventory": str(inventory_path),
             "chain_source_contract": source["contract"],
             "chain_source_pdb_sha256": source["chain_pdb_sha256"],
@@ -5673,6 +5705,7 @@ def _reuse_completed_candidate(
     cus_per_chain: int,
     crosslinks: int,
     box_height_nm: float,
+    box_nm: tuple[float, float, float] | None,
     uniformity_report_only: bool,
 ) -> dict[str, Any] | None:
     """Reuse a terminal candidate, reclassifying only its acceptance policy."""
@@ -5681,6 +5714,9 @@ def _reuse_completed_candidate(
 
     existing = read_json(completion_path)
     target = existing.get("target_system", {})
+    stored_box = tuple(float(value) for value in target.get("box_lengths_nm", []))
+    requested_box = tuple(float(value) for value in (box_nm or ()))
+    same_box = stored_box == requested_box
     same_request = bool(
         existing.get("system") == system
         and int(existing.get("candidate_index", -1)) == candidate_index
@@ -5689,6 +5725,9 @@ def _reuse_completed_candidate(
         and int(existing.get("crosslinks", -1)) == crosslinks
         and abs(float(target.get("box_height_nm", -1.0)) - box_height_nm)
         < 1.0e-12
+        and same_box
+        and existing.get("initial_packing_policy_version")
+        == INITIAL_PACKING_POLICY_VERSION
     )
     terminal = bool(existing.get("candidate_final_selection", {}).get("executed"))
     if not same_request or not terminal:
@@ -5804,6 +5843,7 @@ def run_one_system(
         cus_per_chain=cus_per_chain,
         crosslinks=crosslinks,
         box_height_nm=box_height_nm,
+        box_nm=box_nm,
         uniformity_report_only=uniformity_report_only,
     )
     if completed is not None:
@@ -6530,6 +6570,7 @@ def run_one_system(
         ),
         "geometry_mode": geometry_mode,
         "pbc_dimensions": pbc_dimensions,
+        "initial_packing_policy_version": INITIAL_PACKING_POLICY_VERSION,
         "system": system,
         "accepted": bool(
             reuse.get("accepted")
@@ -6681,6 +6722,7 @@ def run_generic_candidate_set(
     cus_per_chain: int,
     crosslinks: int,
     box_height_nm: float = 12.0,
+    box_nm: tuple[float, float, float] | None = None,
     candidate_index: int = 0,
     candidate_count: int = 5,
     execute_topology: bool = False,
@@ -6734,6 +6776,10 @@ def run_generic_candidate_set(
         if completion_path.is_file():
             existing = read_json(completion_path)
             target = existing.get("target_system", {})
+            stored_box = tuple(
+                float(value) for value in target.get("box_lengths_nm", [])
+            )
+            requested_box = tuple(float(value) for value in (box_nm or ()))
             same_request = bool(
                 existing.get("system") == system
                 and int(existing.get("candidate_index", -1)) == index
@@ -6742,6 +6788,9 @@ def run_generic_candidate_set(
                 and int(existing.get("crosslinks", -1)) == crosslinks
                 and abs(float(target.get("box_height_nm", -1.0)) - box_height_nm)
                 < 1.0e-12
+                and stored_box == requested_box
+                and existing.get("initial_packing_policy_version")
+                == INITIAL_PACKING_POLICY_VERSION
             )
             terminal = bool(
                 existing.get("candidate_final_selection", {}).get("executed")
@@ -6834,6 +6883,7 @@ def run_generic_candidate_set(
                 cus_per_chain=cus_per_chain,
                 crosslinks=crosslinks,
                 box_height_nm=box_height_nm,
+                box_nm=box_nm,
                 candidate_index=index,
                 execute_topology=execute_topology,
                 execute_cleanup=execute_cleanup,

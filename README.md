@@ -331,9 +331,12 @@ The generated force field and its audit are written inside the chemistry
 package. The standalone stage commands remain available for recovery and
 debugging, but users do not need to invoke
 `copolymer-cu-state-gromacs-package` after a successful automatic RESP run.
-`dry2d-build` inherits the three stored scale values when they are omitted;
-an explicit conflicting value is rejected rather than silently changing the
-target system.
+`dry2d-build` inherits the stored chain count, DP, crosslink count, and film
+height when they are omitted. It does not inherit x/y box lengths from the
+portable single-chain source. By default those lengths are calculated for the
+current build; `--box-nm X Y Z` provides an explicit dry2d override. An
+explicit value that conflicts with the stored target contract is rejected
+rather than silently changing the target system.
 
 For ordered block polymers, use indexed CRU groups plus one repeat count per
 group. The CU metadata use the same index suffix, so shell parsing cannot
@@ -417,7 +420,11 @@ crosspargen copolymer-input \
 `--box-height-nm` controls the initial z box height and therefore the
 separation of the two z walls (default 12 nm). The relaxed xy dimensions and
 the measured polymer thickness are outputs of relaxation and QC, not user
-targets. `crosspargen show-capabilities` prints the versioned support matrix;
+targets. Initial x/y packing lengths are calculated from the current chain
+atom count, usable z height, and chain extent. A legacy `source.json` box from
+another bulk3d or dry2d run is recorded for provenance but never reused as the
+new packing default. Use `--box-nm X Y Z` only when an explicit initial x/y
+cell is required. `crosspargen show-capabilities` prints the versioned support matrix;
 `--out capability_matrix.json` also records it as JSON.
 
 ### Provisional LigParGen fallback for missing bonded terms

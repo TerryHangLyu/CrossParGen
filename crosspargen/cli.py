@@ -1402,11 +1402,13 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     cus_per_chain = scale["cus_per_chain"]
     crosslinks = scale["crosslinks"]
     explicit_box_height = getattr(args, "box_height_nm", None)
+    explicit_box = getattr(args, "box_nm", None)
     stored_box_height = stored_target.box_height_nm if stored_target else None
     if (
         explicit_box_height is not None
         and stored_box_height is not None
         and abs(float(explicit_box_height) - float(stored_box_height)) > 1.0e-9
+        and explicit_box is None
     ):
         print(
             f"error: --box-height-nm={explicit_box_height} conflicts with the "
@@ -1421,7 +1423,6 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         if stored_box_height is not None
         else 12.0
     )
-    explicit_box = getattr(args, "box_nm", None)
     stored_box = stored_target.box_lengths_nm if stored_target else None
     if bulk3d_mode:
         box_nm = tuple(float(value) for value in (explicit_box or stored_box or ()))
@@ -1451,7 +1452,28 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             )
             return 2
     else:
-        box_nm = None
+        box_nm = (
+            tuple(float(value) for value in explicit_box)
+            if explicit_box is not None
+            else None
+        )
+        if box_nm is not None:
+            if len(box_nm) != 3 or any(value <= 0.0 for value in box_nm):
+                print(
+                    "error: dry2d-build --box-nm requires three positive lengths",
+                    file=sys.stderr,
+                )
+                return 2
+            if (
+                explicit_box_height is not None
+                and abs(float(explicit_box_height) - box_nm[2]) > 1.0e-9
+            ):
+                print(
+                    "error: dry2d-build --box-nm Z must equal --box-height-nm",
+                    file=sys.stderr,
+                )
+                return 2
+            box_height_nm = box_nm[2]
     if (
         not ordinary_mode
         and args.anneal_until_energy_saturated
@@ -1486,6 +1508,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             cus_per_chain=cus_per_chain,
             crosslinks=crosslinks,
             box_height_nm=box_height_nm,
+            box_nm=box_nm,
             candidate_index=args.candidate_index,
             candidate_count=candidate_count,
             execute_topology=args.execute_topology,
@@ -1580,8 +1603,11 @@ def cmd_package_validate(args: argparse.Namespace) -> int:
     result = validate_cpgpkg(Path(args.chemistry_package))
     print(
         f"accepted={result['accepted']} package_id={result.get('package_id')} "
-        f"system={result.get('system_name')} files={result.get('file_count')}"
+        f"system={result.get('system_name')} files={result.get('file_count')} "
+        f"warnings={len(result.get('warnings', []))}"
     )
+    for warning in result.get("warnings", []):
+        print(f"warning: {warning}", file=sys.stderr)
     for failure in result["failures"]:
         print(f"failure: {failure}", file=sys.stderr)
     return 0 if result["accepted"] else 2
@@ -2688,6 +2714,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Override or inherit the initial z box height stored by "
             "copolymer-input. An explicit conflicting value is rejected."
+        ),
+    )
+    dry2d_build.add_argument(
+        "--box-nm",
+        type=float,
+        nargs=3,
+        metavar=("X", "Y", "Z"),
+        default=None,
+        help=(
+            "Explicit initial dry2d packing box in nm. Without this option, "
+            "CrossParGen calculates x/y from the current chain atom count and "
+            "uses --box-height-nm for z; source.json box values are not reused."
         ),
     )
     dry2d_build.add_argument("--candidate-index", type=int, default=0)

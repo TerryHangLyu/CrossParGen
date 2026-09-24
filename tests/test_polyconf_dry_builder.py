@@ -2,16 +2,21 @@ import json
 import hashlib
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from crosspargen.polyconf_dry_builder import (
     DryBuildConfig,
+    _periodic_overlap,
+    _periodic_overlap_tree,
+    _tree_overlap,
     _model_boundary_side,
     _optimized_model_geometry_path,
     _resolve_state_port_atom_ids,
     _select_generated_forcefield,
     _write_mapped_mature_template,
     load_uncrosslinked_chain_source,
+    initial_packing_box_preflight,
     materialize_uncrosslinked_chain_source,
     pack_uncrosslinked_chains,
     _parse_molecule_topology,
@@ -252,6 +257,157 @@ def test_package_local_chain_source_contract(tmp_path: Path) -> None:
     contract = load_uncrosslinked_chain_source(tmp_path)
     assert contract["chain_audit_payload"]["sequence"] == ["R01", "R02"]
     assert Path(contract["chain_pdb_path"]) == (source / "chain.pdb").resolve()
+
+
+def test_legacy_source_box_is_classified_as_non_inheritable(tmp_path: Path) -> None:
+    source = tmp_path / "uncrosslinked_chain_source"
+    source.mkdir()
+    _write_two_residue_chain(source / "chain.pdb")
+    (source / "chain.audit.json").write_text(
+        json.dumps({"accepted": True, "atom_count": 2, "residue_count": 2}),
+        encoding="utf-8",
+    )
+    (source / "source.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "chain_pdb": "chain.pdb",
+                "chain_audit": "chain.audit.json",
+                "box_nm": [15.12, 15.12, 15.12],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    contract = load_uncrosslinked_chain_source(tmp_path)
+
+    assert contract["legacy_box_nm"] == [15.12, 15.12, 15.12]
+    assert contract["box_provenance"]["usable_as_build_default"] is False
+    assert contract["box_provenance"]["source"] == (
+        "legacy_unclassified_build_context"
+    )
+
+
+def test_migrated_source_preserves_legacy_box_only_as_provenance(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "uncrosslinked_chain_source"
+    source.mkdir()
+    _write_two_residue_chain(source / "chain.pdb")
+    (source / "chain.audit.json").write_text(
+        json.dumps({"accepted": True, "atom_count": 2, "residue_count": 2}),
+        encoding="utf-8",
+    )
+    (source / "source.json").write_text(
+        json.dumps(
+            {
+                "schema": "crosspargen.uncrosslinked_chain_source/v2",
+                "accepted": True,
+                "chain_pdb": "chain.pdb",
+                "chain_audit": "chain.audit.json",
+                "box_provenance": {
+                    "source": "legacy_unclassified_build_context",
+                    "usable_as_build_default": False,
+                    "legacy_box_nm": [15.12, 15.12, 15.12],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    contract = load_uncrosslinked_chain_source(tmp_path)
+
+    assert contract["legacy_box_nm"] == [15.12, 15.12, 15.12]
+    assert "box_nm" not in contract
+
+
+def test_packing_preflight_calculates_xy_from_current_build(tmp_path: Path) -> None:
+    chain = tmp_path / "chain.pdb"
+    _write_two_residue_chain(chain)
+
+    audit = initial_packing_box_preflight(
+        chain_pdb=chain,
+        chain_count=10,
+        box_height_nm=10.0,
+        pbc_dimensions="xy",
+        z_wall_clearance_nm=0.25,
+    )
+
+    assert audit["accepted"] is True
+    assert audit["box_nm"][2] == 10.0
+    assert audit["box_provenance"]["source"] == "calculated_initial_packing"
+    assert audit["box_provenance"]["source_contract_box_used"] is False
+
+
+def test_packing_preflight_rejects_pathologically_dense_explicit_box(
+    tmp_path: Path,
+) -> None:
+    chain = tmp_path / "chain.pdb"
+    _write_two_residue_chain(chain)
+
+    audit = initial_packing_box_preflight(
+        chain_pdb=chain,
+        chain_count=100,
+        box_height_nm=1.0,
+        pbc_dimensions="xy",
+        z_wall_clearance_nm=0.0,
+        requested_box_nm=(1.0, 1.0, 1.0),
+    )
+
+    assert audit["accepted"] is False
+    assert "excluded-volume load" in audit["failures"][0]
+
+
+@pytest.mark.parametrize("pbc_dimensions", ["xy", "xyz"])
+def test_spatial_index_overlap_matches_reference_minimum_image(
+    pbc_dimensions: str,
+) -> None:
+    rng = np.random.default_rng(1729)
+    box = np.array([4.0, 5.0, 6.0])
+    existing = rng.random((80, 3)) * box
+    candidates = [
+        rng.random((20, 3)) * box,
+        existing[:20] + np.array([box[0], 0.0, 0.0]),
+    ]
+    tree = _periodic_overlap_tree(
+        existing,
+        box,
+        pbc_dimensions=pbc_dimensions,
+    )
+
+    for candidate in candidates:
+        assert _tree_overlap(candidate, tree, 0.25) == _periodic_overlap(
+            candidate,
+            existing,
+            box,
+            0.25,
+            pbc_dimensions=pbc_dimensions,
+        )
+
+
+def test_packer_rejects_dense_box_before_random_trials(tmp_path: Path) -> None:
+    chain = tmp_path / "chain.pdb"
+    _write_two_residue_chain(chain)
+    chain.with_suffix(".audit.json").write_text(
+        json.dumps({"accepted": True, "atom_count": 2, "residue_count": 2}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        pack_uncrosslinked_chains(
+            system="dense-probe",
+            chain_pdb=chain,
+            output_gro=tmp_path / "dense.gro",
+            chain_count=100,
+            cus_per_chain=2,
+            box_nm=(1.0, 1.0, 1.0),
+            maximum_trials_per_chain=500_000,
+        )
+
+    assert not (tmp_path / "dense.gro").exists()
+    assert json.loads(
+        (tmp_path / "dense.packing_preflight.json").read_text()
+    )["accepted"] is False
 
 
 def test_materialized_chain_source_is_reusable_across_target_box_heights(

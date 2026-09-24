@@ -120,6 +120,28 @@ def test_periodic_3d_target_records_full_box_contract(tmp_path: Path) -> None:
     assert target.core_payload["box_lengths_nm"] == [8.0, 9.0, 10.0]
 
 
+def test_dry2d_explicit_xy_box_is_part_of_target_fingerprint(tmp_path: Path) -> None:
+    package = _write_chemistry_package(tmp_path / "dry_package")
+    automatic = build_target_system(
+        package,
+        chains=4,
+        cus_per_chain=20,
+        crosslinks=4,
+        box_height_nm=10.0,
+    )
+    explicit = build_target_system(
+        package,
+        chains=4,
+        cus_per_chain=20,
+        crosslinks=4,
+        box_height_nm=10.0,
+        box_lengths_nm=(20.0, 21.0, 10.0),
+    )
+
+    assert explicit.core_payload["box_lengths_nm"] == [20.0, 21.0, 10.0]
+    assert automatic.fingerprint != explicit.fingerprint
+
+
 def test_legacy_single_cru_package_can_be_rebuilt_at_another_dp(
     tmp_path: Path,
 ) -> None:

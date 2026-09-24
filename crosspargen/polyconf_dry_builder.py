@@ -8,11 +8,13 @@ import os
 import random
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .audit import read_json, utc_timestamp, write_json
 from .cu_state_forcefield import state_to_gromacs_residue
@@ -30,6 +32,14 @@ RTP_SUBSECTIONS = {
     "exclusions",
     "bondedtypes",
 }
+
+CHAIN_SOURCE_SCHEMA = "crosspargen.uncrosslinked_chain_source/v2"
+INITIAL_PACKING_POLICY_VERSION = "crosspargen_initial_packing_v2"
+DEFAULT_INITIAL_PACKING_ATOM_DENSITY_NM3 = 2.5
+MAX_INITIAL_PACKING_EXCLUDED_VOLUME_LOAD = 0.55
+DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM = 0.25
+DEFAULT_PACKING_MAXIMUM_TRIALS_PER_CHAIN = 500_000
+DEFAULT_PACKING_RANDOM_SEED = 42
 
 
 def _sha256(path: Path) -> str:
@@ -71,6 +81,19 @@ def load_uncrosslinked_chain_source(package_dir: Path) -> dict[str, Any]:
     chain_audit_payload = read_json(chain_audit)
     if not chain_audit_payload.get("accepted"):
         raise RuntimeError(f"Chain audit is not accepted: {chain_audit}")
+    legacy_box_nm = contract.get("box_nm")
+    box_provenance = contract.get("box_provenance")
+    if legacy_box_nm is None and box_provenance is not None:
+        legacy_box_nm = box_provenance.get("legacy_box_nm")
+    if box_provenance is None and legacy_box_nm is not None:
+        box_provenance = {
+            "source": "legacy_unclassified_build_context",
+            "geometry_mode": "not_recorded",
+            "chain_count": "not_recorded",
+            "calculation_method": "not_recorded",
+            "usable_as_build_default": False,
+            "legacy_box_nm": legacy_box_nm,
+        }
     return {
         **contract,
         "contract": str(contract_path),
@@ -79,6 +102,8 @@ def load_uncrosslinked_chain_source(package_dir: Path) -> dict[str, Any]:
         "chain_pdb_sha256": actual_pdb_hash,
         "chain_audit_sha256": actual_audit_hash,
         "chain_audit_payload": chain_audit_payload,
+        "box_provenance": box_provenance,
+        "legacy_box_nm": legacy_box_nm,
     }
 
 
@@ -756,8 +781,10 @@ def materialize_uncrosslinked_chain_source(
     )
     geometry_sources = sorted({row["geometry_source"] for row in template_audits})
     contract = {
+        "schema": CHAIN_SOURCE_SCHEMA,
         "accepted": bool(chain_audit.get("accepted") and template_payload["accepted"]),
         "phase": "package_local_uncrosslinked_chain_source",
+        "source_role": "portable_single_chain_geometry",
         "system": system,
         "chain_pdb": chain_pdb.name,
         "chain_audit": chain_audit_path.name,
@@ -767,10 +794,20 @@ def materialize_uncrosslinked_chain_source(
         "cus_per_chain": cus_per_chain,
         "architecture_mode": (normalized.get("architecture") or {}).get("mode"),
         "residue_sequence": config.residue_sequence(),
-        "box_nm": list(box_nm),
-        "minimum_interchain_distance_nm": minimum_interchain_distance_nm,
-        "maximum_trials_per_chain": maximum_trials_per_chain,
-        "random_seed": random_seed,
+        "chain_generation_context": {
+            "legacy_box_nm": list(box_nm),
+            "note": (
+                "Retained only to reproduce historical PolyConf chain generation; "
+                "not a default for dry2d or bulk3d packing."
+            ),
+        },
+        "box_provenance": {
+            "source": "chain_materialization_context",
+            "geometry_mode": "single_chain_generation",
+            "chain_count": 1,
+            "calculation_method": "legacy_DryBuildConfig_context",
+            "usable_as_build_default": False,
+        },
         "geometry_sources": geometry_sources,
         "active_forcefield": forcefield.name,
         "active_rtp_sha256": active_rtp_sha256,
@@ -1741,6 +1778,161 @@ def _periodic_overlap(
     return False
 
 
+def _periodic_overlap_tree(
+    existing: np.ndarray,
+    box: np.ndarray,
+    *,
+    pbc_dimensions: str,
+) -> cKDTree | None:
+    if not len(existing):
+        return None
+    if pbc_dimensions == "xyz":
+        return cKDTree(existing % box, boxsize=box)
+    if pbc_dimensions == "xy":
+        shifts = np.array(
+            [
+                [dx, dy, 0.0]
+                for dx in (-box[0], 0.0, box[0])
+                for dy in (-box[1], 0.0, box[1])
+            ],
+            dtype=float,
+        )
+        images = (existing[None, :, :] + shifts[:, None, :]).reshape(-1, 3)
+        return cKDTree(images)
+    raise ValueError(f"Unsupported packing PBC dimensions: {pbc_dimensions}")
+
+
+def _tree_overlap(candidate: np.ndarray, tree: cKDTree | None, cutoff: float) -> bool:
+    if tree is None:
+        return False
+    distances, _indices = tree.query(
+        candidate,
+        k=1,
+        distance_upper_bound=cutoff,
+        workers=1,
+    )
+    return bool(np.any(np.isfinite(distances)))
+
+
+def initial_packing_box_preflight(
+    *,
+    chain_pdb: Path,
+    chain_count: int,
+    box_height_nm: float,
+    pbc_dimensions: str,
+    z_wall_clearance_nm: float,
+    minimum_interchain_distance_nm: float = (
+        DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM
+    ),
+    requested_box_nm: tuple[float, float, float] | None = None,
+    target_atom_density_nm3: float = DEFAULT_INITIAL_PACKING_ATOM_DENSITY_NM3,
+    box_source: str | None = None,
+) -> dict[str, Any]:
+    """Resolve and reject clearly infeasible rigid-chain packing boxes."""
+
+    atoms, _bonds = _read_pdb(chain_pdb.resolve())
+    if not atoms:
+        raise ValueError(f"No atoms found in chain source: {chain_pdb}")
+    if chain_count < 1:
+        raise ValueError("chain_count must be positive")
+    if box_height_nm <= 0.0:
+        raise ValueError("box_height_nm must be positive")
+    if target_atom_density_nm3 <= 0.0:
+        raise ValueError("target_atom_density_nm3 must be positive")
+    periodic_axes(pbc_dimensions)
+
+    coordinates = np.array([atom["xyz"] for atom in atoms], dtype=float) / 10.0
+    centered = coordinates - coordinates.mean(axis=0)
+    molecular_diameter_nm = 2.0 * float(
+        np.linalg.norm(centered, axis=1).max(initial=0.0)
+    )
+    usable_height_nm = (
+        box_height_nm - 2.0 * z_wall_clearance_nm
+        if pbc_dimensions == "xy"
+        else box_height_nm
+    )
+    if usable_height_nm <= 0.0:
+        raise ValueError("z wall clearances leave no usable packing height")
+
+    total_atom_count = len(atoms) * chain_count
+    density_side_nm = math.sqrt(
+        total_atom_count / (target_atom_density_nm3 * usable_height_nm)
+    )
+    geometry_side_nm = molecular_diameter_nm + 2.0 * minimum_interchain_distance_nm
+    calculated_side_nm = math.ceil(max(density_side_nm, geometry_side_nm) * 1000.0) / 1000.0
+    if requested_box_nm is None:
+        if pbc_dimensions != "xy":
+            raise ValueError("periodic 3D packing requires an explicit box")
+        box_nm = (calculated_side_nm, calculated_side_nm, float(box_height_nm))
+        source = box_source or "calculated_initial_packing"
+        calculation_method = (
+            "max(atom_count_density_side, molecular_diameter_plus_clearance)"
+        )
+    else:
+        if len(requested_box_nm) != 3 or any(value <= 0.0 for value in requested_box_nm):
+            raise ValueError("requested_box_nm must contain three positive lengths")
+        box_nm = tuple(float(value) for value in requested_box_nm)
+        source = box_source or "explicit_build_box"
+        calculation_method = "explicit"
+
+    packing_volume_nm3 = box_nm[0] * box_nm[1] * (
+        box_nm[2] - 2.0 * z_wall_clearance_nm
+        if pbc_dimensions == "xy"
+        else box_nm[2]
+    )
+    atom_density_nm3 = total_atom_count / packing_volume_nm3
+    excluded_volume_load = atom_density_nm3 * (
+        4.0 * math.pi * minimum_interchain_distance_nm**3 / 3.0
+    )
+    warnings: list[str] = []
+    if min(box_nm[0], box_nm[1]) < molecular_diameter_nm:
+        warnings.append(
+            "At least one xy box length is smaller than the chain bounding diameter; "
+            "periodic self-image proximity may reduce packing acceptance."
+        )
+    failures: list[str] = []
+    if excluded_volume_load > MAX_INITIAL_PACKING_EXCLUDED_VOLUME_LOAD:
+        failures.append(
+            "interchain excluded-volume load "
+            f"{excluded_volume_load:.3f} exceeds the packing safety limit "
+            f"{MAX_INITIAL_PACKING_EXCLUDED_VOLUME_LOAD:.3f}"
+        )
+
+    return {
+        "accepted": not failures,
+        "phase": "uncrosslinked_initial_packing_preflight",
+        "packing_policy_version": INITIAL_PACKING_POLICY_VERSION,
+        "chain_pdb": str(chain_pdb.resolve()),
+        "chain_count": chain_count,
+        "atoms_per_chain": len(atoms),
+        "total_atom_count": total_atom_count,
+        "pbc_dimensions": pbc_dimensions,
+        "box_nm": list(box_nm),
+        "box_provenance": {
+            "source": source,
+            "geometry_mode": (
+                "dry_2d_membrane" if pbc_dimensions == "xy" else "periodic_3d_bulk"
+            ),
+            "chain_count": chain_count,
+            "calculation_method": calculation_method,
+            "source_contract_box_used": False,
+        },
+        "target_atom_density_nm3": target_atom_density_nm3,
+        "effective_atom_density_nm3": atom_density_nm3,
+        "minimum_interchain_distance_nm": minimum_interchain_distance_nm,
+        "interchain_excluded_volume_load": excluded_volume_load,
+        "maximum_interchain_excluded_volume_load": (
+            MAX_INITIAL_PACKING_EXCLUDED_VOLUME_LOAD
+        ),
+        "molecular_bounding_diameter_nm": molecular_diameter_nm,
+        "density_required_xy_side_nm": density_side_nm,
+        "geometry_required_xy_side_nm": geometry_side_nm,
+        "usable_height_nm": usable_height_nm,
+        "warnings": warnings,
+        "failures": failures,
+    }
+
+
 def _write_gro(path: Path, atoms: list[dict[str, Any]], coords: np.ndarray, box: np.ndarray) -> None:
     lines = ["CrossParGen PolyConf dry uncrosslinked membrane", str(len(atoms))]
     for atom_number, (atom, xyz) in enumerate(zip(atoms, coords, strict=True), start=1):
@@ -1823,13 +2015,14 @@ def pack_uncrosslinked_chains(
     chain_count: int,
     cus_per_chain: int,
     box_nm: tuple[float, float, float] = (34.643224, 34.643224, 12.0),
-    minimum_interchain_distance_nm: float = 0.25,
-    maximum_trials_per_chain: int = 500_000,
-    random_seed: int = 42,
+    minimum_interchain_distance_nm: float = DEFAULT_PACKING_MINIMUM_INTERCHAIN_DISTANCE_NM,
+    maximum_trials_per_chain: int = DEFAULT_PACKING_MAXIMUM_TRIALS_PER_CHAIN,
+    random_seed: int = DEFAULT_PACKING_RANDOM_SEED,
     chain_audit: Path | None = None,
     require_chain_audit: bool = True,
     pbc_dimensions: str = "xy",
     z_wall_clearance_nm: float = 0.0,
+    progress_interval_trials: int = 10_000,
 ) -> dict[str, Any]:
     """Pack rigid copies of one validated uncrosslinked chain into a dry box."""
     chain_pdb = chain_pdb.resolve()
@@ -1845,6 +2038,8 @@ def pack_uncrosslinked_chains(
         raise ValueError("minimum_interchain_distance_nm must be positive")
     if maximum_trials_per_chain < 1:
         raise ValueError("maximum_trials_per_chain must be positive")
+    if progress_interval_trials < 1:
+        raise ValueError("progress_interval_trials must be positive")
     if z_wall_clearance_nm < 0.0:
         raise ValueError("z_wall_clearance_nm must not be negative")
     if pbc_dimensions == "xy" and 2.0 * z_wall_clearance_nm >= box_nm[2]:
@@ -1874,6 +2069,24 @@ def pack_uncrosslinked_chains(
     if dummy_atom_count:
         raise ValueError(f"chain PDB retains {dummy_atom_count} PolyConf guide atoms")
 
+    preflight = initial_packing_box_preflight(
+        chain_pdb=chain_pdb,
+        chain_count=chain_count,
+        box_height_nm=float(box_nm[2]),
+        pbc_dimensions=pbc_dimensions,
+        z_wall_clearance_nm=z_wall_clearance_nm,
+        minimum_interchain_distance_nm=minimum_interchain_distance_nm,
+        requested_box_nm=tuple(float(value) for value in box_nm),
+        box_source="resolved_build_box",
+    )
+    preflight_path = output_gro.with_suffix(".packing_preflight.json")
+    write_json(preflight_path, preflight)
+    if not preflight["accepted"]:
+        raise ValueError(
+            "Initial packing preflight rejected the requested box: "
+            + "; ".join(str(value) for value in preflight["failures"])
+        )
+
     serial_to_index = {int(atom["serial"]): index for index, atom in enumerate(atoms)}
     if len(serial_to_index) != len(atoms):
         raise ValueError("chain PDB contains duplicate atom serials")
@@ -1901,10 +2114,38 @@ def pack_uncrosslinked_chains(
     placed_coords: list[np.ndarray] = []
     output_atoms: list[dict[str, Any]] = []
     trials_used = []
+    total_trials = 0
+    packing_started = time.monotonic()
+    print(
+        "CrossParGen packing: "
+        f"chains={chain_count} atoms_per_chain={len(atoms)} "
+        f"box_nm={tuple(float(value) for value in box)} "
+        f"seed={random_seed}",
+        flush=True,
+    )
     for chain_index in range(chain_count):
         existing = np.vstack(placed_coords) if placed_coords else np.empty((0, 3))
+        overlap_tree = _periodic_overlap_tree(
+            existing,
+            box,
+            pbc_dimensions=pbc_dimensions,
+        )
         placed = None
+        chain_started = time.monotonic()
+        print(
+            f"CrossParGen packing: chain={chain_index + 1}/{chain_count} "
+            f"status=searching existing_atoms={len(existing)}",
+            flush=True,
+        )
         for trial in range(1, maximum_trials_per_chain + 1):
+            total_trials += 1
+            if trial % progress_interval_trials == 0:
+                print(
+                    f"CrossParGen packing: chain={chain_index + 1}/{chain_count} "
+                    f"trial={trial} accepted=0 "
+                    f"elapsed_s={time.monotonic() - chain_started:.1f}",
+                    flush=True,
+                )
             rotated = template_coords @ _random_rotation_matrix(rng).T
             if pbc_dimensions == "xyz":
                 translated = wrap_coordinates(
@@ -1927,22 +2168,12 @@ def pack_uncrosslinked_chains(
                     ]
                 )
                 translated[:, :2] %= box[:2]
-            if _periodic_overlap(
-                translated,
-                existing,
-                box,
-                minimum_interchain_distance_nm,
-                pbc_dimensions=pbc_dimensions,
+            if _tree_overlap(
+                translated, overlap_tree, minimum_interchain_distance_nm
             ):
                 continue
             rounded = np.round(translated, 3)
-            if _periodic_overlap(
-                rounded,
-                existing,
-                box,
-                minimum_interchain_distance_nm,
-                pbc_dimensions=pbc_dimensions,
-            ):
+            if _tree_overlap(rounded, overlap_tree, minimum_interchain_distance_nm):
                 continue
             placed = rounded
             trials_used.append(trial)
@@ -1952,6 +2183,13 @@ def pack_uncrosslinked_chains(
                 f"Could not place chain {chain_index + 1} after "
                 f"{maximum_trials_per_chain} trials"
             )
+        print(
+            f"CrossParGen packing: chain={chain_index + 1}/{chain_count} "
+            f"accepted_trial={trials_used[-1]} "
+            f"chain_elapsed_s={time.monotonic() - chain_started:.3f} "
+            f"cumulative_acceptance_rate={(chain_index + 1) / total_trials:.6f}",
+            flush=True,
+        )
         placed_coords.append(placed)
         residue_offset = chain_index * cus_per_chain
         for atom in atoms:
@@ -2053,6 +2291,11 @@ def pack_uncrosslinked_chains(
         "z_max_nm": float(coordinates[:, 2].max()),
         "trials_per_chain": trials_used,
         "random_seed": random_seed,
+        "packing_preflight": preflight,
+        "packing_preflight_audit": str(preflight_path),
+        "overlap_search": "scipy_cKDTree_periodic_images",
+        "total_trials": total_trials,
+        "packing_elapsed_s": time.monotonic() - packing_started,
     }
     output_gro.with_suffix(".audit.json").write_text(
         json.dumps(audit, indent=2, sort_keys=True) + "\n", encoding="utf-8"

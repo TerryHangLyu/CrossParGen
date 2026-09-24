@@ -101,7 +101,7 @@ class TargetSystem:
             "architecture_mode": self.architecture_mode,
             "chain_cu_library_indices": list(self.chain_cu_library_indices),
         }
-        if self.geometry_mode == "periodic_3d_bulk":
+        if self.box_lengths_nm:
             payload["box_lengths_nm"] = list(self.box_lengths_nm)
         return payload
 
@@ -213,6 +213,18 @@ def build_target_system(
             errors.append(
                 "periodic 3D bulk requires three --box-nm lengths greater than "
                 "0 and less than 1000"
+            )
+    elif resolved_box:
+        if len(resolved_box) != 3 or any(
+            not 0.0 < length < 1000.0 for length in resolved_box
+        ):
+            errors.append(
+                "dry 2D explicit box requires three --box-nm lengths greater "
+                "than 0 and less than 1000"
+            )
+        elif abs(resolved_box[2] - float(box_height_nm)) > 1.0e-9:
+            errors.append(
+                "dry 2D --box-nm Z must equal --box-height-nm"
             )
     if cu_count_per_cru <= 0:
         errors.append("chemistry package has no ordered CUs")

@@ -11,12 +11,29 @@ import pytest
 from crosspargen import cli
 from crosspargen.portable_package import (
     CPGPKG_SCHEMA,
+    chain_source_portability_warnings,
     export_cpgpkg,
     extract_cpgpkg,
     forcefield_directory_name,
     sha256_file,
     validate_cpgpkg,
 )
+
+
+def test_legacy_chain_source_reports_portability_warnings() -> None:
+    warnings = chain_source_portability_warnings(
+        {
+            "box_nm": [15.12, 15.12, 15.12],
+            "minimum_interchain_distance_nm": 0.25,
+            "maximum_trials_per_chain": 500000,
+            "random_seed": 42,
+        }
+    )
+
+    assert len(warnings) == 3
+    assert "legacy top-level box_nm" in warnings[0]
+    assert "packing settings" in warnings[1]
+    assert "current portable schema" in warnings[2]
 
 
 def _json(path: Path, payload: dict) -> None:
@@ -88,6 +105,10 @@ def _complete_source(root: Path) -> Path:
             "active_forcefield": "LIGPARGEN_FULL.ff",
             "chain_pdb": "chain.pdb",
             "chain_audit": "chain.audit.json",
+            "box_nm": [15.12, 15.12, 15.12],
+            "minimum_interchain_distance_nm": 0.25,
+            "maximum_trials_per_chain": 500000,
+            "random_seed": 42,
         },
     )
     return root
@@ -166,6 +187,7 @@ def test_export_validate_extract_is_content_addressed_and_system_named(
 
     validation = validate_cpgpkg(tmp_path / "first.cpgpkg")
     assert validation["accepted"] is True
+    assert validation["warnings"] == []
     assert validation["manifest"]["schema"] == CPGPKG_SCHEMA
     assert validation["manifest"]["boss_or_ligpargen_required_for_build"] is False
 
@@ -173,9 +195,19 @@ def test_export_validate_extract_is_content_addressed_and_system_named(
     payload = Path(extracted["payload_dir"])
     named_ff = payload / "generated_forcefield/PYRIDINE_181_LIGPARGEN_FULL.ff"
     assert named_ff.is_dir()
-    assert json.loads(
+    source_contract = json.loads(
         (payload / "uncrosslinked_chain_source/source.json").read_text()
-    )["active_forcefield"] == named_ff.name
+    )
+    assert source_contract["active_forcefield"] == named_ff.name
+    assert source_contract["schema"] == "crosspargen.uncrosslinked_chain_source/v2"
+    assert "box_nm" not in source_contract
+    assert source_contract["box_provenance"]["legacy_box_nm"] == [
+        15.12,
+        15.12,
+        15.12,
+    ]
+    assert source_contract["box_provenance"]["usable_as_build_default"] is False
+    assert source_contract["legacy_packing_context"]["random_seed"] == 42
     reused = extract_cpgpkg(tmp_path / "first.cpgpkg", tmp_path / "cache")
     assert reused["reused"] is True
     normalized = payload / "normalized_chemical_input.json"
@@ -209,10 +241,21 @@ def test_export_fails_closed_without_topology_probe(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("command", "geometry", "box_args"),
+    ("command", "geometry", "box_args", "expected_box"),
     [
-        ("dry2d-build", "dry_2d_membrane", []),
-        ("bulk3d-build", "periodic_3d_bulk", ["--box-nm", "8", "9", "10"]),
+        ("dry2d-build", "dry_2d_membrane", [], None),
+        (
+            "dry2d-build",
+            "dry_2d_membrane",
+            ["--box-nm", "20", "21", "10"],
+            (20.0, 21.0, 10.0),
+        ),
+        (
+            "bulk3d-build",
+            "periodic_3d_bulk",
+            ["--box-nm", "8", "9", "10"],
+            (8.0, 9.0, 10.0),
+        ),
     ],
 )
 def test_build_commands_consume_the_same_immutable_archive(
@@ -221,6 +264,7 @@ def test_build_commands_consume_the_same_immutable_archive(
     command: str,
     geometry: str,
     box_args: list[str],
+    expected_box: tuple[float, float, float] | None,
 ) -> None:
     source = _complete_source(tmp_path / "source")
     archive = tmp_path / "pyridine181.cpgpkg"
@@ -257,6 +301,7 @@ def test_build_commands_consume_the_same_immutable_archive(
     assert extracted.is_dir()
     assert extracted.parent.parent == run_dir / ".cpgpkg"
     assert captured["geometry_mode"] == geometry
+    assert captured["box_nm"] == expected_box
     assert list((extracted / "generated_forcefield").glob("*.ff"))[0].name == (
         "PYRIDINE_181_LIGPARGEN_FULL.ff"
     )

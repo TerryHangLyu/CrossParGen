@@ -345,6 +345,7 @@ def test_generic_candidate_set_reuses_terminal_candidate_audit(
         "cus_per_chain": 150,
         "crosslinks": 120,
         "target_system": {"box_height_nm": 12.0},
+        "initial_packing_policy_version": dry2d.INITIAL_PACKING_POLICY_VERSION,
         "accepted": False,
         "first_dry_relaxation": {"accepted": True},
         "candidate_final_selection": {"executed": True, "accepted": False},
@@ -398,6 +399,7 @@ def test_single_candidate_entry_reuses_terminal_completion(tmp_path: Path) -> No
         "cus_per_chain": 150,
         "crosslinks": 72,
         "target_system": {"box_height_nm": 6.0},
+        "initial_packing_policy_version": dry2d.INITIAL_PACKING_POLICY_VERSION,
         "accepted": True,
         "candidate_final_selection": {
             "executed": True,
