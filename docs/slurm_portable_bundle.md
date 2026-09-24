@@ -1,0 +1,116 @@
+# Portable Slurm deployment
+
+`crosspargen slurm-bundle` packages the already validated local CrossParGen
+installation for an offline Slurm server. It includes relocatable copies of:
+
+- the main CrossParGen/GROMACS Conda environment;
+- the xTB/GPU4PySCF/PySCF QM sidecar;
+- the LAMMPS/OpenMPI sidecar;
+- the current CrossParGen source, configurations, and runtime scripts.
+
+It deliberately excludes user run directories, LigParGen/BOSS, and ORCA.
+BOSS and ORCA have separate licensing/distribution requirements. A workflow
+that needs either tool must configure it on the server or create its force-field
+package locally before transfer.
+
+## Build on the local workstation
+
+Activate the validated main environment and run:
+
+```bash
+conda activate crosspargen-gpu
+
+crosspargen doctor \
+  --profile auto-dry2d \
+  --require-managed-env-tools \
+  --strict
+
+crosspargen slurm-bundle \
+  --out ./dist/crosspargen-slurm-bundle.tar
+```
+
+The uncompressed outer `.tar` is recommended because its three embedded Conda
+archives are already gzip-compressed. The command writes a sibling
+`.audit.json` containing the bundle hash and environment provenance.
+
+If an older CrossParGen environment does not yet contain `conda-pack`, update it from
+the current YAML or install only this packaging utility:
+
+```bash
+conda install -n crosspargen-gpu -c conda-forge conda-pack
+```
+
+## Install on the server
+
+Upload the single archive to a persistent shared filesystem, then run:
+
+```bash
+tar -xf crosspargen-slurm-bundle.tar
+cd crosspargen-slurm-bundle
+bash install_on_server.sh /shared/path/crosspargen-runtime
+source activate_crosspargen.sh
+crosspargen doctor \
+  --profile auto-dry2d \
+  --require-managed-env-tools \
+  --strict
+```
+
+The target does not need Conda or internet access. `install_on_server.sh`
+verifies SHA256 hashes, extracts each environment, and runs `conda-unpack` to
+rewrite its installation prefix.
+
+## Submit
+
+Create a persistent job directory on `/store`, copy `job_command.sh` into it,
+and put the normal CrossParGen command there using relative package/run paths. Review
+the site-specific `#SBATCH` lines in `submit_crosspargen.slurm`, then submit the
+template while the current directory is the persistent job directory:
+
+```bash
+mkdir -p /store/users/$USER/crosspargen-jobs/system181
+cp "$CROSSPARGEN_BUNDLE_ROOT/job_command.sh" /store/users/$USER/crosspargen-jobs/system181/
+"$CROSSPARGEN_BUNDLE_ROOT/submit_crosspargen_job.sh" \
+  /store/users/$USER/crosspargen-jobs/system181
+```
+
+The generated template requests one GPU and eight physical CPU threads. It
+copies the persistent job directory to a unique `/scratch/$USER` directory,
+runs CrossParGen there, and synchronizes all outputs back with `rsync` on normal
+completion, command failure, `TERM`, or Slurm's five-minute `USR1` warning.
+The large read-only CrossParGen environments remain on `/store`; only the frequently
+updated scientific working files use the node-local SSD.
+
+If the server exposes CUDA through environment modules:
+
+```bash
+CROSSPARGEN_CUDA_MODULE=CUDA/12.4 \
+  "$CROSSPARGEN_BUNDLE_ROOT/submit_crosspargen_job.sh" \
+  /store/users/$USER/crosspargen-jobs/system181
+```
+
+The batch script performs a strict compute-node doctor check before running the
+job. It requires a visible, usable GPU by default. Set `CROSSPARGEN_REQUIRE_GPU=0`
+only for an intentional CPU fallback job and update the `#SBATCH` resources.
+This is important because a successful login-node check does not establish GPU
+visibility inside a Slurm allocation.
+
+The default `--mem=32G` mirrors a GROMACS-only production job. A one-command
+workflow that also performs large RESP/QM models may require 64--128 GB; adjust
+the Slurm memory request to the selected chemistry before submission.
+
+## Compatibility boundary
+
+The bundle is binary relocation, not a container. The server must have:
+
+- the same CPU architecture and the SIMD instruction set recorded in
+  `bundle_manifest.json` (the current local GROMACS build reports AVX2_256);
+- a compatible Linux/glibc baseline;
+- Slurm;
+- an NVIDIA driver new enough for the bundled CUDA 12 binaries when GPU paths
+  are used;
+- sufficient shared storage (the installed environments are several GB).
+
+For a different architecture, an older glibc host, or a materially different
+GPU software stack, recreate the Conda environments on that server instead of
+using the binary bundle. Singularity/Apptainer remains the stronger option when
+the cluster supports containers and maximal OS-level reproducibility is needed.

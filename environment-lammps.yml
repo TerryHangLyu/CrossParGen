@@ -1,0 +1,14 @@
+name: crosspargen-lammps
+variables:
+  PYTHONNOUSERSITE: "1"
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - numpy>=2.4.6
+  - "lammps=2025.07.22=cuda129_py311*_mpi_openmpi_*"
+  - openmpi=5
+  - cuda-version=12.9
+  # cuda-version is only a solver constraint; LAMMPS links libcudart.so.12.
+  - cuda-cudart=12.9

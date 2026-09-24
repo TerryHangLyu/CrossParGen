@@ -1,0 +1,35 @@
+name: crosspargen-gpu
+variables:
+  PYTHONNOUSERSITE: "1"
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - setuptools>=68
+  - wheel
+  - foyer=1.1.0
+  - rdkit=2025.03.6
+  - numpy
+  - scipy
+  - parmed
+  - intermol=0.1.2
+  - mdanalysis
+  - click
+  - py3dmol
+  - pandas
+  - tqdm
+  - networkx
+  # Used only when no qualified system GROMACS is available and CrossParGen must
+  # build GROMACS 2024.5 against a host-provided CUDA Toolkit.
+  - cmake>=3.18.4
+  - ninja
+  - fftw
+  - pkg-config
+  - conda-pack
+  - pytest=9.1.1
+  - pip
+  - pip:
+      # OMaraLab PolyConstruct's PolyConf is not the unrelated PyPI
+      # package currently published as polyconf 0.1/0.2.
+      - "polyconf @ https://github.com/OMaraLab/polyconstruct/archive/55f0f83f715c0828eac9c5c60c6cf28d1beb47fd.tar.gz#subdirectory=polyconf"

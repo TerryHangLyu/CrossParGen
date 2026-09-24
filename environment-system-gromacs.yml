@@ -1,0 +1,25 @@
+name: crosspargen-system-gromacs
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - setuptools>=68
+  - wheel
+  - foyer=1.1.0
+  - rdkit=2025.03.6
+  - numpy
+  - scipy
+  - parmed
+  - intermol=0.1.2
+  - mdanalysis
+  - click
+  - py3dmol
+  - pandas
+  - tqdm
+  - networkx
+  - pytest=9.1.1
+  - pip
+  - conda-pack
+  - pip:
+      - "polyconf @ https://github.com/OMaraLab/polyconstruct/archive/55f0f83f715c0828eac9c5c60c6cf28d1beb47fd.tar.gz#subdirectory=polyconf"

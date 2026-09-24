@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use CrossParGen in your research, please cite this software."
+title: "CrossParGen: an auditable force-field and model workflow for crosslinked polymers"
+type: software
+version: 0.3.0.dev0
+date-released: 2026-09-24
+license: Apache-2.0
+authors:
+  - family-names: "吕"
+    given-names: "行"
+    affiliation: "Professor Bing Huang's Research Group, College of Chemistry and Molecular Sciences, Wuhan University"

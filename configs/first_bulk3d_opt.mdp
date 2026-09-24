@@ -1,0 +1,25 @@
+; Xpoly initial periodic-3D bulk energy minimization.
+integrator              = steep
+emtol                   = 500.0
+emstep                  = 0.01
+nsteps                  = 100000
+
+nstxout-compressed      = 200
+nstvout                 = 0
+nstfout                 = 0
+nstenergy               = 200
+nstlog                  = 200
+
+cutoff-scheme           = Verlet
+nstlist                 = 20
+rlist                   = 1.5
+rcoulomb                = 1.2
+rvdw                    = 1.2
+rvdw-switch             = 0.9
+vdw-modifier            = Potential-shift-Verlet
+DispCorr                = EnerPres
+coulombtype             = PME
+
+pbc                     = xyz
+periodic_molecules      = yes
+constraints             = none

@@ -1,0 +1,75 @@
+COMPND    xpoly polyconf construction template for N00
+REMARK    C1/C2 are temporary real-atom aliases; Cx/Cy are removable guide atoms
+ATOM      1   C1 N00 A   1       0.408   5.003   2.388  1.00  0.00           C
+ATOM      6  C0E N00 A   1      -0.019   3.825   1.539  1.00  0.00           C
+ATOM      7  C0C N00 A   1       0.252   2.506   1.920  1.00  0.00           C
+ATOM      9  C0A N00 A   1      -0.158   1.450   1.133  1.00  0.00           C
+ATOM     34  N09 N00 A   1      -0.825   1.662  -0.020  1.00  0.00           N
+ATOM     15  C01 N00 A   1      -1.307   0.544  -0.900  1.00  0.00           C
+ATOM     18  C00 N00 A   1      -0.901  -0.851  -0.458  1.00  0.00           C
+ATOM     21  C02 N00 A   1      -1.420  -1.895  -1.456  1.00  0.00           C
+ATOM     24  C03 N00 A   1      -1.045  -3.321  -1.041  1.00  0.00           C
+ATOM     27  C04 N00 A   1      -1.566  -4.355  -2.033  1.00  0.00           C
+ATOM     30  S05 N00 A   1      -1.157  -6.061  -1.583  1.00  0.00           S
+ATOM     31  O06 N00 A   1       0.335  -6.149  -1.543  1.00  0.00           O
+ATOM     32  O07 N00 A   1      -1.751  -6.911  -2.658  1.00  0.00           O
+ATOM     33  O08 N00 A   1      -1.777  -6.308  -0.245  1.00  0.00           O
+ATOM     11  C0B N00 A   1      -1.101   2.925  -0.418  1.00  0.00           C
+ATOM      8  C0D N00 A   1      -0.711   4.009   0.336  1.00  0.00           C
+ATOM      3   C2 N00 A   1       1.944   5.078   2.541  1.00  0.00           C
+ATOM      2  H0J N00 A   1       0.080   5.908   1.869  1.00  0.00           H
+ATOM     10  H0N N00 A   1       0.784   2.283   2.835  1.00  0.00           H
+ATOM     13  H0P N00 A   1       0.039   0.426   1.407  1.00  0.00           H
+ATOM     16  H0R N00 A   1      -0.916   0.760  -1.895  1.00  0.00           H
+ATOM     17  H0S N00 A   1      -2.393   0.636  -0.934  1.00  0.00           H
+ATOM     19  H0T N00 A   1       0.189  -0.925  -0.391  1.00  0.00           H
+ATOM     20  H0U N00 A   1      -1.310  -1.070   0.534  1.00  0.00           H
+ATOM     22  H0V N00 A   1      -2.510  -1.813  -1.537  1.00  0.00           H
+ATOM     23  H0W N00 A   1      -1.012  -1.684  -2.451  1.00  0.00           H
+ATOM     25  H0X N00 A   1       0.044  -3.406  -0.966  1.00  0.00           H
+ATOM     26  H0Y N00 A   1      -1.454  -3.533  -0.049  1.00  0.00           H
+ATOM     28  H0Z N00 A   1      -2.655  -4.325  -2.109  1.00  0.00           H
+ATOM     29  H10 N00 A   1      -1.144  -4.205  -3.029  1.00  0.00           H
+ATOM     14  H0Q N00 A   1      -1.640   3.026  -1.350  1.00  0.00           H
+ATOM     12  H0O N00 A   1      -0.954   5.003  -0.018  1.00  0.00           H
+ATOM      4  H0K N00 A   1       2.161   5.910   3.218  1.00  0.00           H
+ATOM      5  H0M N00 A   1       2.299   4.170   3.044  1.00  0.00           H
+ATOM     35   Cx N00 A   1       2.699   5.279   1.227  1.00  0.00           C
+ATOM     36   Cy N00 A   1      -0.284   4.959   3.762  1.00  0.00           C
+CONECT    1    2    6   36    3
+CONECT    2    1
+CONECT    3    1   35    4    5
+CONECT    4    3
+CONECT    5    3
+CONECT    6    1    7    8
+CONECT    7    6    9   10
+CONECT    8    6   11   12
+CONECT    9    7   13   34
+CONECT   10    7
+CONECT   11    8   14   34
+CONECT   12    8
+CONECT   13    9
+CONECT   14   11
+CONECT   15   16   17   18   34
+CONECT   16   15
+CONECT   17   15
+CONECT   18   15   21   20   19
+CONECT   19   18
+CONECT   20   18
+CONECT   21   18   22   24   23
+CONECT   22   21
+CONECT   23   21
+CONECT   24   21   27   26   25
+CONECT   25   24
+CONECT   26   24
+CONECT   27   24   30   28   29
+CONECT   28   27
+CONECT   29   27
+CONECT   30   27   32   33   31
+CONECT   31   30
+CONECT   32   30
+CONECT   33   30
+CONECT   34    9   11   15
+CONECT   35    3
+CONECT   36    1
+END

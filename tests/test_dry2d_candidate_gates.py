@@ -1,0 +1,137 @@
+import csv
+import json
+from pathlib import Path
+
+from crosspargen.dry2d_integrated import (
+    INPLANE_RATIO_MAX,
+    run_final_candidate_selection,
+)
+
+
+def _write_candidate(package_dir: Path, inplane_ratio: float) -> None:
+    formal_dir = package_dir / "formal_annealing"
+    formal_dir.mkdir(parents=True, exist_ok=True)
+    fields = [
+        "label",
+        "n_crosslinkers",
+        "chain_endpoint_cv",
+        "chain_pair_coverage",
+        "min_partner_degree",
+        "chain_pair_max",
+        "xl_xy5_cv",
+        "xl_z10_cv",
+        "thickness_cv",
+        "inplane_ratio",
+        "score",
+    ]
+    row = {
+        "label": "candidate00",
+        "n_crosslinkers": 120,
+        "chain_endpoint_cv": 0,
+        "chain_pair_coverage": 40,
+        "min_partner_degree": 7,
+        "chain_pair_max": 5,
+        "xl_xy5_cv": 0.4,
+        "xl_z10_cv": 0.4,
+        "thickness_cv": 0.035,
+        "inplane_ratio": inplane_ratio,
+        "score": 1.0,
+    }
+    with (formal_dir / "post_annealing_candidate_scores.tsv").open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
+        writer.writeheader()
+        writer.writerow(row)
+    (package_dir / "post_annealing_dry_qc.json").write_text(
+        json.dumps({"accepted": True}), encoding="utf-8"
+    )
+
+
+def test_inplane_ratio_hard_gate_is_inclusive_at_1_05(tmp_path: Path) -> None:
+    assert INPLANE_RATIO_MAX == 1.05
+    _write_candidate(tmp_path, INPLANE_RATIO_MAX)
+    selection, _complete = run_final_candidate_selection(
+        tmp_path,
+        system="test",
+        crosslinks=120,
+        min_successful_candidates=1,
+    )
+    assert selection["accepted"] is True
+    assert selection["hard_gates"]["inplane_ratio_max"] == 1.05
+
+    _write_candidate(tmp_path, INPLANE_RATIO_MAX + 1.0e-6)
+    selection, _complete = run_final_candidate_selection(
+        tmp_path,
+        system="test",
+        crosslinks=120,
+        min_successful_candidates=1,
+    )
+    assert selection["accepted"] is False
+
+
+def test_uniformity_report_only_keeps_metrics_without_rejecting_candidate(
+    tmp_path: Path,
+) -> None:
+    _write_candidate(tmp_path, 1.25)
+    selection, _complete = run_final_candidate_selection(
+        tmp_path,
+        system="report-only-test",
+        crosslinks=120,
+        min_successful_candidates=1,
+        uniformity_report_only=True,
+    )
+
+    assert selection["accepted"] is True
+    assert selection["uniformity_report_only"] is True
+    assert selection["hard_gates"]["enforcement"] == (
+        "report_only_except_exact_crosslink_count_and_post_qc"
+    )
+    with (tmp_path / "candidate_hard_gate_scores.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        row = next(csv.DictReader(handle))
+    assert row["gate_inplane_ratio"] == "False"
+    assert row["strict_uniformity_accepted"] == "False"
+    assert row["accepted"] == "True"
+
+
+def test_final_selection_can_package_best_observed_energy_structure(
+    tmp_path: Path,
+) -> None:
+    _write_candidate(tmp_path, 1.04)
+    formal_scores = tmp_path / "formal_annealing" / "post_annealing_candidate_scores.tsv"
+    adaptive_dir = tmp_path / "annealing_energy_search" / "best_observed_final_qc"
+    adaptive_dir.mkdir(parents=True)
+    adaptive_scores = adaptive_dir / "best_observed_candidate_scores.tsv"
+    formal_scores.replace(adaptive_scores)
+    best_structure = adaptive_dir / "best_observed_minimum_xy_wrapped.gro"
+    best_topology = adaptive_dir / "topol.top"
+    best_structure.write_text("best-observed\n", encoding="utf-8")
+    best_topology.write_text("best-topology\n", encoding="utf-8")
+    post_qc = {
+        "accepted": True,
+        "final_structure": str(best_structure),
+        "final_topology": str(best_topology),
+    }
+
+    selection, complete = run_final_candidate_selection(
+        tmp_path,
+        system="test",
+        crosslinks=120,
+        min_successful_candidates=1,
+        scores_path_override=adaptive_scores,
+        post_qc_override=post_qc,
+        selection_source="annealing_energy_search_best_observed_minimum",
+    )
+
+    assert selection["accepted"] is True
+    assert selection["selection_source"] == (
+        "annealing_energy_search_best_observed_minimum"
+    )
+    assert complete["accepted"] is True
+    target = tmp_path / "make_membrane_crosslinked"
+    assert (target / "selected_dry_crosslinked_membrane.gro").read_text(
+        encoding="utf-8"
+    ) == "best-observed\n"
+    assert (target / "topol.top").read_text(encoding="utf-8") == "best-topology\n"

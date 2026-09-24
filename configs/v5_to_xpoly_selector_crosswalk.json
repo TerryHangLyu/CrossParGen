@@ -1,0 +1,33 @@
+{
+  "backend": "pinned_v5_compatibility_adapter",
+  "chemical_site_discovery": "ReactionSiteDefinition metadata",
+  "coordinates": "real attachment-atom coordinates from the relaxed GRO",
+  "chain_identity": "residue inventory chain_index",
+  "sequence_identity": "zero-based residue/CU position within each chain",
+  "candidate_distance": "v5 build_candidate_pairs with pbc_dimensions=xy",
+  "selection": "v5 hard_quota_chain_driven_balanced_nonoverlap_with_minsep",
+  "reports": {
+    "xlink_selection_report.csv": "preserved v5 report",
+    "xlink_balance_summary.csv": "preserved v5 report",
+    "eligible_sites.csv": "CrossParGen metadata projection",
+    "selected_pairs.csv": "CrossParGen immutable reaction input",
+    "selector_audit.json": "CrossParGen hard-gate audit",
+    "candidate_pool_audit.json": "candidate count and deterministic hash"
+  },
+  "system181_effective_parameters": {
+    "crosslinks": 120,
+    "distance_window_A": [10.0, 50.0],
+    "pbc_dimensions": "xy",
+    "min_sequence_separation": 3,
+    "sequence_bin_size": 30,
+    "xy_bins": 5,
+    "z_bins": 6,
+    "candidate_pool": 8000,
+    "chain_endpoint_quota": 24,
+    "max_pair_count": 5,
+    "min_pair_coverage": 40,
+    "min_partner_degree": 7,
+    "max_sequence_per_chain_bin": 7,
+    "quota_trials": 80
+  }
+}

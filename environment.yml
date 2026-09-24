@@ -1,0 +1,14 @@
+name: crosspargen-dev
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - foyer=1.1.0
+  - rdkit=2026.03.4
+  - numpy
+  - scipy
+  - parmed
+  - pytest=9.1.1
+  - pip
+  - pip:
+      - -e .

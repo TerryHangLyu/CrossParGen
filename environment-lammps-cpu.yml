@@ -1,0 +1,9 @@
+name: crosspargen-lammps
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - numpy>=2.4.6
+  - "lammps=2025.07.22=cpu_py311*_mpi_openmpi_*"
+  - openmpi=5

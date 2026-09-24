@@ -1,0 +1,39 @@
+COMPND    xpoly polyconf construction template for E02
+REMARK    C1/C2 are temporary real-atom aliases; Cx/Cy are removable guide atoms
+ATOM      1   C1 E02 A   1       0.209   1.316   0.868  1.00  0.00           C
+ATOM      7  C00 E02 A   1      -0.188   0.209  -0.096  1.00  0.00           C
+ATOM      8  C03 E02 A   1       0.108  -1.136   0.176  1.00  0.00           C
+ATOM     10  C05 E02 A   1      -0.260  -2.144  -0.712  1.00  0.00           C
+ATOM     14  C07 E02 A   1      -0.933  -1.832  -1.894  1.00  0.00           C
+ATOM     12  C06 E02 A   1      -1.234  -0.501  -2.177  1.00  0.00           C
+ATOM      9  C04 E02 A   1      -0.864   0.507  -1.285  1.00  0.00           C
+ATOM      2   C2 E02 A   1       1.736   1.407   1.036  1.00  0.00           C
+ATOM      3  H09 E02 A   1      -0.133   2.259   0.428  1.00  0.00           H
+ATOM     11  H0D E02 A   1       0.630  -1.397   1.090  1.00  0.00           H
+ATOM     15  H0F E02 A   1      -0.021  -3.177  -0.481  1.00  0.00           H
+ATOM     17  H0H E02 A   1      -1.219  -2.617  -2.584  1.00  0.00           H
+ATOM     16  H0G E02 A   1      -1.757  -0.244  -3.092  1.00  0.00           H
+ATOM     13  H0E E02 A   1      -1.102   1.540  -1.514  1.00  0.00           H
+ATOM      4  H0A E02 A   1       2.139   0.496   1.487  1.00  0.00           H
+ATOM      5  H0B E02 A   1       2.233   1.555   0.072  1.00  0.00           H
+ATOM      6  H0C E02 A   1       2.000   2.248   1.685  1.00  0.00           H
+ATOM     18   Cy E02 A   1      -0.481   1.162   2.234  1.00  0.00           C
+CONECT    1    7    3   18    2
+CONECT    2    1    5    4    6
+CONECT    3    1
+CONECT    4    2
+CONECT    5    2
+CONECT    6    2
+CONECT    7    1    8    9
+CONECT    8    7   10   11
+CONECT    9    7   12   13
+CONECT   10    8   14   15
+CONECT   11    8
+CONECT   12    9   14   16
+CONECT   13    9
+CONECT   14   10   12   17
+CONECT   15   10
+CONECT   16   12
+CONECT   17   14
+CONECT   18    1
+END

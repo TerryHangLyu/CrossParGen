@@ -1,0 +1,2673 @@
+from __future__ import annotations
+
+import collections
+import csv
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from rdkit import Chem
+from rdkit.Chem import AllChem, rdDistGeom
+from rdkit.Geometry import Point3D
+
+from .academic_opls_parameterization import (
+    SUPPORTED_ACADEMIC_OPLS_BACKENDS,
+    backend_root_name,
+)
+from .audit import read_json, utc_timestamp, write_csv_rows, write_json
+from .cu_state_forcefield import state_to_gromacs_residue
+from .fixed_z_box import enforce_fixed_z_gro
+from .v5_balanced_selector import (
+    ReactionSiteDefinition,
+    V5SelectorConfig,
+    run_selector as run_v5_selector,
+)
+from .bulk3d_selector import Bulk3DSelectorConfig, run_bulk3d_selector
+from .periodic_geometry import mic_delta
+
+
+def _read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _site_xy(chain_index: int, cu_index: int, chain_count: int) -> tuple[float, float, float]:
+    """Deterministic pseudo-coordinate used for selector audits, not atom placement."""
+    lane_spacing = 3.0
+    cu_spacing = 0.55
+    membrane_width = chain_count * lane_spacing
+    x = (cu_index * cu_spacing) % membrane_width
+    y = chain_index * lane_spacing
+    z = 0.15 * ((cu_index + chain_index) % 5)
+    return (round(x, 4), round(y, 4), round(z, 4))
+
+
+def _balanced_endpoints(
+    *,
+    chain_count: int,
+    cus_per_chain: int,
+    cu_count_per_cru: int,
+    branch_indices: list[int],
+    crosslinks: int,
+    candidate_index: int = 0,
+) -> list[dict[str, Any]]:
+    if chain_count < 2:
+        raise ValueError("At least two chains are required for inter-chain crosslinking")
+    if cus_per_chain <= 0:
+        raise ValueError("CUs per chain must be positive")
+    endpoint_count = 2 * crosslinks
+    if endpoint_count % chain_count:
+        raise ValueError("2*crosslinks must be divisible by chain count for hard chain balance")
+    endpoints_per_chain = endpoint_count // chain_count
+    if not branch_indices:
+        raise ValueError("No branch-eligible CU indices were provided")
+
+    if cus_per_chain % cu_count_per_cru:
+        raise ValueError(
+            f"CUs per chain must be a multiple of CUs per CRU ({cu_count_per_cru})"
+        )
+    crus_per_chain = cus_per_chain // cu_count_per_cru
+    eligible_repeats_by_branch = {
+        branch_index: [
+            cru_repeat
+            for cru_repeat in range(crus_per_chain)
+            if cru_repeat * cu_count_per_cru + branch_index
+            not in {0, cus_per_chain - 1}
+        ]
+        for branch_index in branch_indices
+    }
+    eligible_per_chain = sum(
+        len(repeats) for repeats in eligible_repeats_by_branch.values()
+    )
+    if endpoints_per_chain > eligible_per_chain:
+        raise ValueError("Requested crosslinks consume more branch endpoints than available")
+
+    base_branch_quota = endpoint_count // len(branch_indices)
+    branch_remainder = endpoint_count % len(branch_indices)
+    branch_targets = {
+        branch_index: base_branch_quota + (1 if order < branch_remainder else 0)
+        for order, branch_index in enumerate(branch_indices)
+    }
+    branch_counts = {branch_index: 0 for branch_index in branch_indices}
+    branch_capacities = {
+        branch_index: chain_count * len(eligible_repeats_by_branch[branch_index])
+        for branch_index in branch_indices
+    }
+    over_capacity = {
+        branch_index: branch_targets[branch_index] - branch_capacities[branch_index]
+        for branch_index in branch_indices
+        if branch_targets[branch_index] > branch_capacities[branch_index]
+    }
+    if over_capacity:
+        raise ValueError(
+            "Balanced branch-index quotas require terminal CU reaction sites: "
+            f"{over_capacity}"
+        )
+    endpoints: list[dict[str, Any]] = []
+    used_by_chain: dict[int, set[tuple[int, int]]] = {
+        chain: set() for chain in range(chain_count)
+    }
+    for chain in range(chain_count):
+        for ordinal in range(endpoints_per_chain):
+            available = [
+                branch_index
+                for branch_index in branch_indices
+                if branch_counts[branch_index] < branch_targets[branch_index]
+                and sum(
+                    1
+                    for _used_cru, used_branch in used_by_chain[chain]
+                    if used_branch == branch_index
+                )
+                < len(eligible_repeats_by_branch[branch_index])
+            ]
+            if not available:
+                raise ValueError("Could not assign endpoint while preserving branch-index quotas")
+            branch_index = min(
+                available,
+                key=lambda item: (
+                    branch_counts[item] / branch_targets[item],
+                    (branch_indices.index(item) - chain - ordinal - candidate_index)
+                    % len(branch_indices),
+                ),
+            )
+            eligible_repeats = eligible_repeats_by_branch[branch_index]
+            repeat_offset = (
+                ordinal * 7
+                + chain * 3
+                + branch_counts[branch_index]
+                + ordinal // len(branch_indices)
+                + candidate_index * 5
+                + (candidate_index * (chain + 1)) // 2
+            ) % len(eligible_repeats)
+            cru_repeat = eligible_repeats[repeat_offset]
+            while (cru_repeat, branch_index) in used_by_chain[chain]:
+                repeat_offset = (repeat_offset + 1) % len(eligible_repeats)
+                cru_repeat = eligible_repeats[repeat_offset]
+            used_by_chain[chain].add((cru_repeat, branch_index))
+            cu_index = cru_repeat * cu_count_per_cru + branch_index
+            x, y, z = _site_xy(chain, cu_index, chain_count)
+            endpoints.append(
+                {
+                    "chain_index": chain,
+                    "endpoint_ordinal_on_chain": ordinal,
+                    "cru_repeat_index": cru_repeat,
+                    "cu_index_in_cru": branch_index,
+                    "cu_index_in_chain": cu_index,
+                    "x_A_plan": x,
+                    "y_A_plan": y,
+                    "z_A_plan": z,
+                }
+            )
+            branch_counts[branch_index] += 1
+    return endpoints
+
+
+def _balanced_pair_targets(
+    chain_indices: list[int], crosslinks: int, *, candidate_index: int = 0
+) -> list[tuple[int, int]]:
+    pairs = [(a, b) for idx, a in enumerate(chain_indices) for b in chain_indices[idx + 1 :]]
+    if not pairs:
+        raise ValueError("No inter-chain pairs are available")
+    base, extra = divmod(crosslinks, len(pairs))
+    if base > 5:
+        raise ValueError("Crosslink count is too high to keep chain_pair_max <= 5")
+
+    counts = {pair: base for pair in pairs}
+    extra_quota = {
+        chain: (2 * crosslinks // len(chain_indices)) - base * (len(chain_indices) - 1)
+        for chain in chain_indices
+    }
+    if sum(extra_quota.values()) != 2 * extra:
+        raise ValueError("Pair-target endpoint quota arithmetic is inconsistent")
+
+    # For the 10-chain/120-link target this produces 45 covered chain pairs:
+    # 15 pairs with count 2 and 30 pairs with count 3. It is the deterministic
+    # analogue of the dry-builder hard gates: broad pair coverage, exact endpoint
+    # quota, no overused pair.
+    while extra > 0:
+        progressed = False
+        for pair in pairs:
+            if extra <= 0:
+                break
+            a, b = pair
+            if counts[pair] >= 5:
+                continue
+            if extra_quota[a] <= 0 or extra_quota[b] <= 0:
+                continue
+            counts[pair] += 1
+            extra_quota[a] -= 1
+            extra_quota[b] -= 1
+            extra -= 1
+            progressed = True
+        if not progressed:
+            raise ValueError(f"Could not distribute pair extras; remaining quotas={extra_quota}")
+    if any(value != 0 for value in extra_quota.values()):
+        raise ValueError(f"Pair target generation left unfilled endpoint quotas: {extra_quota}")
+    targets: list[tuple[int, int]] = []
+    for round_index in range(max(counts.values(), default=0)):
+        for pair in pairs:
+            if counts[pair] > round_index:
+                targets.append(pair)
+    if len(targets) != crosslinks:
+        raise ValueError(f"Pair target generation produced {len(targets)} links, expected {crosslinks}")
+    if targets:
+        shift = candidate_index % len(targets)
+        targets = targets[shift:] + targets[:shift]
+    return targets
+
+
+def _z_bin_from_plan(z_a: float, *, bins: int = 6) -> int:
+    return max(0, min(bins - 1, int(round(float(z_a) / 0.15)) % bins))
+
+
+def _raw_proxy_xyz(endpoint: dict[str, Any]) -> np.ndarray:
+    cu_index = int(endpoint["cu_index_in_chain"])
+    chain_index = int(endpoint["chain_index"])
+    row_len = 30
+    row = cu_index // row_len
+    col = cu_index % row_len
+    folded_col = col if row % 2 == 0 else row_len - 1 - col
+    return np.array(
+        [
+            float(folded_col) * 3.4,
+            float(chain_index) * 2.8 + float(row) * 3.4,
+            float((row + 2 * chain_index) % 5) * 2.5,
+        ],
+        dtype=float,
+    )
+
+
+def _parse_gro_atoms_angstrom(path: Path) -> tuple[dict[int, dict[str, Any]], np.ndarray]:
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    atom_count = int(lines[1].strip())
+    atoms_by_residue: dict[int, dict[str, Any]] = {}
+    for line in lines[2 : 2 + atom_count]:
+        residue_number = int(line[:5])
+        residue_name = line[5:10].strip()
+        atom_name = line[10:15].strip()
+        atom_id = int(line[15:20])
+        xyz = np.array(
+            [
+                float(line[20:28]) * 10.0,
+                float(line[28:36]) * 10.0,
+                float(line[36:44]) * 10.0,
+            ],
+            dtype=float,
+        )
+        entry = atoms_by_residue.setdefault(
+            residue_number,
+            {"residue_name": residue_name, "atoms": {}, "atom_ids": {}},
+        )
+        entry["atoms"][atom_name] = xyz
+        entry["atom_ids"][atom_name] = atom_id
+    box = np.array([float(value) * 10.0 for value in lines[-1].split()[:3]], dtype=float)
+    return atoms_by_residue, box
+
+
+def _write_z_reference_reimaged_gro(
+    source: Path,
+    reference: Path,
+    output: Path,
+) -> dict[str, Any]:
+    """Place a dry2d structure in z with one global, nonperiodic translation."""
+
+    source_lines = source.read_text(encoding="utf-8", errors="ignore").splitlines()
+    reference_lines = reference.read_text(
+        encoding="utf-8", errors="ignore"
+    ).splitlines()
+    atom_count = int(source_lines[1].strip())
+    if int(reference_lines[1].strip()) != atom_count:
+        raise ValueError("z-image reference and optimized GRO atom counts differ")
+    source_box = [float(value) for value in source_lines[2 + atom_count].split()[:3]]
+    reference_box = [
+        float(value) for value in reference_lines[2 + atom_count].split()[:3]
+    ]
+    for source_line, reference_line in zip(
+        source_lines[2 : 2 + atom_count],
+        reference_lines[2 : 2 + atom_count],
+    ):
+        source_identity = (
+            int(source_line[:5]),
+            source_line[5:10].strip(),
+            source_line[10:15].strip(),
+            int(source_line[15:20]),
+        )
+        reference_identity = (
+            int(reference_line[:5]),
+            reference_line[5:10].strip(),
+            reference_line[10:15].strip(),
+            int(reference_line[15:20]),
+        )
+        if source_identity != reference_identity:
+            raise ValueError(
+                "z-image reference and optimized GRO atom ordering differs: "
+                f"{source_identity} != {reference_identity}"
+            )
+    fixed = enforce_fixed_z_gro(
+        source,
+        output,
+        target_height_nm=source_box[2],
+    )
+    return {
+        **fixed,
+        "policy": "direct_nonperiodic_z_global_centering",
+        "source": str(source),
+        "reference": str(reference),
+        "output": str(output),
+        "atom_count": atom_count,
+        "original_box_z_nm": source_box[2],
+        "reference_box_z_nm": reference_box[2],
+        "reference_coordinates_used_for_z_imaging": False,
+    }
+
+
+def _first_dry_relaxed_source(
+    package_dir: Path,
+) -> tuple[
+    dict[int, dict[str, Any]],
+    np.ndarray,
+    list[dict[str, str]],
+    Path,
+] | None:
+    audit_path = package_dir / "first_dry_relaxation_audit.json"
+    audit = read_json(audit_path) if audit_path.is_file() else {}
+    bulk3d_mode = audit.get("geometry_mode") == "periodic_3d_bulk"
+    recorded = audit.get("selection_structure") or audit.get("relaxed_structure")
+    gro = (
+        Path(str(recorded)).resolve()
+        if recorded
+        else package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
+    )
+    inventory = package_dir / "uncrosslinked_dry_membrane" / "uncrosslinked_residue_inventory.csv"
+    if not gro.is_file() or not inventory.is_file():
+        return None
+    coordinate_source = gro
+    cleanup_audit_path = (
+        package_dir
+        / "cleanup_profiles"
+        / "pre_crosslink_source"
+        / "cleanup_loop_audit.json"
+    )
+    if cleanup_audit_path.is_file() and not bulk3d_mode:
+        cleanup_audit = read_json(cleanup_audit_path)
+        reference_name = cleanup_audit.get("post_make_dry_start_gro")
+        reference = gro.parent / str(reference_name) if reference_name else None
+        if cleanup_audit.get("accepted") and reference and reference.is_file():
+            coordinate_source = package_dir / "pre_crosslink_source_z_canonical.gro"
+            image_audit = _write_z_reference_reimaged_gro(
+                gro,
+                reference,
+                coordinate_source,
+            )
+            write_json(
+                package_dir / "pre_crosslink_source_z_canonical_audit.json",
+                image_audit,
+            )
+    atoms_by_residue, box = _parse_gro_atoms_angstrom(coordinate_source)
+    return atoms_by_residue, box, _read_csv(inventory), coordinate_source
+
+
+def _branch_atom_by_residue(package_dir: Path) -> dict[str, str]:
+    specbond = read_json(_specbond_endpoint_audit_path(package_dir))
+    return {row["branch_residue"]: row["branch_atom"] for row in specbond["rules"]}
+
+
+def _specbond_endpoint_audit_path(package_dir: Path) -> Path:
+    legacy = package_dir / "cu_state_forcefield" / "cu_state_specbond_generation_audit.json"
+    if legacy.is_file():
+        return legacy
+    generated = sorted(
+        (package_dir / "generated_forcefield").glob(
+            "*.ff/cu_state_specbond_generation_audit.json"
+        )
+    )
+    if len(generated) != 1:
+        raise FileNotFoundError(
+            "Expected exactly one generated specbond endpoint audit; found "
+            f"{len(generated)} under {package_dir / 'generated_forcefield'}"
+        )
+    return generated[0]
+
+
+def _crosslinker_endpoint_contract(package_dir: Path) -> dict[str, dict[str, Any]]:
+    """Resolve reaction endpoints from generated chemistry, never fixed atom names."""
+    audit_path = _specbond_endpoint_audit_path(package_dir)
+    specbond = read_json(audit_path)
+    if not specbond.get("accepted_as_plan"):
+        raise ValueError(f"Rejected specbond endpoint plan: {audit_path}")
+    contract: dict[str, dict[str, Any]] = {}
+    for side, role in (("A", "branch_A"), ("B", "branch_B")):
+        rows = [row for row in specbond["rules"] if row.get("branch_project_role") == role]
+        atoms = {str(row["linker_atom"]) for row in rows}
+        distances = {round(float(row["target_distance_nm"]) * 10.0, 8) for row in rows}
+        if len(atoms) != 1 or len(distances) != 1:
+            raise ValueError(
+                f"Ambiguous crosslinker endpoint contract for {role}: "
+                f"atoms={sorted(atoms)} distances_A={sorted(distances)}"
+            )
+        contract[side] = {
+            "project_role": role,
+            "linker_atom": next(iter(atoms)),
+            "target_distance_A": next(iter(distances)),
+            "supporting_rule_count": len(rows),
+        }
+    if contract["A"]["linker_atom"] == contract["B"]["linker_atom"]:
+        raise ValueError("Crosslinker A and B reaction endpoints must be distinct atoms")
+    return contract
+
+
+def _relaxed_endpoint_xyz_by_key(
+    package_dir: Path,
+    *,
+    cus_per_chain: int,
+    cu_count_per_cru: int,
+) -> tuple[dict[tuple[int, int], np.ndarray], np.ndarray | None, str]:
+    source = _first_dry_relaxed_source(package_dir)
+    if source is None:
+        return {}, None, "raw_proxy_no_first_dry_relaxed_source"
+    atoms_by_residue, box, inventory, _coordinate_source = source
+    branch_atom_by_residue = _branch_atom_by_residue(package_dir)
+    endpoint_xyz: dict[tuple[int, int], np.ndarray] = {}
+    missing: list[dict[str, Any]] = []
+    for row in inventory:
+        chain = int(row["chain_index"])
+        cu_index = int(row["cu_index_in_chain"])
+        cu_in_cru = int(row["cu_index_in_cru"])
+        residue_number = int(row["residue_number"])
+        if chain < 0 or cu_index < 0 or cu_in_cru >= cu_count_per_cru:
+            continue
+        branch_residue = state_to_gromacs_residue(f"CU{cu_in_cru}_BRANCH")
+        branch_atom = branch_atom_by_residue.get(branch_residue)
+        residue_atoms = atoms_by_residue.get(residue_number, {}).get("atoms", {})
+        if branch_atom and branch_atom in residue_atoms:
+            endpoint_xyz[(chain, cu_index)] = residue_atoms[branch_atom].copy()
+        elif branch_atom:
+            missing.append(
+                {
+                    "chain": chain,
+                    "cu_index": cu_index,
+                    "residue_number": residue_number,
+                    "branch_residue": branch_residue,
+                    "branch_atom": branch_atom,
+                }
+            )
+    reason = "first_dry_relaxed_endpoint_coordinates"
+    if missing:
+        reason += f"_with_{len(missing)}_missing_branch_atoms"
+    return endpoint_xyz, box, reason
+
+
+def _endpoint_point(endpoint: dict[str, Any], endpoint_xyz: dict[tuple[int, int], np.ndarray] | None) -> np.ndarray:
+    if endpoint_xyz:
+        key = (int(endpoint["chain_index"]), int(endpoint["cu_index_in_chain"]))
+        if key in endpoint_xyz:
+            return endpoint_xyz[key]
+    return _raw_proxy_xyz(endpoint)
+
+
+def _xy_mic_delta(a: np.ndarray, b: np.ndarray, box: np.ndarray | None) -> np.ndarray:
+    return mic_delta(a, b, box, dimensions="xy")
+
+
+def _periodic_delta(
+    a: np.ndarray,
+    b: np.ndarray,
+    box: np.ndarray | None,
+    *,
+    pbc_dimensions: str,
+) -> np.ndarray:
+    return mic_delta(a, b, box, dimensions=pbc_dimensions)
+
+
+def _xy_pbc_no_z_distance(a: np.ndarray, b: np.ndarray, box: np.ndarray | None) -> float:
+    return float(np.linalg.norm(_xy_mic_delta(a.copy(), b.copy(), box)))
+
+
+def _pair_endpoints(
+    endpoints: list[dict[str, Any]],
+    crosslinks: int,
+    *,
+    cus_per_chain: int,
+    candidate_index: int = 0,
+    endpoint_xyz: dict[tuple[int, int], np.ndarray] | None = None,
+    endpoint_box: np.ndarray | None = None,
+    preferred_endpoint_distance_A: float = 34.6,
+    min_endpoint_pair_distance_A: float = 20.0,
+    max_endpoint_pair_distance_A: float = 60.0,
+) -> list[dict[str, Any]]:
+    if len(endpoints) != 2 * crosslinks:
+        raise ValueError("Endpoint pairing requires exactly 2*crosslinks endpoints")
+    by_chain: dict[int, list[dict[str, Any]]] = collections.defaultdict(list)
+    for endpoint in endpoints:
+        by_chain[int(endpoint["chain_index"])].append(endpoint)
+    chain_indices = sorted(by_chain)
+    per_chain_counts = {chain: len(rows) for chain, rows in by_chain.items()}
+    if len(set(per_chain_counts.values())) != 1:
+        raise ValueError(f"Endpoint pairing requires equal per-chain quotas: {per_chain_counts}")
+
+    pair_targets = _balanced_pair_targets(
+        chain_indices, crosslinks, candidate_index=candidate_index
+    )
+    available = {
+        chain: sorted(
+            rows,
+            key=lambda row: (
+                (row["cu_index_in_chain"] + candidate_index * (chain + 3)) % cus_per_chain,
+                row["endpoint_ordinal_on_chain"],
+            ),
+        )
+        for chain, rows in by_chain.items()
+    }
+    links: list[dict[str, Any]] = []
+    min_selected_endpoint_separation_A = 6.0
+    selected_endpoint_points: list[np.ndarray] = []
+
+    def clears_selected_points(*points: np.ndarray) -> bool:
+        for point in points:
+            for selected_point in selected_endpoint_points:
+                if (
+                    _xy_pbc_no_z_distance(point, selected_point, endpoint_box)
+                    < min_selected_endpoint_separation_A
+                ):
+                    return False
+        return True
+
+    for link_id, (first, second) in enumerate(pair_targets):
+        if not available[first] or not available[second]:
+            raise ValueError("Pair targets consumed more endpoints than available")
+        best_indices = (0, 0)
+        best_distance = float("inf")
+        fallback_pair_indices = (0, 0)
+        fallback_pair_distance = float("inf")
+        fallback_indices = (0, 0)
+        fallback_distance = float("inf")
+        best_score = (float("inf"), float("inf"))
+        fallback_pair_score = (float("inf"), float("inf"))
+        for ia, trial_a in enumerate(available[first]):
+            xyz_a = _endpoint_point(trial_a, endpoint_xyz)
+            for ib, trial_b in enumerate(available[second]):
+                xyz_b = _endpoint_point(trial_b, endpoint_xyz)
+                distance = _xy_pbc_no_z_distance(xyz_a, xyz_b, endpoint_box)
+                score = (abs(distance - preferred_endpoint_distance_A), distance)
+                if distance < fallback_distance:
+                    fallback_distance = distance
+                    fallback_indices = (ia, ib)
+                if distance < min_endpoint_pair_distance_A or distance > max_endpoint_pair_distance_A:
+                    continue
+                if score < fallback_pair_score:
+                    fallback_pair_distance = distance
+                    fallback_pair_indices = (ia, ib)
+                    fallback_pair_score = score
+                if not clears_selected_points(xyz_a, xyz_b):
+                    continue
+                if score < best_score:
+                    best_distance = distance
+                    best_indices = (ia, ib)
+                    best_score = score
+        if not math.isfinite(best_distance):
+            best_indices = fallback_pair_indices if math.isfinite(fallback_pair_distance) else fallback_indices
+        ia, ib = best_indices
+        a = available[first].pop(ia)
+        b = available[second].pop(ib)
+        selected_endpoint_points.extend([_endpoint_point(a, endpoint_xyz), _endpoint_point(b, endpoint_xyz)])
+        if a["chain_index"] == b["chain_index"]:
+            raise ValueError("Internal planner produced an intra-chain crosslink")
+        proxy_a = _endpoint_point(a, endpoint_xyz)
+        proxy_b = _endpoint_point(b, endpoint_xyz)
+        raw_delta = proxy_b - proxy_a
+        pbc_delta = _xy_mic_delta(proxy_a.copy(), proxy_b.copy(), endpoint_box)
+        za = _z_bin_from_plan(a["z_A_plan"])
+        zb = _z_bin_from_plan(b["z_A_plan"])
+        links.append(
+            {
+                "link_id": link_id,
+                "chain_a": a["chain_index"],
+                "cru_repeat_a": a["cru_repeat_index"],
+                "cu_index_in_cru_a": a["cu_index_in_cru"],
+                "cu_index_in_chain_a": a["cu_index_in_chain"],
+                "chain_b": b["chain_index"],
+                "cru_repeat_b": b["cru_repeat_index"],
+                "cu_index_in_cru_b": b["cu_index_in_cru"],
+                "cu_index_in_chain_b": b["cu_index_in_chain"],
+                "interchain": True,
+                "pbc_dimensions": "xy",
+                "z_boundary_crosslink_allowed": False,
+                "z_bin": min(za, zb),
+                "endpoint_z_bin_a": za,
+                "endpoint_z_bin_b": zb,
+                "z_gap_A_plan": round(abs(float(pbc_delta[2])), 4),
+                "xy_gap_A_plan": round(float(np.linalg.norm(pbc_delta[:2])), 4),
+                "xy_pbc_endpoint_distance_A_plan": round(float(np.linalg.norm(pbc_delta)), 4),
+                "direct_endpoint_distance_A_plan": round(float(np.linalg.norm(raw_delta)), 4),
+                "preferred_endpoint_distance_A": preferred_endpoint_distance_A,
+                "min_endpoint_pair_distance_A": min_endpoint_pair_distance_A,
+                "max_endpoint_pair_distance_A": max_endpoint_pair_distance_A,
+                "min_selected_endpoint_separation_A": min_selected_endpoint_separation_A,
+                "pairing_policy": "all_chain_pairs_balanced_hard_gate_xy_pbc_relaxed_distance_window",
+            }
+        )
+    if len(links) != crosslinks:
+        raise ValueError(f"Endpoint pairing produced {len(links)} links, expected {crosslinks}")
+    consumed = collections.Counter()
+    for row in links:
+        consumed[int(row["chain_a"])] += 1
+        consumed[int(row["chain_b"])] += 1
+    if consumed != collections.Counter(per_chain_counts):
+        raise ValueError(f"Pairing did not consume exact chain endpoint quotas: {consumed} vs {per_chain_counts}")
+    return links
+
+
+def _all_eligible_endpoints(
+    *,
+    chain_count: int,
+    cus_per_chain: int,
+    cu_count_per_cru: int,
+    branch_indices: list[int],
+) -> list[dict[str, Any]]:
+    endpoints: list[dict[str, Any]] = []
+    ordinal_by_chain = collections.Counter()
+    crus_per_chain = cus_per_chain // cu_count_per_cru
+    for chain in range(chain_count):
+        for cru_repeat in range(crus_per_chain):
+            for branch_index in branch_indices:
+                cu_index = cru_repeat * cu_count_per_cru + branch_index
+                # START/END RTP states are capped chemical states, not the
+                # parameterized interior branching state.  A reaction at an
+                # absolute chain terminus must therefore be excluded unless a
+                # future backend explicitly supplies terminal-branch states.
+                if cu_index in {0, cus_per_chain - 1}:
+                    continue
+                x, y, z = _site_xy(chain, cu_index, chain_count)
+                endpoints.append(
+                    {
+                        "chain_index": chain,
+                        "endpoint_ordinal_on_chain": ordinal_by_chain[chain],
+                        "cru_repeat_index": cru_repeat,
+                        "cu_index_in_cru": branch_index,
+                        "cu_index_in_chain": cu_index,
+                        "x_A_plan": x,
+                        "y_A_plan": y,
+                        "z_A_plan": z,
+                    }
+                )
+                ordinal_by_chain[chain] += 1
+    return endpoints
+
+
+def _select_links_from_all_eligible_endpoints(
+    *,
+    endpoints: list[dict[str, Any]],
+    endpoint_xyz: dict[tuple[int, int], np.ndarray],
+    endpoint_box: np.ndarray | None,
+    crosslinks: int,
+    chains: int,
+    branch_indices: list[int],
+    candidate_index: int,
+    preferred_endpoint_distance_A: float = 34.6,
+    min_endpoint_pair_distance_A: float = 20.0,
+    max_endpoint_pair_distance_A: float = 60.0,
+    max_pair_count: int = 5,
+    min_pair_coverage: int = 40,
+    min_partner_degree: int = 7,
+    max_trials: int = 120,
+    pool_per_pair: int = 2000,
+) -> list[dict[str, Any]]:
+    endpoint_count = 2 * crosslinks
+    if endpoint_count % chains:
+        raise ValueError("2*crosslinks must be divisible by chain count")
+    chain_quota = endpoint_count // chains
+    by_chain: dict[int, list[dict[str, Any]]] = collections.defaultdict(list)
+    for endpoint in endpoints:
+        key = (int(endpoint["chain_index"]), int(endpoint["cu_index_in_chain"]))
+        if key in endpoint_xyz:
+            by_chain[int(endpoint["chain_index"])].append(endpoint)
+    candidates_by_pair: dict[tuple[int, int], list[dict[str, Any]]] = collections.defaultdict(list)
+    for chain_a in range(chains):
+        for chain_b in range(chain_a + 1, chains):
+            for endpoint_a in by_chain.get(chain_a, []):
+                xyz_a = _endpoint_point(endpoint_a, endpoint_xyz)
+                for endpoint_b in by_chain.get(chain_b, []):
+                    xyz_b = _endpoint_point(endpoint_b, endpoint_xyz)
+                    delta = _xy_mic_delta(xyz_a.copy(), xyz_b.copy(), endpoint_box)
+                    distance = float(np.linalg.norm(delta))
+                    if distance < min_endpoint_pair_distance_A or distance > max_endpoint_pair_distance_A:
+                        continue
+                    candidates_by_pair[(chain_a, chain_b)].append(
+                        {
+                            "a": endpoint_a,
+                            "b": endpoint_b,
+                            "distance": distance,
+                            "delta": delta,
+                        }
+                    )
+            candidates_by_pair[(chain_a, chain_b)].sort(
+                key=lambda row: (
+                    abs(float(row["distance"]) - preferred_endpoint_distance_A),
+                    float(row["distance"]),
+                    int(row["a"]["cu_index_in_chain"]),
+                    int(row["b"]["cu_index_in_chain"]),
+                )
+            )
+            if pool_per_pair > 0:
+                candidates_by_pair[(chain_a, chain_b)] = candidates_by_pair[(chain_a, chain_b)][:pool_per_pair]
+
+    pair_capacities: dict[tuple[int, int], int] = {}
+    for pair_key, pool in candidates_by_pair.items():
+        used_a: set[tuple[int, int]] = set()
+        used_b: set[tuple[int, int]] = set()
+        capacity = 0
+        for candidate in pool:
+            a = candidate["a"]
+            b = candidate["b"]
+            key_a = (int(a["chain_index"]), int(a["cu_index_in_chain"]))
+            key_b = (int(b["chain_index"]), int(b["cu_index_in_chain"]))
+            if key_a in used_a or key_b in used_b:
+                continue
+            used_a.add(key_a)
+            used_b.add(key_b)
+            capacity += 1
+            if capacity >= max_pair_count:
+                break
+        pair_capacities[pair_key] = capacity
+
+    all_pairs = [(a, b) for a in range(chains) for b in range(a + 1, chains)]
+    nonempty_pairs = [
+        pair for pair in all_pairs if candidates_by_pair.get(pair) and pair_capacities.get(pair, 0) > 0
+    ]
+    if len(nonempty_pairs) < min_pair_coverage:
+        raise ValueError(
+            f"Only {len(nonempty_pairs)} chain pairs have candidates in the endpoint distance window; "
+            f"need at least {min_pair_coverage}."
+        )
+
+    best_links: list[dict[str, Any]] = []
+    best_key: tuple[Any, ...] | None = None
+    rng = np.random.default_rng(729143 + 104729 * int(candidate_index))
+    flat_candidates = [
+        candidate
+        for pair in all_pairs
+        for candidate in candidates_by_pair.get(pair, [])
+    ]
+    if not flat_candidates:
+        raise ValueError("No endpoint-pair candidates available")
+
+    for trial in range(max_trials):
+        used: set[tuple[int, int]] = set()
+        chain_counts = collections.Counter()
+        pair_counts = collections.Counter()
+        branch_counts = collections.Counter()
+        seq_counts = collections.Counter()
+        partner_sets: dict[int, set[int]] = {chain: set() for chain in range(chains)}
+        links: list[dict[str, Any]] = []
+        target_pair_counts = collections.Counter()
+        target_chain_counts = collections.Counter()
+        target_partner_sets: dict[int, set[int]] = {chain: set() for chain in range(chains)}
+
+        # Stage 1: build a feasible chain-pair count table before consuming
+        # specific endpoints. Start from broad coverage, then densify under
+        # per-chain quota and pair multiplicity limits.
+        shuffled_pairs = list(nonempty_pairs)
+        rng.shuffle(shuffled_pairs)
+        for pair_key in shuffled_pairs:
+            chain_a, chain_b = pair_key
+            if target_chain_counts[chain_a] >= chain_quota or target_chain_counts[chain_b] >= chain_quota:
+                continue
+            target_pair_counts[pair_key] += 1
+            target_chain_counts[chain_a] += 1
+            target_chain_counts[chain_b] += 1
+            target_partner_sets[chain_a].add(chain_b)
+            target_partner_sets[chain_b].add(chain_a)
+
+        while sum(target_pair_counts.values()) < crosslinks:
+            best_pair = None
+            best_pair_score = None
+            for pair_key in nonempty_pairs:
+                chain_a, chain_b = pair_key
+                deficit_a = chain_quota - target_chain_counts[chain_a]
+                deficit_b = chain_quota - target_chain_counts[chain_b]
+                if deficit_a <= 0 or deficit_b <= 0:
+                    continue
+                if target_pair_counts[pair_key] >= min(max_pair_count, pair_capacities[pair_key]):
+                    continue
+                score = (
+                    -6.0 * min(deficit_a, deficit_b)
+                    -2.0 * (deficit_a + deficit_b)
+                    + 0.35 * target_pair_counts[pair_key]
+                    - 0.0002 * len(candidates_by_pair[pair_key])
+                    + float(rng.uniform(0.0, 1.0))
+                )
+                if best_pair_score is None or score < best_pair_score:
+                    best_pair_score = score
+                    best_pair = pair_key
+            if best_pair is None:
+                break
+            a_chain, b_chain = best_pair
+            target_pair_counts[best_pair] += 1
+            target_chain_counts[a_chain] += 1
+            target_chain_counts[b_chain] += 1
+            target_partner_sets[a_chain].add(b_chain)
+            target_partner_sets[b_chain].add(a_chain)
+        if (
+            sum(target_pair_counts.values()) != crosslinks
+            or any(target_chain_counts[chain] != chain_quota for chain in range(chains))
+            or sum(1 for pair in nonempty_pairs if target_pair_counts[pair] > 0) < min_pair_coverage
+            or min(len(target_partner_sets[chain]) for chain in range(chains)) < min_partner_degree
+        ):
+            continue
+
+        target_slots: list[tuple[int, int]] = []
+        for pair_key, count in target_pair_counts.items():
+            target_slots.extend([pair_key] * count)
+        target_slots.sort(
+            key=lambda pair: (
+                len(candidates_by_pair[pair]),
+                target_pair_counts[pair],
+                rng.uniform(0.0, 1.0),
+            )
+        )
+
+        for pair_key in target_slots:
+            chain_a, chain_b = pair_key
+            best_choice = None
+            best_score = None
+            pool = candidates_by_pair[pair_key]
+            start = (trial * 17 + len(links) * 7) % len(pool)
+            for offset in range(len(pool)):
+                candidate = pool[(start + offset) % len(pool)]
+                a = candidate["a"]
+                b = candidate["b"]
+                key_a = (chain_a, int(a["cu_index_in_chain"]))
+                key_b = (chain_b, int(b["cu_index_in_chain"]))
+                if key_a in used or key_b in used:
+                    continue
+                seq_a = int(a["cu_index_in_chain"]) // 30
+                seq_b = int(b["cu_index_in_chain"]) // 30
+                branch_a = int(a["cu_index_in_cru"])
+                branch_b = int(b["cu_index_in_cru"])
+                score = (
+                    abs(float(candidate["distance"]) - preferred_endpoint_distance_A)
+                    + 0.10 * (branch_counts[branch_a] + branch_counts[branch_b])
+                    + 0.35 * (seq_counts[(chain_a, seq_a)] + seq_counts[(chain_b, seq_b)])
+                    + float(rng.uniform(0.0, 0.25))
+                )
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best_choice = candidate
+                if offset > 120 and best_choice is not None:
+                    break
+            if best_choice is None:
+                break
+            chosen = best_choice
+            a = chosen["a"]
+            b = chosen["b"]
+            chain_a = int(a["chain_index"])
+            chain_b = int(b["chain_index"])
+            used.add((chain_a, int(a["cu_index_in_chain"])))
+            used.add((chain_b, int(b["cu_index_in_chain"])))
+            chain_counts[chain_a] += 1
+            chain_counts[chain_b] += 1
+            pair_counts[(chain_a, chain_b)] += 1
+            partner_sets[chain_a].add(chain_b)
+            partner_sets[chain_b].add(chain_a)
+            branch_counts[int(a["cu_index_in_cru"])] += 1
+            branch_counts[int(b["cu_index_in_cru"])] += 1
+            seq_counts[(chain_a, int(a["cu_index_in_chain"]) // 30)] += 1
+            seq_counts[(chain_b, int(b["cu_index_in_chain"]) // 30)] += 1
+            links.append((a, b, chosen))
+        coverage = sum(1 for pair in all_pairs if pair_counts[pair] > 0)
+        valid = (
+            len(links) == crosslinks
+            and all(chain_counts[chain] == chain_quota for chain in range(chains))
+            and coverage >= min_pair_coverage
+            and min(len(partner_sets[chain]) for chain in range(chains)) >= min_partner_degree
+            and max(pair_counts[pair] for pair in all_pairs) <= max_pair_count
+        )
+        score_key = (
+            0 if valid else 1,
+            -coverage,
+            max(abs(chain_counts[chain] - chain_quota) for chain in range(chains)),
+            max(pair_counts[pair] for pair in all_pairs),
+            len(links),
+        )
+        if best_key is None or score_key < best_key:
+            best_key = score_key
+            best_links = links
+        if valid:
+            break
+    if len(best_links) != crosslinks:
+        raise ValueError(
+            f"All-eligible endpoint selector produced {len(best_links)} links, expected {crosslinks}"
+        )
+
+    out: list[dict[str, Any]] = []
+    for link_id, (a, b, candidate) in enumerate(best_links):
+        chain_a = int(a["chain_index"])
+        chain_b = int(b["chain_index"])
+        delta = candidate["delta"]
+        za = _z_bin_from_plan(a["z_A_plan"])
+        zb = _z_bin_from_plan(b["z_A_plan"])
+        out.append(
+            {
+                "link_id": link_id,
+                "chain_a": chain_a,
+                "cru_repeat_a": int(a["cru_repeat_index"]),
+                "cu_index_in_cru_a": int(a["cu_index_in_cru"]),
+                "cu_index_in_chain_a": int(a["cu_index_in_chain"]),
+                "chain_b": chain_b,
+                "cru_repeat_b": int(b["cru_repeat_index"]),
+                "cu_index_in_cru_b": int(b["cu_index_in_cru"]),
+                "cu_index_in_chain_b": int(b["cu_index_in_chain"]),
+                "interchain": True,
+                "pbc_dimensions": "xy",
+                "z_boundary_crosslink_allowed": False,
+                "z_bin": min(za, zb),
+                "endpoint_z_bin_a": za,
+                "endpoint_z_bin_b": zb,
+                "z_gap_A_plan": round(abs(float(delta[2])), 4),
+                "xy_gap_A_plan": round(float(np.linalg.norm(delta[:2])), 4),
+                "xy_pbc_endpoint_distance_A_plan": round(float(candidate["distance"]), 4),
+                "direct_endpoint_distance_A_plan": round(
+                    float(
+                        np.linalg.norm(
+                            _endpoint_point(b, endpoint_xyz) - _endpoint_point(a, endpoint_xyz)
+                        )
+                    ),
+                    4,
+                ),
+                "preferred_endpoint_distance_A": preferred_endpoint_distance_A,
+                "min_endpoint_pair_distance_A": min_endpoint_pair_distance_A,
+                "max_endpoint_pair_distance_A": max_endpoint_pair_distance_A,
+                "min_selected_endpoint_separation_A": "",
+                "pairing_policy": "all_eligible_hard_quota_xy_pbc_distance_window",
+            }
+        )
+    return out
+
+
+def _select_links_with_pinned_v5(
+    package_dir: Path,
+    *,
+    endpoints: list[dict[str, Any]],
+    endpoint_xyz: dict[tuple[int, int], np.ndarray],
+    endpoint_box: np.ndarray,
+    crosslinks: int,
+    chains: int,
+    cus_per_chain: int,
+    ordered_cu_count: int,
+    branch_indices: list[int],
+    candidate_index: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    precursor_names: list[str] = []
+    attachment_by_precursor: dict[str, str] = {}
+    product_by_precursor: dict[str, str] = {}
+    branch_atom_by_product = _branch_atom_by_residue(package_dir)
+    for branch_index in branch_indices:
+        precursor = state_to_gromacs_residue(f"CU{branch_index}_NORMAL")
+        product = state_to_gromacs_residue(f"CU{branch_index}_BRANCH")
+        attachment = branch_atom_by_product.get(product)
+        if not attachment:
+            raise ValueError(
+                f"No specbond attachment atom found for branch residue {product}"
+            )
+        if precursor in attachment_by_precursor and (
+            attachment_by_precursor[precursor] != attachment
+            or product_by_precursor[precursor] != product
+        ):
+            raise ValueError(
+                f"Precursor residue {precursor} maps to inconsistent reaction states"
+            )
+        if precursor not in attachment_by_precursor:
+            precursor_names.append(precursor)
+        attachment_by_precursor[precursor] = attachment
+        product_by_precursor[precursor] = product
+
+    output_dir = (
+        package_dir / "pinned_v5_selector" / f"candidate_{candidate_index:02d}"
+    )
+    relaxed_source = _first_dry_relaxed_source(package_dir)
+    source_gro = (
+        relaxed_source[3]
+        if relaxed_source is not None
+        else package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
+    )
+    v5_path = (
+        Path(__file__).resolve().parents[2]
+        / "Algorithms_for_building_2D_membrane"
+        / "xlink_full_pipeline_v5.py"
+    )
+    selector_audit = run_v5_selector(
+        gro_path=source_gro,
+        output_dir=output_dir,
+        v5_path=v5_path,
+        chain_count=chains,
+        residues_per_chain=cus_per_chain,
+        site_definition=ReactionSiteDefinition(
+            precursor_residue_names=tuple(precursor_names),
+            product_residue_name="",
+            attachment_atom_name="",
+            cu_count_per_cru=ordered_cu_count,
+            eligible_cu_indices=tuple(branch_indices),
+            attachment_atom_by_precursor=tuple(sorted(attachment_by_precursor.items())),
+            product_residue_by_precursor=tuple(sorted(product_by_precursor.items())),
+        ),
+        config=V5SelectorConfig(
+            crosslinks=crosslinks,
+            seed=1009179 + 104729 * int(candidate_index),
+        ),
+    )
+    selected_rows = _read_csv(output_dir / "selected_pairs.csv")
+    v5_rows = _read_csv(output_dir / "xlink_selection_report.csv")
+    if len(selected_rows) != len(v5_rows):
+        raise ValueError("Pinned v5 selected-pair and spatial-report lengths differ")
+    endpoint_by_key = {
+        (int(row["chain_index"]), int(row["cu_index_in_chain"])): row
+        for row in endpoints
+    }
+    links: list[dict[str, Any]] = []
+    for selected, spatial in zip(selected_rows, v5_rows):
+        chain_a = int(selected["chain_a"])
+        chain_b = int(selected["chain_b"])
+        cu_a = int(selected["sequence_index_a"])
+        cu_b = int(selected["sequence_index_b"])
+        a = endpoint_by_key[(chain_a, cu_a)]
+        b = endpoint_by_key[(chain_b, cu_b)]
+        xyz_a = endpoint_xyz[(chain_a, cu_a)]
+        xyz_b = endpoint_xyz[(chain_b, cu_b)]
+        delta = _xy_mic_delta(xyz_a.copy(), xyz_b.copy(), endpoint_box)
+        links.append(
+            {
+                "link_id": int(selected["link_id"]),
+                "chain_a": chain_a,
+                "cru_repeat_a": cu_a // ordered_cu_count,
+                "cu_index_in_cru_a": int(selected["cu_index_in_cru_a"]),
+                "cu_index_in_chain_a": cu_a,
+                "chain_b": chain_b,
+                "cru_repeat_b": cu_b // ordered_cu_count,
+                "cu_index_in_cru_b": int(selected["cu_index_in_cru_b"]),
+                "cu_index_in_chain_b": cu_b,
+                "interchain": True,
+                "pbc_dimensions": "xy",
+                "z_boundary_crosslink_allowed": False,
+                "z_bin": int(spatial["z_bin"]),
+                "endpoint_z_bin_a": int(spatial["endpoint_z_bin_a"]),
+                "endpoint_z_bin_b": int(spatial["endpoint_z_bin_b"]),
+                "xy_bin_x": int(spatial["xy_bin_x"]),
+                "xy_bin_y": int(spatial["xy_bin_y"]),
+                "center_x_A_plan": round(float(spatial["center_x_A"]), 4),
+                "center_y_A_plan": round(float(spatial["center_y_A"]), 4),
+                "center_z_A_plan": round(float(spatial["center_z_A"]), 4),
+                "z_gap_A_plan": round(abs(float(delta[2])), 4),
+                "xy_gap_A_plan": round(float(np.linalg.norm(delta[:2])), 4),
+                "xy_pbc_endpoint_distance_A_plan": round(float(np.linalg.norm(delta)), 4),
+                "direct_endpoint_distance_A_plan": round(float(np.linalg.norm(xyz_b - xyz_a)), 4),
+                "preferred_endpoint_distance_A": "v5_weighted_distance",
+                "min_endpoint_pair_distance_A": 10.0,
+                "max_endpoint_pair_distance_A": 50.0,
+                "min_selected_endpoint_separation_A": 4.0,
+                "pairing_policy": "pinned_v5_metadata_driven_balanced_xy_only",
+                "precursor_residue_a": selected["precursor_residue_a"],
+                "product_residue_a": selected["product_residue_a"],
+                "attachment_atom_a": selected["attachment_atom_a"],
+                "precursor_residue_b": selected["precursor_residue_b"],
+                "product_residue_b": selected["product_residue_b"],
+                "attachment_atom_b": selected["attachment_atom_b"],
+            }
+        )
+    return links, selector_audit
+
+
+def _select_links_with_bulk3d(
+    package_dir: Path,
+    *,
+    endpoints: list[dict[str, Any]],
+    endpoint_xyz: dict[tuple[int, int], np.ndarray],
+    endpoint_box: np.ndarray,
+    crosslinks: int,
+    chains: int,
+    cus_per_chain: int,
+    ordered_cu_count: int,
+    branch_indices: list[int],
+    candidate_index: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    precursor_names: list[str] = []
+    attachment_by_precursor: dict[str, str] = {}
+    product_by_precursor: dict[str, str] = {}
+    branch_atom_by_product = _branch_atom_by_residue(package_dir)
+    for branch_index in branch_indices:
+        precursor = state_to_gromacs_residue(f"CU{branch_index}_NORMAL")
+        product = state_to_gromacs_residue(f"CU{branch_index}_BRANCH")
+        attachment = branch_atom_by_product.get(product)
+        if not attachment:
+            raise ValueError(
+                f"No specbond attachment atom found for branch residue {product}"
+            )
+        if precursor not in attachment_by_precursor:
+            precursor_names.append(precursor)
+        attachment_by_precursor[precursor] = attachment
+        product_by_precursor[precursor] = product
+
+    output_dir = package_dir / "bulk3d_selector" / f"candidate_{candidate_index:02d}"
+    relaxed_source = _first_dry_relaxed_source(package_dir)
+    source_gro = (
+        relaxed_source[3]
+        if relaxed_source is not None
+        else package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
+    )
+    selector_audit = run_bulk3d_selector(
+        gro_path=source_gro,
+        output_dir=output_dir,
+        chain_count=chains,
+        residues_per_chain=cus_per_chain,
+        site_definition=ReactionSiteDefinition(
+            precursor_residue_names=tuple(precursor_names),
+            product_residue_name="",
+            attachment_atom_name="",
+            cu_count_per_cru=ordered_cu_count,
+            eligible_cu_indices=tuple(branch_indices),
+            attachment_atom_by_precursor=tuple(
+                sorted(attachment_by_precursor.items())
+            ),
+            product_residue_by_precursor=tuple(
+                sorted(product_by_precursor.items())
+            ),
+        ),
+        config=Bulk3DSelectorConfig(
+            crosslinks=crosslinks,
+            seed=731947 + 104729 * int(candidate_index),
+        ),
+    )
+    selected_rows = _read_csv(output_dir / "selected_pairs.csv")
+    endpoint_by_key = {
+        (int(row["chain_index"]), int(row["cu_index_in_chain"])): row
+        for row in endpoints
+    }
+    links: list[dict[str, Any]] = []
+    for selected in selected_rows:
+        chain_a = int(selected["chain_a"])
+        chain_b = int(selected["chain_b"])
+        cu_a = int(selected["sequence_index_a"])
+        cu_b = int(selected["sequence_index_b"])
+        a = endpoint_by_key[(chain_a, cu_a)]
+        b = endpoint_by_key[(chain_b, cu_b)]
+        xyz_a = endpoint_xyz[(chain_a, cu_a)]
+        xyz_b = endpoint_xyz[(chain_b, cu_b)]
+        delta = _periodic_delta(
+            xyz_a, xyz_b, endpoint_box, pbc_dimensions="xyz"
+        )
+        z_bin_a = min(5, int(6.0 * (xyz_a[2] % endpoint_box[2]) / endpoint_box[2]))
+        z_bin_b = min(5, int(6.0 * (xyz_b[2] % endpoint_box[2]) / endpoint_box[2]))
+        links.append(
+            {
+                "link_id": int(selected["link_id"]),
+                "chain_a": chain_a,
+                "cru_repeat_a": cu_a // ordered_cu_count,
+                "cu_index_in_cru_a": int(selected["cu_index_in_cru_a"]),
+                "cu_index_in_chain_a": cu_a,
+                "chain_b": chain_b,
+                "cru_repeat_b": cu_b // ordered_cu_count,
+                "cu_index_in_cru_b": int(selected["cu_index_in_cru_b"]),
+                "cu_index_in_chain_b": cu_b,
+                "interchain": True,
+                "pbc_dimensions": "xyz",
+                "z_boundary_crosslink_allowed": True,
+                "z_bin": int(selected["spatial_bin_z"]),
+                "endpoint_z_bin_a": z_bin_a,
+                "endpoint_z_bin_b": z_bin_b,
+                "spatial_bin_x": int(selected["spatial_bin_x"]),
+                "spatial_bin_y": int(selected["spatial_bin_y"]),
+                "spatial_bin_z": int(selected["spatial_bin_z"]),
+                "center_x_A_plan": float(selected["center_x_A"]),
+                "center_y_A_plan": float(selected["center_y_A"]),
+                "center_z_A_plan": float(selected["center_z_A"]),
+                "z_gap_A_plan": round(abs(float(delta[2])), 4),
+                "xy_gap_A_plan": round(float(np.linalg.norm(delta[:2])), 4),
+                "periodic_endpoint_distance_A_plan": round(
+                    float(np.linalg.norm(delta)), 4
+                ),
+                "xy_pbc_endpoint_distance_A_plan": round(
+                    float(np.linalg.norm(delta)), 4
+                ),
+                "direct_endpoint_distance_A_plan": round(
+                    float(np.linalg.norm(xyz_b - xyz_a)), 4
+                ),
+                "preferred_endpoint_distance_A": 30.0,
+                "min_endpoint_pair_distance_A": 10.0,
+                "max_endpoint_pair_distance_A": 50.0,
+                "min_selected_endpoint_separation_A": "3d_spatial_gate",
+                "pairing_policy": "metadata_driven_balanced_periodic_3d",
+                "precursor_residue_a": selected["precursor_residue_a"],
+                "product_residue_a": selected["product_residue_a"],
+                "attachment_atom_a": selected["attachment_atom_a"],
+                "precursor_residue_b": selected["precursor_residue_b"],
+                "product_residue_b": selected["product_residue_b"],
+                "attachment_atom_b": selected["attachment_atom_b"],
+            }
+        )
+    return links, selector_audit
+
+
+def write_membrane_plan(
+    package_dir: Path,
+    *,
+    chains: int = 10,
+    cus_per_chain: int = 150,
+    crosslinks: int = 120,
+    candidate_index: int = 0,
+    geometry_mode: str = "dry_2d_membrane",
+) -> dict[str, Any]:
+    package_dir = package_dir.resolve()
+    normalized = read_json(package_dir / "normalized_chemical_input.json")
+    system_name = "unknown"
+    chemical_audit = package_dir / "chemical_input_audit.json"
+    if chemical_audit.exists():
+        system_name = str(read_json(chemical_audit).get("name") or system_name)
+    branch_indices = [int(index) for index in normalized["branching_indices"]]
+    ordered_cu_count = len(normalized["ordered_CU"])
+    if ordered_cu_count <= 0:
+        raise ValueError("Membrane planner requires at least one CU per CRU")
+    invalid_branch_indices = [
+        index for index in branch_indices if index < 0 or index >= ordered_cu_count
+    ]
+    if invalid_branch_indices:
+        raise ValueError(
+            f"Branch indices outside zero-based CU range 0..{ordered_cu_count - 1}: "
+            f"{invalid_branch_indices}"
+        )
+
+    endpoint_xyz, endpoint_box, endpoint_coordinate_source = _relaxed_endpoint_xyz_by_key(
+        package_dir,
+        cus_per_chain=cus_per_chain,
+        cu_count_per_cru=ordered_cu_count,
+    )
+    pinned_v5_audit: dict[str, Any] | None = None
+    bulk3d_audit: dict[str, Any] | None = None
+    if endpoint_xyz and endpoint_box is not None:
+        endpoints = _all_eligible_endpoints(
+            chain_count=chains,
+            cus_per_chain=cus_per_chain,
+            cu_count_per_cru=ordered_cu_count,
+            branch_indices=branch_indices,
+        )
+        if geometry_mode == "periodic_3d_bulk":
+            links, bulk3d_audit = _select_links_with_bulk3d(
+                package_dir,
+                endpoints=endpoints,
+                endpoint_xyz=endpoint_xyz,
+                endpoint_box=endpoint_box,
+                crosslinks=crosslinks,
+                chains=chains,
+                cus_per_chain=cus_per_chain,
+                ordered_cu_count=ordered_cu_count,
+                branch_indices=branch_indices,
+                candidate_index=candidate_index,
+            )
+        else:
+            links, pinned_v5_audit = _select_links_with_pinned_v5(
+                package_dir,
+                endpoints=endpoints,
+                endpoint_xyz=endpoint_xyz,
+                endpoint_box=endpoint_box,
+                crosslinks=crosslinks,
+                chains=chains,
+                cus_per_chain=cus_per_chain,
+                ordered_cu_count=ordered_cu_count,
+                branch_indices=branch_indices,
+                candidate_index=candidate_index,
+            )
+    else:
+        if geometry_mode == "periodic_3d_bulk":
+            raise ValueError(
+                "Periodic 3D crosslink selection requires an accepted relaxed "
+                "uncrosslinked source with an orthorhombic xyz box; refusing the "
+                "coordinate-free deterministic 2D fallback."
+            )
+        endpoints = _balanced_endpoints(
+            chain_count=chains,
+            cus_per_chain=cus_per_chain,
+            cu_count_per_cru=ordered_cu_count,
+            branch_indices=branch_indices,
+            crosslinks=crosslinks,
+            candidate_index=candidate_index,
+        )
+        links = _pair_endpoints(
+            endpoints,
+            crosslinks,
+            cus_per_chain=cus_per_chain,
+            candidate_index=candidate_index,
+            endpoint_xyz=endpoint_xyz,
+            endpoint_box=endpoint_box,
+        )
+    endpoint_rows: list[dict[str, Any]] = []
+    for link in links:
+        endpoint_rows.append(
+            {
+                "link_id": link["link_id"],
+                "side": "A",
+                "chain_index": link["chain_a"],
+                "cru_repeat_index": link["cru_repeat_a"],
+                "cu_index_in_cru": link["cu_index_in_cru_a"],
+                "cu_index_in_chain": link["cu_index_in_chain_a"],
+            }
+        )
+        endpoint_rows.append(
+            {
+                "link_id": link["link_id"],
+                "side": "B",
+                "chain_index": link["chain_b"],
+                "cru_repeat_index": link["cru_repeat_b"],
+                "cu_index_in_cru": link["cu_index_in_cru_b"],
+                "cu_index_in_chain": link["cu_index_in_chain_b"],
+            }
+        )
+
+    chain_counts = collections.Counter(row["chain_index"] for row in endpoint_rows)
+    cu_counts = collections.Counter(row["cu_index_in_cru"] for row in endpoint_rows)
+    pair_counts = collections.Counter(tuple(sorted((row["chain_a"], row["chain_b"]))) for row in links)
+    all_chain_pairs = [
+        (a, b) for a in range(chains) for b in range(a + 1, chains)
+    ]
+    partner_sets: dict[int, set[int]] = {chain: set() for chain in range(chains)}
+    for a, b in pair_counts:
+        if pair_counts[(a, b)] > 0:
+            partner_sets[a].add(b)
+            partner_sets[b].add(a)
+    endpoint_z_counts = collections.Counter()
+    xy_bin_counts = collections.Counter()
+    sequence_bin_counts = collections.Counter()
+    for row in links:
+        endpoint_z_counts[int(row["endpoint_z_bin_a"])] += 1
+        endpoint_z_counts[int(row["endpoint_z_bin_b"])] += 1
+        if "xy_bin_x" in row and "xy_bin_y" in row:
+            xy_bin_counts[(int(row["xy_bin_x"]), int(row["xy_bin_y"]))] += 1
+        sequence_bin_counts[(int(row["chain_a"]), int(row["cu_index_in_chain_a"]) // 30)] += 1
+        sequence_bin_counts[(int(row["chain_b"]), int(row["cu_index_in_chain_b"]) // 30)] += 1
+    expected_per_chain = 2 * crosslinks // chains
+    eligible_endpoints = chains * (cus_per_chain // ordered_cu_count) * len(branch_indices)
+    endpoint_fraction = (2 * crosslinks) / eligible_endpoints
+    # The historical 40-pair/7-partner gates are the formal 10-chain target.
+    # Keep those standards whenever they are feasible, but permit smaller
+    # parameterized smoke systems to exercise topology/runtime gates.
+    max_pair_coverage = min(len(all_chain_pairs), crosslinks)
+    pair_coverage_target = min(40, max_pair_coverage)
+    max_partner_degree = min(chains - 1, expected_per_chain)
+    partner_degree_target = min(7, max_partner_degree)
+
+    write_csv_rows(package_dir / "membrane_endpoint_plan.csv", endpoint_rows)
+    write_csv_rows(package_dir / "crosslink_selection_report.csv", links)
+    balance_rows: list[dict[str, Any]] = []
+    for chain in range(chains):
+        balance_rows.append({"metric": "chain_segments", "item": chain, "count": chain_counts[chain]})
+        balance_rows.append(
+            {
+                "metric": "chain_partner_degree",
+                "item": chain,
+                "count": len(partner_sets[chain]),
+            }
+        )
+    for pair in all_chain_pairs:
+        balance_rows.append(
+            {
+                "metric": "chain_pair",
+                "item": f"{pair[0]}-{pair[1]}",
+                "count": pair_counts[pair],
+            }
+        )
+    for z_bin in range(6):
+        balance_rows.append(
+            {"metric": "endpoint_z_bin", "item": z_bin, "count": endpoint_z_counts[z_bin]}
+        )
+    for (chain, seq_bin), count in sorted(sequence_bin_counts.items()):
+        balance_rows.append(
+            {"metric": "chain_sequence_bin", "item": f"{chain}:{seq_bin}", "count": count}
+        )
+    write_csv_rows(package_dir / "crosslink_balance_summary.csv", balance_rows)
+    balance = {
+        "created_at": utc_timestamp(),
+        "system": system_name,
+        "chains": chains,
+        "cus_per_chain": cus_per_chain,
+        "ordered_cu_count": ordered_cu_count,
+        "crus_per_chain": cus_per_chain // ordered_cu_count,
+        "branch_indices": branch_indices,
+        "crosslinks": crosslinks,
+        "candidate_index": candidate_index,
+        "endpoint_count": len(endpoint_rows),
+        "eligible_endpoint_count": eligible_endpoints,
+        "endpoint_fraction": endpoint_fraction,
+        "expected_endpoints_per_chain": expected_per_chain,
+        "endpoints_per_chain": {str(k): chain_counts[k] for k in range(chains)},
+        "endpoints_per_branch_index": {str(k): cu_counts[k] for k in branch_indices},
+        "chain_pair_count": {"-".join(map(str, k)): v for k, v in sorted(pair_counts.items())},
+        "chain_pair_coverage": sum(1 for pair in all_chain_pairs if pair_counts[pair] > 0),
+        "chain_pair_coverage_target": pair_coverage_target,
+        "chain_pair_max": max(pair_counts[pair] for pair in all_chain_pairs),
+        "min_partner_degree": min(len(partner_sets[chain]) for chain in range(chains)),
+        "min_partner_degree_target": partner_degree_target,
+        "endpoint_z_bin_counts": {str(k): endpoint_z_counts[k] for k in range(6)},
+        "crosslink_xy_bin_counts": {
+            f"{x}:{y}": xy_bin_counts[(x, y)] for x in range(5) for y in range(5)
+        }
+        if xy_bin_counts
+        else {},
+        "endpoint_coordinate_source": endpoint_coordinate_source,
+        "relaxed_endpoint_coordinate_count": len(endpoint_xyz),
+        "direct_endpoint_distance_A": {
+            "min": min(float(row["direct_endpoint_distance_A_plan"]) for row in links),
+            "max": max(float(row["direct_endpoint_distance_A_plan"]) for row in links),
+            "mean": sum(float(row["direct_endpoint_distance_A_plan"]) for row in links) / len(links),
+        },
+        "xy_pbc_endpoint_distance_A": {
+            "min": min(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links),
+            "max": max(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links),
+            "mean": sum(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links) / len(links),
+        },
+        "geometry_mode": geometry_mode,
+        "pbc_dimensions": "xyz" if geometry_mode == "periodic_3d_bulk" else "xy",
+        "z_boundary_crosslinks_allowed": geometry_mode == "periodic_3d_bulk",
+        "all_links_interchain": all(row["interchain"] for row in links),
+        "hard_chain_quota_passed": all(chain_counts[k] == expected_per_chain for k in range(chains)),
+        "branch_index_balance_span": max(cu_counts.values()) - min(cu_counts.values()),
+        "final_candidate_hard_gate_preview": {
+            "exact_crosslink_count": len(links) == crosslinks,
+            "chain_endpoint_cv_zero": all(chain_counts[k] == expected_per_chain for k in range(chains)),
+            "chain_pair_coverage_ge_40": sum(1 for pair in all_chain_pairs if pair_counts[pair] > 0) >= 40,
+            "min_partner_degree_ge_7": min(len(partner_sets[chain]) for chain in range(chains)) >= 7,
+            "chain_pair_coverage_target": pair_coverage_target,
+            "chain_pair_coverage_target_passed": (
+                sum(1 for pair in all_chain_pairs if pair_counts[pair] > 0)
+                >= pair_coverage_target
+            ),
+            "min_partner_degree_target": partner_degree_target,
+            "min_partner_degree_target_passed": (
+                min(len(partner_sets[chain]) for chain in range(chains))
+                >= partner_degree_target
+            ),
+            "chain_pair_max_le_5": max(pair_counts[pair] for pair in all_chain_pairs) <= 5,
+            "xy_pbc_endpoint_distance_in_window": (
+                min(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
+                >= min(float(row["min_endpoint_pair_distance_A"]) for row in links)
+                and max(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
+                <= max(float(row["max_endpoint_pair_distance_A"]) for row in links)
+            ),
+        },
+        "selector_engine": (
+            "metadata_driven_balanced_periodic_3d"
+            if bulk3d_audit is not None
+            else "pinned_v5_metadata_driven_balanced_xy_only"
+            if pinned_v5_audit is not None
+            else "deterministic_plan_fallback"
+        ),
+        "pinned_v5_selector_audit": pinned_v5_audit,
+        "bulk3d_selector_audit": bulk3d_audit,
+        "plan_only_not_all_atom": True,
+    }
+    write_json(package_dir / "crosslink_balance_summary.json", balance)
+
+    audit = {
+        "created_at": utc_timestamp(),
+        "phase": (
+            "cu_state_periodic_3d_bulk_plan"
+            if geometry_mode == "periodic_3d_bulk"
+            else "cu_state_2d_membrane_plan"
+        ),
+        "candidate_index": candidate_index,
+        "accepted_as_selector_plan": (
+            (pinned_v5_audit is None or bool(pinned_v5_audit.get("accepted")))
+            and (bulk3d_audit is None or bool(bulk3d_audit.get("accepted")))
+            and
+            balance["all_links_interchain"]
+            and balance["hard_chain_quota_passed"]
+            and balance["chain_pair_coverage"] >= pair_coverage_target
+            and balance["min_partner_degree"] >= partner_degree_target
+            and balance["chain_pair_max"] <= 5
+            and len(links) == crosslinks
+            and balance["final_candidate_hard_gate_preview"]["xy_pbc_endpoint_distance_in_window"]
+        ),
+        "full_all_atom_membrane_built": False,
+        "reason_not_full_model": (
+            "This audit verifies the 2D membrane crosslink selection plan only. "
+            "CU-state all-atom coordinate assembly, RTP/force-field/specbond generation, "
+            "pdb2gmx, cleanup loop, and final QC still require implementation."
+        ),
+        "selector_reference": "Algorithms_for_building_2D_membrane: xy PBC, no z-boundary links, balanced selector/candidate audit",
+        "crosslink_selection_report": str(package_dir / "crosslink_selection_report.csv"),
+        "endpoint_plan": str(package_dir / "membrane_endpoint_plan.csv"),
+        "balance_summary": str(package_dir / "crosslink_balance_summary.json"),
+        "balance_summary_csv": str(package_dir / "crosslink_balance_summary.csv"),
+        "balance": balance,
+    }
+    write_json(package_dir / "membrane_build_audit.json", audit)
+    return audit
+
+
+def _rotation_from_vectors(source: np.ndarray, target: np.ndarray) -> np.ndarray:
+    source = source / np.linalg.norm(source)
+    target = target / np.linalg.norm(target)
+    cross = np.cross(source, target)
+    dot = float(np.clip(np.dot(source, target), -1.0, 1.0))
+    if np.linalg.norm(cross) < 1.0e-12:
+        if dot > 0:
+            return np.eye(3)
+        trial = np.array([1.0, 0.0, 0.0])
+        if abs(np.dot(source, trial)) > 0.9:
+            trial = np.array([0.0, 1.0, 0.0])
+        axis = np.cross(source, trial)
+        axis /= np.linalg.norm(axis)
+        return 2.0 * np.outer(axis, axis) - np.eye(3)
+    skew = np.array(
+        [
+            [0.0, -cross[2], cross[1]],
+            [cross[2], 0.0, -cross[0]],
+            [-cross[1], cross[0], 0.0],
+        ]
+    )
+    return np.eye(3) + skew + skew @ skew * ((1.0 - dot) / np.dot(cross, cross))
+
+
+def _rotation_about_axis(axis: np.ndarray, angle_rad: float) -> np.ndarray:
+    """Return a right-handed rotation matrix around an axis through the origin."""
+
+    axis = np.asarray(axis, dtype=float)
+    norm = float(np.linalg.norm(axis))
+    if norm <= 1.0e-12:
+        raise ValueError("Cannot rotate a crosslinker around a degenerate endpoint axis")
+    x, y, z = axis / norm
+    cosine = math.cos(angle_rad)
+    sine = math.sin(angle_rad)
+    one_minus_cosine = 1.0 - cosine
+    return np.array(
+        [
+            [
+                cosine + x * x * one_minus_cosine,
+                x * y * one_minus_cosine - z * sine,
+                x * z * one_minus_cosine + y * sine,
+            ],
+            [
+                y * x * one_minus_cosine + z * sine,
+                cosine + y * y * one_minus_cosine,
+                y * z * one_minus_cosine - x * sine,
+            ],
+            [
+                z * x * one_minus_cosine - y * sine,
+                z * y * one_minus_cosine + x * sine,
+                cosine + z * z * one_minus_cosine,
+            ],
+        ],
+        dtype=float,
+    )
+
+
+def _orient_crosslinker_about_endpoint_axis(
+    fitted: dict[str, np.ndarray],
+    endpoint_names: tuple[str, str],
+    *,
+    box_z_A: float | None,
+    existing_points_A: np.ndarray | None = None,
+    z_margin_A: float = 1.5,
+    coarse_step_deg: int = 10,
+    fine_step_deg: int = 1,
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Choose a rigid axial rotation without moving either linker endpoint."""
+
+    names = list(fitted)
+    endpoint_a, endpoint_b = endpoint_names
+    origin = np.asarray(fitted[endpoint_a], dtype=float)
+    axis = np.asarray(fitted[endpoint_b], dtype=float) - origin
+    axis_length = float(np.linalg.norm(axis))
+    if axis_length <= 1.0e-12:
+        raise ValueError("Cannot orient a crosslinker with degenerate endpoints")
+    axis /= axis_length
+    coordinates = np.array([fitted[name] for name in names], dtype=float)
+    relative = coordinates - origin
+    nonendpoint_indices = [
+        index for index, name in enumerate(names) if name not in endpoint_names
+    ]
+    existing = (
+        np.asarray(existing_points_A, dtype=float)
+        if existing_points_A is not None and np.asarray(existing_points_A).size
+        else np.empty((0, 3), dtype=float)
+    )
+    collision_cell_A = 1.0
+    collision_cells: dict[tuple[int, int, int], list[np.ndarray]] = (
+        collections.defaultdict(list)
+    )
+    for point in existing:
+        cell = tuple(int(math.floor(float(value) / collision_cell_A)) for value in point)
+        collision_cells[cell].append(point)
+    lower = z_margin_A if box_z_A is not None else -math.inf
+    upper = float(box_z_A) - z_margin_A if box_z_A is not None else math.inf
+    if upper < lower:
+        raise ValueError(
+            f"Crosslinker z margin {z_margin_A:.3f} A is incompatible with "
+            f"box height {float(box_z_A):.3f} A"
+        )
+
+    def evaluate(angle_deg: float) -> tuple[tuple[Any, ...], np.ndarray, dict[str, Any]]:
+        rotation = _rotation_about_axis(axis, math.radians(angle_deg))
+        trial = origin + relative @ rotation.T
+        below = np.maximum(lower - trial[:, 2], 0.0)
+        above = np.maximum(trial[:, 2] - upper, 0.0)
+        overflow = below + above
+        out_count = int(np.count_nonzero(overflow > 1.0e-9))
+        max_overflow = float(overflow.max(initial=0.0))
+        overlap_count = 0
+        minimum_clearance = math.inf
+        if collision_cells and nonendpoint_indices:
+            probe = trial[nonendpoint_indices]
+            minima: list[float] = []
+            for point in probe:
+                cell = tuple(
+                    int(math.floor(float(value) / collision_cell_A))
+                    for value in point
+                )
+                neighbors = [
+                    candidate
+                    for dx in (-1, 0, 1)
+                    for dy in (-1, 0, 1)
+                    for dz in (-1, 0, 1)
+                    for candidate in collision_cells.get(
+                        (cell[0] + dx, cell[1] + dy, cell[2] + dz), ()
+                    )
+                ]
+                if neighbors:
+                    minima.append(
+                        float(
+                            np.linalg.norm(
+                                np.asarray(neighbors, dtype=float) - point, axis=1
+                            ).min()
+                        )
+                    )
+            if minima:
+                overlap_count = sum(distance < 0.8 for distance in minima)
+                minimum_clearance = min(minima)
+        score = (
+            out_count,
+            round(max_overflow, 12),
+            overlap_count,
+            -minimum_clearance,
+            round(angle_deg % 360.0, 12),
+        )
+        return score, trial, {
+            "angle_deg": float(angle_deg % 360.0),
+            "z_out_of_bounds_atom_count": out_count,
+            "maximum_z_overflow_A": max_overflow,
+            "severe_overlap_count_below_0_8_A": overlap_count,
+            "minimum_nonendpoint_clearance_A": (
+                minimum_clearance if math.isfinite(minimum_clearance) else None
+            ),
+            "z_min_A": float(trial[:, 2].min()),
+            "z_max_A": float(trial[:, 2].max()),
+        }
+
+    coarse_angles = list(range(0, 360, coarse_step_deg))
+    coarse = min(
+        (evaluate(float(angle)) for angle in coarse_angles), key=lambda row: row[0]
+    )
+    coarse_angle = float(coarse[2]["angle_deg"])
+    fine_angles = {
+        (coarse_angle + offset) % 360.0
+        for offset in range(-coarse_step_deg, coarse_step_deg + 1, fine_step_deg)
+    }
+    best = min((evaluate(angle) for angle in sorted(fine_angles)), key=lambda row: row[0])
+    _score, selected, metrics = best
+    oriented = {name: selected[index] for index, name in enumerate(names)}
+    endpoint_displacement = max(
+        float(np.linalg.norm(oriented[name] - fitted[name])) for name in endpoint_names
+    )
+    metrics.update(
+        {
+            "method": "rigid_endpoint_axis_rotation_coarse_then_fine",
+            "coarse_step_deg": coarse_step_deg,
+            "fine_step_deg": fine_step_deg,
+            "angles_evaluated": len(coarse_angles) + len(fine_angles),
+            "box_z_A": box_z_A,
+            "z_margin_A": z_margin_A if box_z_A is not None else None,
+            "z_bounds_satisfied": metrics["z_out_of_bounds_atom_count"] == 0,
+            "endpoint_max_displacement_A": endpoint_displacement,
+        }
+    )
+    return oriented, metrics
+
+
+def _dedup_projected_rows(rows: list[dict[str, str]]) -> dict[str, list[dict[str, str]]]:
+    grouped: dict[str, dict[str, dict[str, str]]] = collections.defaultdict(dict)
+    for row in rows:
+        state = row["target_state"]
+        name = row["rtp_atom_name"]
+        existing = grouped[state].get(name)
+        if existing is None:
+            grouped[state][name] = row
+            continue
+        if (
+            existing["element"] != row["element"]
+            or existing["atom_type"] != row["atom_type"]
+        ):
+            raise ValueError(f"Inconsistent duplicate projection for {state}:{name}")
+    return {state: list(by_name.values()) for state, by_name in grouped.items()}
+
+
+def _rtp_canonical_projected_rows(package_dir: Path) -> list[dict[str, str]]:
+    """Use the final academic-OPLS RTP names when contexts renamed atoms.
+
+    CU-state typing graphs predate the overlapping-fragment parameterization
+    step.  The latter deliberately gives chemically corresponding NORMAL and
+    BRANCH atoms one stable RTP name so cross-residue references and specbond
+    rules remain valid.  Structure builders must consume that same namespace.
+    """
+
+    package_dir = package_dir.resolve()
+    rows = _read_csv(package_dir / "cu_state_projected_atom_types.csv")
+    normalized_path = package_dir / "normalized_chemical_input.json"
+    normalized = read_json(normalized_path) if normalized_path.is_file() else {}
+    backend = str(normalized.get("force_field_backend", ""))
+    projection_paths: list[Path]
+    if backend in SUPPORTED_ACADEMIC_OPLS_BACKENDS:
+        projection_paths = [
+            package_dir
+            / backend_root_name(backend)
+            / "crosslinked_atom_projection.csv"
+        ]
+    else:
+        projection_paths = [
+            package_dir / "ligpargen_full/crosslinked_atom_projection.csv",
+            package_dir / "boss_direct_full/crosslinked_atom_projection.csv",
+        ]
+    available = [path for path in projection_paths if path.is_file()]
+    if not available:
+        return rows
+    if len(available) != 1:
+        raise ValueError(
+            "Multiple academic-OPLS crosslinked atom projections are present: "
+            + ", ".join(str(path) for path in available)
+        )
+
+    canonical_names: dict[tuple[str, str], str] = {}
+    for row in _read_csv(available[0]):
+        state = str(row.get("state", row.get("target_state", "")))
+        context_name = str(
+            row.get("context_local_atom_name", row.get("rtp_atom_name", ""))
+        )
+        canonical_name = str(row.get("rtp_atom_name", ""))
+        if not state or not context_name or not canonical_name:
+            raise ValueError(
+                f"Incomplete canonical atom-name projection row in {available[0]}"
+            )
+        key = (state, context_name)
+        prior = canonical_names.setdefault(key, canonical_name)
+        if prior != canonical_name:
+            raise ValueError(
+                "Conflicting canonical atom names for "
+                f"{state}:{context_name}: {prior} != {canonical_name}"
+            )
+
+    result: list[dict[str, str]] = []
+    for row in rows:
+        updated = dict(row)
+        key = (str(row["target_state"]), str(row["rtp_atom_name"]))
+        updated["rtp_atom_name"] = canonical_names.get(key, key[1])
+        result.append(updated)
+    return result
+
+
+def _unwrapped_graph_coordinates_nm(graph: dict[str, Any], *, aggressive_edge_fold: bool = True) -> dict[str, np.ndarray]:
+    raw = {
+        node["mol2_name"]: np.array([float(node["x"]), float(node["y"]), float(node["z"])], dtype=float)
+        for node in graph["nodes"]
+    }
+    node_by_name = {node["mol2_name"]: node for node in graph["nodes"]}
+    by_residue: dict[str, list[np.ndarray]] = collections.defaultdict(list)
+    for node in graph["nodes"]:
+        by_residue[node["residue_instance_id"]].append(raw[node["mol2_name"]])
+    periods: dict[str, np.ndarray] = {}
+    for residue, coords in by_residue.items():
+        arr = np.array(coords)
+        span = arr.max(axis=0) - arr.min(axis=0)
+        periods[residue] = np.where(span > 0.3, span + 0.15, 0.0)
+
+    adjacency: dict[str, list[tuple[float, str]]] = collections.defaultdict(list)
+    for edge in graph.get("edges", []):
+        a = edge["a"]
+        b = edge["b"]
+        node_a = node_by_name.get(a)
+        node_b = node_by_name.get(b)
+        if node_a is None or node_b is None:
+            continue
+        if node_a["residue_instance_id"] != node_b["residue_instance_id"]:
+            continue
+        edge_length = float(np.linalg.norm(raw[b] - raw[a]))
+        adjacency[a].append((edge_length, b))
+        adjacency[b].append((edge_length, a))
+    for neighbors in adjacency.values():
+        neighbors.sort(key=lambda item: (item[0], item[1]))
+
+    unwrapped: dict[str, np.ndarray] = {}
+    for start in raw:
+        if start in unwrapped:
+            continue
+        unwrapped[start] = raw[start].copy()
+        queue = collections.deque([start])
+        while queue:
+            current = queue.popleft()
+            current_node = node_by_name[current]
+            period = periods[current_node["residue_instance_id"]]
+            for _edge_length, neighbor in adjacency.get(current, []):
+                if neighbor in unwrapped:
+                    continue
+                delta = raw[neighbor] - raw[current]
+                for axis in range(3):
+                    if period[axis] > 0.0:
+                        delta[axis] -= round(float(delta[axis] / period[axis])) * period[axis]
+                    if aggressive_edge_fold and abs(float(delta[axis])) > 0.3:
+                        delta[axis] = -math.copysign(0.15, float(delta[axis]))
+                unwrapped[neighbor] = unwrapped[current] + delta
+                queue.append(neighbor)
+    return unwrapped
+
+
+def _load_template_coordinates(package_dir: Path, grouped: dict[str, list[dict[str, str]]]) -> dict[str, dict[str, np.ndarray]]:
+    graph_cache: dict[str, dict[str, Any]] = {}
+    coord_cache: dict[str, dict[str, np.ndarray]] = {}
+    templates: dict[str, dict[str, np.ndarray]] = {}
+    for state, rows in grouped.items():
+        coords: dict[str, np.ndarray] = {}
+        for row in rows:
+            model = row["source_model"]
+            if model not in graph_cache:
+                graph_cache[model] = read_json(
+                    package_dir / "cru_neighborhood_typing" / f"{model}_graph.json"
+                )
+                coord_cache[model] = _unwrapped_graph_coordinates_nm(graph_cache[model])
+            node_by_name = {
+                node["mol2_name"]: node
+                for node in graph_cache[model]["nodes"]
+            }
+            node = node_by_name[row["source_atom"]]
+            # The graph stores coordinates in nm, while the PDB builders in
+            # this module place atoms in Angstrom.
+            coords[row["rtp_atom_name"]] = 10.0 * coord_cache[model][node["mol2_name"]]
+        center = np.mean(np.array(list(coords.values())), axis=0)
+        templates[state] = {name: xyz - center for name, xyz in coords.items()}
+    return templates
+
+
+def _load_resp_crosslinker_template(
+    package_dir: Path,
+    required_atom_names: set[str],
+) -> tuple[
+    dict[str, np.ndarray],
+    list[tuple[str, str, float | str]],
+    dict[str, int],
+    dict[str, Any],
+]:
+    """Load a bond-length-valid XLINK conformation from a branch RESP model."""
+
+    diagnostics: list[dict[str, Any]] = []
+    for graph_path in sorted(
+        (package_dir / "cu_state_resp_models").glob(
+            "branch_state_*_resp_graph.json"
+        )
+    ):
+        graph = read_json(graph_path)
+        by_name: dict[str, np.ndarray] = {}
+        formal_charge_by_name: dict[str, int] = {}
+        local_name_by_mol2: dict[str, str] = {}
+        duplicates: list[str] = []
+        for node in graph.get("nodes", []):
+            if (
+                node.get("component_id") != "crosslinker"
+                or node.get("project_role") != "retained"
+            ):
+                continue
+            atom_name = str(node.get("local_atom_name") or "")
+            if not atom_name:
+                continue
+            if atom_name in by_name:
+                duplicates.append(atom_name)
+                continue
+            by_name[atom_name] = np.array(
+                [float(node[axis]) for axis in ("x", "y", "z")],
+                dtype=float,
+            )
+            formal_charge_by_name[atom_name] = int(node.get("formal_charge", 0))
+            local_name_by_mol2[str(node["mol2_name"])] = atom_name
+        missing = sorted(required_atom_names - set(by_name))
+        diagnostics.append(
+            {
+                "graph": str(graph_path),
+                "atom_count": len(by_name),
+                "missing_atom_names": missing,
+                "duplicate_atom_names": sorted(set(duplicates)),
+            }
+        )
+        if missing or duplicates:
+            continue
+        bonds = []
+        for edge in graph.get("edges", []):
+            atom_a = local_name_by_mol2.get(str(edge.get("a")))
+            atom_b = local_name_by_mol2.get(str(edge.get("b")))
+            if atom_a is not None and atom_b is not None:
+                bonds.append((atom_a, atom_b, _canonical_graph_bond_order(edge["order"])))
+        bond_order_counts = collections.Counter(str(order) for _, _, order in bonds)
+        center = np.mean(np.array(list(by_name.values())), axis=0)
+        return (
+            {name: xyz - center for name, xyz in by_name.items()},
+            bonds,
+            formal_charge_by_name,
+            {
+                "source": str(graph_path),
+                "source_kind": "branch_resp_model_graph",
+                "coordinate_unit": "angstrom",
+                "atom_count": len(by_name),
+                "bond_count": len(bonds),
+                "bond_order_counts": dict(sorted(bond_order_counts.items())),
+                "nonzero_formal_charge_atom_count": sum(
+                    charge != 0 for charge in formal_charge_by_name.values()
+                ),
+                "diagnostics": diagnostics,
+            },
+        )
+    raise ValueError(
+        "No branch RESP model contains a complete, unambiguous XLINK geometry; "
+        f"diagnostics={diagnostics}"
+    )
+
+
+def _canonical_graph_bond_order(order: Any) -> float | str:
+    text = str(order).strip().lower()
+    if text in {"ar", "aromatic"}:
+        return "ar"
+    numeric = float(order)
+    if abs(numeric - 1.5) < 1.0e-6:
+        return "ar"
+    for supported in (1.0, 2.0, 3.0):
+        if abs(numeric - supported) < 1.0e-6:
+            return supported
+    raise ValueError(f"Unsupported crosslinker graph bond order {order!r}")
+
+
+def _rdkit_bond_type(order: float | str) -> Chem.BondType:
+    canonical = _canonical_graph_bond_order(order)
+    if canonical == "ar":
+        return Chem.BondType.AROMATIC
+    return {
+        1.0: Chem.BondType.SINGLE,
+        2.0: Chem.BondType.DOUBLE,
+        3.0: Chem.BondType.TRIPLE,
+    }[canonical]
+
+
+def _aromatic_ring_planarity_a(
+    mol: Chem.Mol,
+    fitted: dict[str, np.ndarray],
+    names: list[str],
+) -> tuple[int, float]:
+    ring_count = 0
+    maximum = 0.0
+    for ring in Chem.GetSymmSSSR(mol):
+        indices = [int(index) for index in ring]
+        if len(indices) < 3 or not all(
+            mol.GetAtomWithIdx(index).GetIsAromatic() for index in indices
+        ):
+            continue
+        points = np.array([fitted[names[index]] for index in indices], dtype=float)
+        centered = points - points.mean(axis=0)
+        _u, _s, vh = np.linalg.svd(centered, full_matrices=False)
+        maximum = max(maximum, float(np.abs(centered @ vh[-1]).max()))
+        ring_count += 1
+    return ring_count, maximum
+
+
+def _relax_crosslinker_to_endpoints(
+    template: dict[str, np.ndarray],
+    bonds: list[tuple[str, str, float | str]],
+    elements: dict[str, str],
+    formal_charges: dict[str, int],
+    endpoint_names: tuple[str, str],
+    target_a: np.ndarray,
+    target_b: np.ndarray,
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Unfold a flexible linker while keeping its endpoint atoms fixed."""
+
+    names = list(template)
+    index_by_name = {name: index for index, name in enumerate(names)}
+    aromatic_atoms = {
+        atom_name
+        for atom_a, atom_b, order in bonds
+        if _canonical_graph_bond_order(order) == "ar"
+        for atom_name in (atom_a, atom_b)
+    }
+    rw_mol = Chem.RWMol()
+    for name in names:
+        atom = Chem.Atom(elements[name])
+        atom.SetFormalCharge(int(formal_charges.get(name, 0)))
+        atom.SetIsAromatic(name in aromatic_atoms)
+        atom.SetNoImplicit(True)
+        rw_mol.AddAtom(atom)
+    for atom_a, atom_b, order in bonds:
+        rw_mol.AddBond(
+            index_by_name[atom_a],
+            index_by_name[atom_b],
+            _rdkit_bond_type(order),
+        )
+    mol = rw_mol.GetMol()
+    Chem.SanitizeMol(mol)
+
+    endpoint_a, endpoint_b = endpoint_names
+    source_vector = template[endpoint_b] - template[endpoint_a]
+    target_vector = target_b - target_a
+    if float(np.dot(source_vector, source_vector)) <= 1.0e-12:
+        raise ValueError("Crosslinker source endpoints are degenerate")
+    target_length = float(np.linalg.norm(target_vector))
+    if target_length <= 1.0e-12:
+        raise ValueError("Crosslinker target endpoints are degenerate")
+    if not AllChem.UFFHasAllMoleculeParams(mol):
+        raise ValueError("UFF lacks parameters for the crosslinker endpoint relaxation model")
+
+    endpoint_a_index = index_by_name[endpoint_a]
+    endpoint_b_index = index_by_name[endpoint_b]
+    best: tuple[float, dict[str, np.ndarray], int, int] | None = None
+    for attempt in range(12):
+        trial = Chem.Mol(mol)
+        bounds = rdDistGeom.GetMoleculeBoundsMatrix(trial)
+        low_index = min(endpoint_a_index, endpoint_b_index)
+        high_index = max(endpoint_a_index, endpoint_b_index)
+        bounds[low_index, high_index] = target_length + 0.02
+        bounds[high_index, low_index] = max(0.01, target_length - 0.02)
+        params = AllChem.ETKDGv3()
+        params.randomSeed = 0x5EED + attempt
+        params.useRandomCoords = True
+        params.SetBoundsMat(bounds)
+        if AllChem.EmbedMolecule(trial, params) != 0:
+            continue
+        conformer = trial.GetConformer()
+        embedded_a = np.array(conformer.GetAtomPosition(endpoint_a_index), dtype=float)
+        embedded_b = np.array(conformer.GetAtomPosition(endpoint_b_index), dtype=float)
+        rotation = _rotation_from_vectors(embedded_b - embedded_a, target_vector)
+        for index in range(trial.GetNumAtoms()):
+            xyz = np.array(conformer.GetAtomPosition(index), dtype=float)
+            placed = target_a + rotation @ (xyz - embedded_a)
+            conformer.SetAtomPosition(index, Point3D(*map(float, placed)))
+        conformer.SetAtomPosition(endpoint_a_index, Point3D(*map(float, target_a)))
+        conformer.SetAtomPosition(endpoint_b_index, Point3D(*map(float, target_b)))
+        force_field = AllChem.UFFGetMoleculeForceField(
+            trial,
+            confId=0,
+            ignoreInterfragInteractions=True,
+        )
+        force_field.AddFixedPoint(endpoint_a_index)
+        force_field.AddFixedPoint(endpoint_b_index)
+        force_field.Initialize()
+        convergence_code = int(force_field.Minimize(maxIts=4000))
+        fitted = {
+            name: np.array(conformer.GetAtomPosition(index), dtype=float)
+            for name, index in index_by_name.items()
+        }
+        max_bond_length = max(
+            (
+                float(np.linalg.norm(fitted[atom_b] - fitted[atom_a]))
+                for atom_a, atom_b, _order in bonds
+            ),
+            default=0.0,
+        )
+        if best is None or max_bond_length < best[0]:
+            best = (max_bond_length, fitted, convergence_code, attempt)
+        if max_bond_length <= 2.0:
+            break
+    if best is None:
+        raise ValueError(
+            "RDKit distance geometry could not embed the crosslinker at endpoint "
+            f"distance {target_length:.3f} A"
+        )
+    max_bond_length, fitted, convergence_code, attempt = best
+    if not math.isfinite(max_bond_length) or max_bond_length > 4.0:
+        raise ValueError(
+            "Endpoint-constrained crosslinker relaxation produced an internal "
+            f"bond outside the repairable pre-cleanup range ({max_bond_length:.3f} A)"
+        )
+    lengths_by_order: dict[str, list[float]] = collections.defaultdict(list)
+    for atom_a, atom_b, order in bonds:
+        lengths_by_order[str(_canonical_graph_bond_order(order))].append(
+            float(np.linalg.norm(fitted[atom_b] - fitted[atom_a]))
+        )
+    aromatic_ring_count, aromatic_planarity_max = _aromatic_ring_planarity_a(
+        mol, fitted, names
+    )
+    if aromatic_planarity_max > 0.25:
+        raise ValueError(
+            "Endpoint-constrained crosslinker relaxation distorted an aromatic "
+            f"ring out of plane ({aromatic_planarity_max:.3f} A)"
+        )
+    return fitted, {
+        "method": "rdkit_etkdg_then_uff_fixed_endpoints",
+        "chemical_graph_policy": "preserve_resp_graph_bond_orders_and_formal_charges",
+        "embedding_attempt": attempt,
+        "convergence_code": convergence_code,
+        "target_endpoint_distance_A": target_length,
+        "maximum_internal_bond_A": max_bond_length,
+        "pre_cleanup_internal_bond_warning_A": 2.0,
+        "pre_cleanup_internal_bond_hard_limit_A": 4.0,
+        "bonded_cleanup_required": max_bond_length > 2.0,
+        "maximum_internal_bond_by_order_A": {
+            order: max(lengths) for order, lengths in sorted(lengths_by_order.items())
+        },
+        "bond_order_counts": {
+            order: len(lengths) for order, lengths in sorted(lengths_by_order.items())
+        },
+        "aromatic_ring_count": aromatic_ring_count,
+        "maximum_aromatic_ring_out_of_plane_A": aromatic_planarity_max,
+    }
+
+
+def _pdb_atom_line(
+    serial: int,
+    atom_name: str,
+    residue_name: str,
+    chain_id: str,
+    residue_number: int,
+    xyz: np.ndarray,
+    element: str,
+) -> str:
+    x, y, z = xyz
+    return (
+        f"ATOM  {serial:5d} {atom_name:>4s} {residue_name:>3s} "
+        f"{chain_id:1s}{residue_number:4d}    "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {element:>2s}"
+    )
+
+
+def build_all_atom_membrane(
+    package_dir: Path,
+    *,
+    chains: int = 10,
+    cus_per_chain: int = 150,
+    crosslinks: int = 120,
+    candidate_index: int = 0,
+    geometry_mode: str = "dry_2d_membrane",
+) -> dict[str, Any]:
+    package_dir = package_dir.resolve()
+    normalized = read_json(package_dir / "normalized_chemical_input.json")
+    ordered_cu_count = len(normalized["ordered_CU"])
+    system_name = "system"
+    chemical_audit = package_dir / "chemical_input_audit.json"
+    if chemical_audit.exists():
+        system_name = str(read_json(chemical_audit).get("name") or system_name)
+    plan = write_membrane_plan(
+        package_dir,
+        chains=chains,
+        cus_per_chain=cus_per_chain,
+        crosslinks=crosslinks,
+        candidate_index=candidate_index,
+        geometry_mode=geometry_mode,
+    )
+    if not plan["accepted_as_selector_plan"]:
+        raise ValueError("Cannot build all-atom membrane from a rejected selector plan")
+
+    grouped = _dedup_projected_rows(_rtp_canonical_projected_rows(package_dir))
+    templates = _load_template_coordinates(package_dir, grouped)
+    linker_required_names = {
+        str(row["rtp_atom_name"]) for row in grouped.get("XLINK", [])
+    }
+    if not linker_required_names:
+        raise ValueError("Projected atom table does not contain an XLINK state")
+    (
+        linker_template,
+        linker_bonds,
+        linker_formal_charges,
+        linker_template_audit,
+    ) = _load_resp_crosslinker_template(package_dir, linker_required_names)
+    templates["XLINK"] = linker_template
+    linker_elements = {
+        str(row["rtp_atom_name"]): str(row["element"])
+        for row in grouped["XLINK"]
+    }
+    branch_atom_by_residue = _branch_atom_by_residue(package_dir)
+    endpoint_contract = _crosslinker_endpoint_contract(package_dir)
+    linker_atoms = (
+        str(endpoint_contract["A"]["linker_atom"]),
+        str(endpoint_contract["B"]["linker_atom"]),
+    )
+    target_distance_a_A = float(endpoint_contract["A"]["target_distance_A"])
+    target_distance_b_A = float(endpoint_contract["B"]["target_distance_A"])
+    relaxed_source = _first_dry_relaxed_source(package_dir)
+    relaxed_atoms_by_residue: dict[int, dict[str, Any]] = {}
+    relaxed_inventory_by_key: dict[tuple[int, int], dict[str, str]] = {}
+    relaxed_box: np.ndarray | None = None
+    relaxed_polymer_coordinate_source = "raw_proxy_no_first_dry_relaxed_source"
+    if relaxed_source is not None:
+        (
+            relaxed_atoms_by_residue,
+            relaxed_box,
+            relaxed_inventory,
+            relaxed_coordinate_source,
+        ) = relaxed_source
+        relaxed_inventory_by_key = {
+            (int(row["chain_index"]), int(row["cu_index_in_chain"])): row
+            for row in relaxed_inventory
+        }
+        relaxed_polymer_coordinate_source = str(relaxed_coordinate_source)
+
+    links = _read_csv(package_dir / "crosslink_selection_report.csv")
+    endpoint_rows = _read_csv(package_dir / "membrane_endpoint_plan.csv")
+    selected: dict[tuple[int, int], dict[str, str]] = {}
+    for row in endpoint_rows:
+        selected[(int(row["chain_index"]), int(row["cu_index_in_chain"]))] = row
+
+    chain_ids = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    if chains + 1 > len(chain_ids):
+        raise ValueError("PDB output supports at most 61 polymer chains plus one linker chain")
+
+    atoms: list[dict[str, Any]] = []
+    residue_inventory: list[dict[str, Any]] = []
+    branch_xyz: dict[tuple[int, int], np.ndarray] = {}
+    branch_serial: dict[tuple[int, int], int] = {}
+    serial = 1
+    residue_number = 1
+    cu_count_per_cru = ordered_cu_count
+
+    for chain in range(chains):
+        chain_id = chain_ids[chain]
+        for cu_index in range(cus_per_chain):
+            cu_in_cru = cu_index % cu_count_per_cru
+            if cu_index == 0:
+                state = "CU0_START"
+            elif cu_index == cus_per_chain - 1:
+                state = f"CU{cu_count_per_cru - 1}_END"
+            elif (chain, cu_index) in selected:
+                state = f"CU{cu_in_cru}_BRANCH"
+            else:
+                state = f"CU{cu_in_cru}_NORMAL"
+            residue = state_to_gromacs_residue(state)
+            proxy = _raw_proxy_xyz(
+                {
+                    "chain_index": chain,
+                    "cu_index_in_chain": cu_index,
+                }
+            )
+            base = np.array(
+                [
+                    proxy[0],
+                    proxy[1],
+                    proxy[2],
+                ],
+                dtype=float,
+            )
+            relaxed_residue = None
+            relaxed_inventory_row = relaxed_inventory_by_key.get((chain, cu_index))
+            if relaxed_inventory_row is not None:
+                relaxed_residue = relaxed_atoms_by_residue.get(
+                    int(relaxed_inventory_row["residue_number"])
+                )
+            atom_start = serial
+            for row in grouped[state]:
+                atom_name = row["rtp_atom_name"]
+                if (
+                    relaxed_residue is not None
+                    and atom_name in relaxed_residue.get("atoms", {})
+                ):
+                    xyz = relaxed_residue["atoms"][atom_name].copy()
+                else:
+                    xyz = templates[state][atom_name] + base
+                atoms.append(
+                    {
+                        "serial": serial,
+                        "atom_name": atom_name,
+                        "residue_name": residue,
+                        "chain_id": chain_id,
+                        "residue_number": residue_number,
+                        "xyz": xyz,
+                        "element": row["element"],
+                    }
+                )
+                if state.endswith("_BRANCH") and atom_name == branch_atom_by_residue[residue]:
+                    branch_xyz[(chain, cu_index)] = xyz
+                    branch_serial[(chain, cu_index)] = serial
+                serial += 1
+            residue_inventory.append(
+                {
+                    "residue_number": residue_number,
+                    "chain_index": chain,
+                    "chain_id": chain_id,
+                    "cu_index_in_chain": cu_index,
+                    "cu_index_in_cru": cu_in_cru,
+                    "target_state": state,
+                    "residue_name": residue,
+                    "atom_start": atom_start,
+                    "atom_end": serial - 1,
+                    "atom_count": serial - atom_start,
+                }
+            )
+            residue_number += 1
+
+    linker_template = templates["XLINK"]
+    source_a = linker_template[linker_atoms[0]]
+    source_b = linker_template[linker_atoms[1]]
+    source_vector = source_b - source_a
+    source_vector_norm_sq = float(np.dot(source_vector, source_vector))
+    if source_vector_norm_sq <= 1.0e-12:
+        raise ValueError("XLINK template endpoints are degenerate")
+    source_length = math.sqrt(source_vector_norm_sq)
+    insertion_rows: list[dict[str, Any]] = []
+    linker_inventory: list[dict[str, Any]] = []
+    linker_fit_audits: list[dict[str, Any]] = []
+    linker_chain = chain_ids[chains]
+    selected_branch_points = {
+        key: value.copy() for key, value in branch_xyz.items()
+    }
+
+    def endpoint_unit_candidates(base_unit: np.ndarray) -> list[np.ndarray]:
+        base_unit = base_unit / np.linalg.norm(base_unit)
+        trial = np.array([0.0, 0.0, 1.0])
+        if abs(float(np.dot(base_unit, trial))) > 0.9:
+            trial = np.array([0.0, 1.0, 0.0])
+        n1 = np.cross(base_unit, trial)
+        n1 /= np.linalg.norm(n1)
+        n2 = np.cross(base_unit, n1)
+        n2 /= np.linalg.norm(n2)
+        raw = [
+            base_unit,
+            -base_unit,
+            n1,
+            -n1,
+            n2,
+            -n2,
+            base_unit + n1,
+            base_unit - n1,
+            base_unit + n2,
+            base_unit - n2,
+            -base_unit + n1,
+            -base_unit - n1,
+            -base_unit + n2,
+            -base_unit - n2,
+        ]
+        out = []
+        for vec in raw:
+            norm = float(np.linalg.norm(vec))
+            if norm > 1.0e-12:
+                out.append(vec / norm)
+        golden = math.pi * (3.0 - math.sqrt(5.0))
+        for index in range(48):
+            z = 1.0 - 2.0 * (index + 0.5) / 48.0
+            radius = math.sqrt(max(0.0, 1.0 - z * z))
+            theta = golden * index
+            out.append(
+                np.array(
+                    [radius * math.cos(theta), radius * math.sin(theta), z],
+                    dtype=float,
+                )
+            )
+        return out
+
+    def endpoint_clearance(
+        target_a: np.ndarray,
+        target_b: np.ndarray,
+        key_a: tuple[int, int],
+        key_b: tuple[int, int],
+    ) -> float:
+        distances = []
+        for key, point in selected_branch_points.items():
+            if key in {key_a, key_b}:
+                continue
+            if relaxed_box is None:
+                distances.append(float(np.linalg.norm(target_a - point)))
+                distances.append(float(np.linalg.norm(target_b - point)))
+            else:
+                distances.append(
+                    float(
+                        np.linalg.norm(
+                            _periodic_delta(
+                                target_a,
+                                point,
+                                relaxed_box,
+                                pbc_dimensions=(
+                                    "xyz"
+                                    if geometry_mode == "periodic_3d_bulk"
+                                    else "xy"
+                                ),
+                            )
+                        )
+                    )
+                )
+                distances.append(
+                    float(
+                        np.linalg.norm(
+                            _periodic_delta(
+                                target_b,
+                                point,
+                                relaxed_box,
+                                pbc_dimensions=(
+                                    "xyz"
+                                    if geometry_mode == "periodic_3d_bulk"
+                                    else "xy"
+                                ),
+                            )
+                        )
+                    )
+                )
+        return min(distances) if distances else float("inf")
+
+    for link in links:
+        link_id = int(link["link_id"])
+        chain_a = int(link["chain_a"])
+        chain_b = int(link["chain_b"])
+        cu_a = int(link["cu_index_in_chain_a"])
+        cu_b = int(link["cu_index_in_chain_b"])
+        key_a = (chain_a, cu_a)
+        key_b = (chain_b, cu_b)
+        point_a = branch_xyz[(chain_a, cu_a)]
+        point_b = branch_xyz[(chain_b, cu_b)]
+        pbc_dimensions = "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
+        point_b_for_linker = (
+            point_a
+            + _periodic_delta(
+                point_a,
+                point_b,
+                relaxed_box,
+                pbc_dimensions=pbc_dimensions,
+            )
+            if relaxed_box is not None
+            else point_b
+        )
+        vector = point_b_for_linker - point_a
+        distance = float(np.linalg.norm(vector))
+        if distance <= target_distance_a_A + target_distance_b_A:
+            vector = np.array([1.0, 0.0, 0.0])
+            distance = float(np.linalg.norm(vector))
+        base_unit = vector / distance
+        unit = base_unit
+        best_clearance = -1.0
+        best_targets = None
+        for candidate_unit in endpoint_unit_candidates(base_unit):
+            candidate_a = point_a + target_distance_a_A * candidate_unit
+            candidate_b = point_b_for_linker - target_distance_b_A * candidate_unit
+            clearance = endpoint_clearance(candidate_a, candidate_b, key_a, key_b)
+            if clearance > best_clearance:
+                best_clearance = clearance
+                unit = candidate_unit
+                best_targets = (candidate_a, candidate_b)
+        target_a = point_a + target_distance_a_A * unit
+        target_b = point_b_for_linker - target_distance_b_A * unit
+        if best_targets is not None:
+            target_a, target_b = best_targets
+        target_vector = target_b - target_a
+        target_length = float(np.linalg.norm(target_vector))
+        if target_length <= 1.0e-12:
+            raise ValueError(f"XLINK {link_id} target endpoints are degenerate")
+        fitted_linker, fitted_linker_audit = _relax_crosslinker_to_endpoints(
+            linker_template,
+            linker_bonds,
+            linker_elements,
+            linker_formal_charges,
+            (linker_atoms[0], linker_atoms[1]),
+            target_a,
+            target_b,
+        )
+        existing_points = np.array([atom["xyz"] for atom in atoms], dtype=float)
+        fitted_linker, axial_orientation_audit = (
+            _orient_crosslinker_about_endpoint_axis(
+                fitted_linker,
+                (linker_atoms[0], linker_atoms[1]),
+                box_z_A=(
+                    float(relaxed_box[2])
+                    if relaxed_box is not None and geometry_mode != "periodic_3d_bulk"
+                    else None
+                ),
+                existing_points_A=existing_points,
+            )
+        )
+        fitted_linker_audit["endpoint_axis_orientation"] = axial_orientation_audit
+        linker_fit_audits.append({"link_id": link_id, **fitted_linker_audit})
+        atom_start = serial
+        endpoint_serial: dict[str, int] = {}
+        for row in grouped["XLINK"]:
+            atom_name = row["rtp_atom_name"]
+            xyz = fitted_linker[atom_name]
+            atoms.append(
+                {
+                    "serial": serial,
+                    "atom_name": atom_name,
+                    "residue_name": "XLK",
+                    "chain_id": linker_chain,
+                    "residue_number": residue_number,
+                    "xyz": xyz,
+                    "element": row["element"],
+                }
+            )
+            if atom_name in linker_atoms:
+                endpoint_serial[atom_name] = serial
+            serial += 1
+        linker_inventory.append(
+            {
+                "residue_number": residue_number,
+                "link_id": link_id,
+                "target_state": "XLINK",
+                "residue_name": "XLK",
+                "atom_start": atom_start,
+                "atom_end": serial - 1,
+                "atom_count": serial - atom_start,
+            }
+        )
+        for side, chain, cu_index, linker_atom, target_distance_A in (
+            ("A", chain_a, cu_a, linker_atoms[0], target_distance_a_A),
+            ("B", chain_b, cu_b, linker_atoms[1], target_distance_b_A),
+        ):
+            branch_residue = state_to_gromacs_residue(f"CU{cu_index % cu_count_per_cru}_BRANCH")
+            branch_atom = branch_atom_by_residue[branch_residue]
+            insertion_rows.append(
+                {
+                    "link_id": link_id,
+                    "side": side,
+                    "polymer_chain_index": chain,
+                    "polymer_chain_id": chain_ids[chain],
+                    "polymer_cu_index_in_chain": cu_index,
+                    "polymer_residue_number": chain * cus_per_chain + cu_index + 1,
+                    "polymer_residue_name": branch_residue,
+                    "polymer_atom_name": branch_atom,
+                    "polymer_atom_serial": branch_serial[(chain, cu_index)],
+                    "linker_residue_number": residue_number,
+                    "linker_residue_name": "XLK",
+                    "linker_atom_name": linker_atom,
+                    "linker_atom_serial": endpoint_serial[linker_atom],
+                    "pre_pdb2gmx_distance_A": round(target_distance_A, 4),
+                    "non_target_branch_clearance_A": round(best_clearance, 4),
+                }
+            )
+        residue_number += 1
+
+    coords = np.array([atom["xyz"] for atom in atoms])
+    if relaxed_box is None:
+        minimum = coords.min(axis=0)
+        shift = np.array([12.0, 12.0, 12.0]) - minimum
+        for atom in atoms:
+            atom["xyz"] = atom["xyz"] + shift
+        coords = coords + shift
+        maximum = coords.max(axis=0)
+        box = maximum + np.array([12.0, 12.0, 12.0])
+    elif geometry_mode != "periodic_3d_bulk":
+        box = relaxed_box.copy()
+        z_min = float(coords[:, 2].min())
+        z_max = float(coords[:, 2].max())
+        if z_min < 0.0 or z_max > float(box[2]):
+            z_margin_A = 3.0
+            z_shift = z_margin_A - z_min
+            for atom in atoms:
+                atom["xyz"][2] += z_shift
+            coords[:, 2] += z_shift
+            box[2] = (z_max - z_min) + 2.0 * z_margin_A
+    else:
+        # Keep one fixed periodic bulk cell. Linkers may intentionally occupy
+        # neighboring images in the PDB used by pdb2gmx; the topology gate
+        # reimages every specbond endpoint on xyz before distance matching.
+        box = relaxed_box.copy()
+
+    target_slug = "".join(ch if ch.isalnum() else "_" for ch in system_name).strip("_") or "system"
+    target_dir = package_dir / (
+        "crosslinked_periodic_3d_raw"
+        if geometry_mode == "periodic_3d_bulk"
+        else "crosslinked_full_2d_raw"
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    pdb_path = target_dir / f"system{target_slug}_{chains}x{cus_per_chain}_x{crosslinks}_raw.pdb"
+    lines = [
+        (
+            f"CRYST1{box[0]:9.3f}{box[1]:9.3f}{box[2]:9.3f}"
+            "  90.00  90.00  90.00 P 1           1"
+        )
+    ]
+    previous_chain = atoms[0]["chain_id"]
+    previous_serial = 0
+    for atom in atoms:
+        if atom["chain_id"] != previous_chain:
+            lines.append(f"TER   {previous_serial + 1:5d}")
+            previous_chain = atom["chain_id"]
+        lines.append(
+            _pdb_atom_line(
+                atom["serial"],
+                atom["atom_name"],
+                atom["residue_name"],
+                atom["chain_id"],
+                atom["residue_number"],
+                atom["xyz"],
+                atom["element"],
+            )
+        )
+        previous_serial = atom["serial"]
+    lines.extend([f"TER   {previous_serial + 1:5d}", "END"])
+    pdb_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    write_csv_rows(target_dir / "full_residue_inventory.csv", residue_inventory + linker_inventory)
+    write_csv_rows(target_dir / "full_crosslink_insertion_map.csv", insertion_rows)
+
+    expected_polymer_residues = chains * cus_per_chain
+    residue_counter = collections.Counter(row["residue_name"] for row in residue_inventory + linker_inventory)
+    audit = {
+        "created_at": utc_timestamp(),
+        "phase": (
+            "cu_state_periodic_3d_all_atom_raw_build"
+            if geometry_mode == "periodic_3d_bulk"
+            else "cu_state_full_2d_all_atom_raw_build"
+        ),
+        "system": system_name,
+        "success": (
+            len(residue_inventory) == expected_polymer_residues
+            and len(linker_inventory) == crosslinks
+            and len(insertion_rows) == 2 * crosslinks
+            and all(
+                row["pre_pdb2gmx_distance_A"]
+                == round(float(endpoint_contract[row["side"]]["target_distance_A"]), 4)
+                for row in insertion_rows
+            )
+        ),
+        "full_all_atom_membrane_built": True,
+        "raw_pdb": str(pdb_path),
+        "residue_inventory": str(target_dir / "full_residue_inventory.csv"),
+        "crosslink_insertion_map": str(target_dir / "full_crosslink_insertion_map.csv"),
+        "atom_count": len(atoms),
+        "polymer_residue_count": len(residue_inventory),
+        "linker_residue_count": len(linker_inventory),
+        "crosslinks": crosslinks,
+        "candidate_index": candidate_index,
+        "geometry_mode": geometry_mode,
+        "pbc_dimensions": pbc_dimensions,
+        "special_bond_endpoint_count": len(insertion_rows),
+        "crosslinker_endpoint_contract": endpoint_contract,
+        "linker_initial_placement": {
+            "policy": "endpoint_anchored_resp_template_uff_relaxation",
+            "template": linker_template_audit,
+            "template_endpoint_distance_A": source_length,
+            "arch_height_A": 0.0,
+            "fits": linker_fit_audits,
+            "reason": (
+                "Fix the RESP-template endpoint atoms at the selected sites and "
+                "relax the flexible linker with UFF. Repairable 2.0-4.0 A residual "
+                "bond strain is explicitly deferred to bonded cleanup."
+            ),
+        },
+        "polymer_coordinate_source": relaxed_polymer_coordinate_source,
+        "crosslink_distance_policy": (
+            "Pairing prefers first-dry relaxed branch endpoint distances close to "
+            f"the XLK {linker_atoms[0]}-{linker_atoms[1]} template length plus "
+            "the two generated specbond distances."
+        ),
+        "chains": chains,
+        "cus_per_chain": cus_per_chain,
+        "box_A": [round(float(value), 4) for value in box],
+        "all_atoms_inside_box": bool(np.all(coords >= 0.0) and np.all(coords <= box)),
+        "residue_counts": dict(sorted(residue_counter.items())),
+        "selector_plan_audit": str(package_dir / "membrane_build_audit.json"),
+        "coordinate_caveat": (
+            "Polymer coordinates inherit first-dry relaxed coordinates when available; "
+            "XLK coordinates are deterministic endpoint-anchored RESP-template placements "
+            "and must still pass pdb2gmx, cleanup, and final QC."
+        ),
+        "crosslinker_bonded_cleanup_required_count": sum(
+            bool(row.get("bonded_cleanup_required")) for row in linker_fit_audits
+        ),
+        "crosslinker_z_bounds_failure_count": sum(
+            not bool(row.get("endpoint_axis_orientation", {}).get("z_bounds_satisfied"))
+            for row in linker_fit_audits
+        ),
+    }
+    write_json(target_dir / "full_raw_build_audit.json", audit)
+    write_json(package_dir / "full_raw_build_audit.json", audit)
+    return audit

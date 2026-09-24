@@ -1,0 +1,12 @@
+include README.md
+include *.yml
+recursive-include configs *.json *.mdp
+recursive-include docs *.md
+recursive-include scripts *.py *.sh
+recursive-include tools *.py
+global-exclude __pycache__ *.py[cod] .pytest_cache
+include LICENSE
+include AUTHORS.md
+include CITATION.cff
+include THIRD_PARTY_NOTICES.md
+include CONTRIBUTING.md

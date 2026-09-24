@@ -1,0 +1,261 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from enum import Enum
+import hashlib
+from pathlib import Path
+import re
+import shutil
+from typing import Any
+
+from .audit import read_json, utc_timestamp, write_json
+from .copolymer_cleanup import run_copolymer_cleanup
+from .fixed_z_box import FIXED_Z_BOX_POLICY_VERSION, enforce_fixed_z_gro
+from .topology import audit_network_connectivity
+
+
+class CleanupProfile(str, Enum):
+    INITIAL_PACKED_SOURCE = "initial_packed_source"
+    PRE_CROSSLINK_SOURCE = "pre_crosslink_source"
+    NON_CROSSLINKED_FINAL = "non_crosslinked_final"
+    POST_CROSSLINK_PRODUCT = "post_crosslink_product"
+
+
+@dataclass(frozen=True)
+class CleanupContract:
+    profile: CleanupProfile
+    expected_component_count: int
+    excluded_resnames: tuple[str, ...] = ("CL",)
+    crosslinker_resname: str | None = None
+    expected_crosslinker_external_bonds: int = 2
+
+
+def stage_topology_workspace(
+    source_gro: Path,
+    source_topology: Path,
+    workdir: Path,
+) -> None:
+    workdir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source_gro, workdir / "conf.gro")
+    source_dir = source_topology.parent.resolve()
+    for source in source_dir.iterdir():
+        if source == source_gro or source.name == "conf.gro":
+            continue
+        if not (
+            source == source_topology
+            or source.suffix == ".itp"
+            or source.name.endswith(".ff")
+        ):
+            continue
+        target = workdir / ("topol.top" if source == source_topology else source.name)
+        if target.exists() or target.is_symlink():
+            continue
+        target.symlink_to(source.resolve(), target_is_directory=source.is_dir())
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _gro_box_nm(path: Path) -> tuple[float, float, float]:
+    fields = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-1].split()
+    if len(fields) < 3:
+        raise ValueError(f"GRO box line has fewer than three values: {path}")
+    return tuple(float(value) for value in fields[:3])
+
+
+def run_cleanup_profile(
+    package_dir: Path,
+    *,
+    source_gro: Path,
+    source_topology: Path,
+    system: str,
+    contract: CleanupContract,
+    gmx_executable: str = "gmx",
+    jobs: int = 32,
+    ntomp: int = 8,
+    request_gpu: bool = True,
+    lammps_command: str | None = None,
+    mpiexec_command: str = "mpiexec",
+    lammps_acceleration: str = "auto",
+    lammps_gpu_id: int = 0,
+    stage_label: str | None = None,
+    pbc_dimensions: str = "xy",
+    target_box_height_nm: float | None = None,
+) -> dict[str, Any]:
+    """Run the validated cleanup loop under a stage-specific contract."""
+    package_dir = package_dir.resolve()
+    source_gro = source_gro.resolve()
+    source_topology = source_topology.resolve()
+    if not source_gro.is_file() or not source_topology.is_file():
+        raise FileNotFoundError(
+            f"Cleanup input is incomplete: {source_gro} {source_topology}"
+        )
+    stage_label = stage_label or contract.profile.value
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", stage_label):
+        raise ValueError(f"Invalid cleanup stage label: {stage_label!r}")
+    audit_dir = package_dir / "cleanup_profiles" / stage_label
+    source_box_nm = _gro_box_nm(source_gro)
+    if pbc_dimensions == "xy" and target_box_height_nm is None:
+        target_box_height_nm = source_box_nm[2]
+    if pbc_dimensions == "xyz" and target_box_height_nm is not None:
+        raise ValueError("target_box_height_nm applies only to xy-periodic cleanup")
+    workdir = audit_dir / "workdir"
+    stage_topology_workspace(source_gro, source_topology, workdir)
+    fixed_z_input: dict[str, Any] | None = None
+    if target_box_height_nm is not None:
+        fixed_z_input = enforce_fixed_z_gro(
+            workdir / "conf.gro",
+            workdir / "conf_fixed_z.gro",
+            target_height_nm=target_box_height_nm,
+        )
+        shutil.move(workdir / "conf_fixed_z.gro", workdir / "conf.gro")
+    write_json(
+        audit_dir / "packing_audit.json",
+        {
+            "created_at": utc_timestamp(),
+            "accepted": True,
+            "target_dir": str(workdir),
+            "target_label": stage_label,
+            "source_gro": str(source_gro),
+            "source_topology": str(source_topology),
+        },
+    )
+    write_json(
+        audit_dir / "copolymer_topology_audit.json",
+        {
+            "created_at": utc_timestamp(),
+            "success": True,
+            "system": system,
+            "profile": contract.profile.value,
+            "source_topology": str(source_topology),
+        },
+    )
+    cleanup = run_copolymer_cleanup(
+        audit_dir,
+        gmx_executable=gmx_executable,
+        jobs=jobs,
+        ntomp=ntomp,
+        request_gpu=request_gpu,
+        lammps_command=lammps_command,
+        mpiexec_command=mpiexec_command,
+        lammps_acceleration=lammps_acceleration,
+        lammps_gpu_id=lammps_gpu_id,
+        profile=contract.profile.value,
+        pbc_dimensions=pbc_dimensions,
+        target_box_height_nm=target_box_height_nm,
+    )
+    final_qc = read_json(audit_dir / "final_qc.json")
+    final_structure = Path(str(final_qc.get("final_structure", "")))
+    connectivity = (
+        audit_network_connectivity(
+            workdir / "topol.top",
+            final_structure,
+            excluded_resnames=contract.excluded_resnames,
+            crosslinker_resname=contract.crosslinker_resname,
+            expected_crosslinker_external_bonds=(
+                contract.expected_crosslinker_external_bonds
+            ),
+            expected_component_count=contract.expected_component_count,
+        )
+        if final_structure.is_file()
+        else {"accepted": False, "blocker": "cleanup_final_structure_missing"}
+    )
+    final_box_nm = _gro_box_nm(final_structure) if final_structure.is_file() else None
+    fixed_height_preserved = bool(
+        target_box_height_nm is None
+        or (
+            final_box_nm is not None
+            and abs(final_box_nm[2] - target_box_height_nm) <= 1.0e-5
+        )
+    )
+    accepted = bool(
+        cleanup.get("accepted")
+        and connectivity.get("accepted")
+        and fixed_height_preserved
+    )
+    audit = {
+        "created_at": utc_timestamp(),
+        "phase": "generic_structure_cleanup",
+        "stage_label": stage_label,
+        "accepted": accepted,
+        "contract": {
+            **asdict(contract),
+            "profile": contract.profile.value,
+            "excluded_resnames": list(contract.excluded_resnames),
+        },
+        "source_gro": str(source_gro),
+        "source_gro_sha256": _sha256(source_gro),
+        "source_topology": str(source_topology),
+        "source_topology_sha256": _sha256(source_topology),
+        "boundary_contract": {
+            "pbc": pbc_dimensions,
+            "box_nm": list(source_box_nm),
+            "source_box_height_nm": (
+                source_box_nm[2] if pbc_dimensions == "xy" else None
+            ),
+            "box_height_nm": target_box_height_nm,
+            "fixed_z_box_policy_version": (
+                FIXED_Z_BOX_POLICY_VERSION
+                if target_box_height_nm is not None
+                else None
+            ),
+            "z_wall_planes_nm": (
+                [0.0, target_box_height_nm]
+                if target_box_height_nm is not None
+                else None
+            ),
+            "gromacs_wall_source": (
+                "GRO z box boundaries" if pbc_dimensions == "xy" else None
+            ),
+            "lammps_wall_source": (
+                "TargetSystem immutable physical z wall separation"
+                if pbc_dimensions == "xy"
+                else None
+            ),
+            "fixed_z_input": fixed_z_input,
+            "final_box_nm": list(final_box_nm) if final_box_nm else None,
+            "fixed_height_preserved": fixed_height_preserved,
+        },
+        "workdir": str(workdir),
+        "cleanup": cleanup,
+        "connectivity": connectivity,
+        "final_structure": str(final_structure) if final_structure.is_file() else None,
+        "final_topology": str(workdir / "topol.top"),
+        "audit_dir": str(audit_dir),
+    }
+    published_compatibility_files: list[str] = []
+    if contract.profile is CleanupProfile.POST_CROSSLINK_PRODUCT:
+        # The package-level compatibility record is consumed by later dry2d
+        # gates. It must not retain an inner-cleanup pass after a boundary or
+        # connectivity contract has failed.
+        final_qc["accepted"] = accepted
+        final_qc["cleanup_profile_contract"] = {
+            "profile": contract.profile.value,
+            "connectivity_accepted": bool(connectivity.get("accepted")),
+            "fixed_height_preserved": fixed_height_preserved,
+            "target_box_height_nm": target_box_height_nm,
+            "fixed_z_box_policy_version": (
+                FIXED_Z_BOX_POLICY_VERSION
+                if target_box_height_nm is not None
+                else None
+            ),
+        }
+        write_json(audit_dir / "final_qc.json", final_qc)
+        for name in (
+            "final_qc.json",
+            "cleanup_loop_audit.json",
+            "cleanup_loop_summary.csv",
+        ):
+            source = audit_dir / name
+            if source.is_file():
+                target = package_dir / name
+                shutil.copy2(source, target)
+                published_compatibility_files.append(str(target))
+    audit["published_compatibility_files"] = published_compatibility_files
+    write_json(audit_dir / "cleanup_profile_audit.json", audit)
+    return audit

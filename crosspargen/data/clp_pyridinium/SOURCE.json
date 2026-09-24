@@ -1,0 +1,23 @@
+{
+  "upstream_repository": "https://github.com/paduagroup/clandp",
+  "upstream_commit": "3107c0d6158daf97c90ce418840b1b4874f5af98",
+  "retrieved_on": "2026-08-25",
+  "license": "MIT",
+  "primary_parameter_reference": {
+    "title": "Molecular Force Field for Ionic Liquids III: Imidazolium, Pyridinium, and Phosphonium Cations; Chloride, Bromide, and Dicyanamide Anions",
+    "doi": "10.1021/jp063901o"
+  },
+  "files": {
+    "il.ff": "Official CL&P parameter database; original CL&P III pyridinium rows are used by CrossParGen.",
+    "c4pyri.zmat": "Official N-butylpyridinium atom labels and stock charges.",
+    "bpycl_ff.itp": "Official GROMACS example and OPLS-compatible [ defaults ] evidence.",
+    "bpycl_bpy.itp": "Official explicit pyridinium bonded and improper assignment example.",
+    "LICENSE": "Upstream MIT license."
+  },
+  "crosspargen_policy": {
+    "charges": "Source stock charges are provenance metadata only; constrained CrossParGen RESP residue charges supersede them.",
+    "bonded_parameters": "Use exact CL&P III pyridinium rows with an unambiguous CrossParGen nitrogen bonded class.",
+    "junctions": "Covalent OPLS-AA/CL&P boundary interactions require an explicit source audit and are not inferred solely from force-field-family compatibility.",
+    "charge_scaling": "No 0.8 charge scaling is enabled by default."
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "behavior_template": "../goal_20260713_1.md",
+  "read_only_references": {
+    "ps_dvb": "../ps_dvb_crosslink_20260713",
+    "regression_20260702": "../regression_20260702_generalized_20260713",
+    "cleanup_50": "../xlink50_pushout_intermol_20260711",
+    "chem_input": "../chem_input_rules_20260715",
+    "pe_foyer": "../pe_foyer_crosslink_20260717",
+    "original_20260702": "../20260702"
+  },
+  "strict_final_qc": {
+    "accepted": true,
+    "lbfgs_ok": true,
+    "fmax_lt": 500.0,
+    "missing_params": 0,
+    "bond_fail_count": 0,
+    "piercing_count": 0
+  },
+  "charge_constraints": {
+    "ps_dvb_crosslinked_fragment": 0,
+    "original_20260702_crosslinked_fragment": 2
+  }
+}

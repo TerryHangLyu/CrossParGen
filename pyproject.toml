@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crosspargen"
+version = "0.3.0.dev0"
+description = "Auditable force-field parameterization and model construction for crosslinked polymers"
+readme = "README.md"
+authors = [
+  { name = "吕行" },
+]
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Scientific/Engineering :: Chemistry",
+]
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "rdkit>=2024.3",
+  "foyer>=1.0",
+  "ParmEd>=4.2",
+  # This is the PolyConf subproject from OMaraLab PolyConstruct, not the
+  # unrelated polyconf 0.1/0.2 project on PyPI.
+  "polyconf @ https://github.com/OMaraLab/polyconstruct/archive/55f0f83f715c0828eac9c5c60c6cf28d1beb47fd.tar.gz#subdirectory=polyconf",
+  "networkx>=3.2",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+crosspargen = "crosspargen.cli:main"
+xpoly-mainline = "crosspargen.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["crosspargen*", "xpoly_mainline*"]
+
+[tool.setuptools.package-data]
+crosspargen = ["data/clp_pyridinium/*", "data/mature_polyconf/*.json", "data/mature_polyconf/*/*.pdb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

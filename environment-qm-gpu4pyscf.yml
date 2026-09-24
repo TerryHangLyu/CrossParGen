@@ -1,0 +1,20 @@
+name: crosspargen-qm
+variables:
+  PYTHONNOUSERSITE: "1"
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - numpy=2.2.6
+  - scipy
+  - geometric=1.1.1
+  - xtb
+  - pip
+  - pip:
+      - pyscf==2.14.0
+      - pyscf-dispersion==1.5.0
+      - cupy-cuda12x==13.4.1
+      - cutensor-cu12==2.2.0
+      - gpu4pyscf-cuda12x==1.8.0
+      - gpu4pyscf-libxc-cuda12x==0.8.1

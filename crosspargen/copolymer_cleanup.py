@@ -1,0 +1,1023 @@
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from pathlib import Path
+import hashlib
+import json
+import shutil
+import sys
+from typing import Any
+
+from .audit import utc_timestamp, write_json
+from .fixed_z_box import FIXED_Z_BOX_POLICY_VERSION, enforce_fixed_z_gro
+from .pe_aromatic_cleanup import (
+    PROJECT_ROOT,
+    _qc,
+    _read_json,
+    _repair_to_pre_em_clean,
+    _run_bulk3d_soft_npt_after_clean,
+    _run_lbfgs,
+    _run_logged,
+    _run_steep,
+    _write_cleanup_csv,
+)
+from .topology import parse_gromacs_topology
+
+
+MAKE_DRY_RUN_STEPS = 200_000
+MAKE_DRY_LAMMPS_RANKS = 8
+
+
+def _fixed_z_em_mdp(*, integrator: str) -> str:
+    """Use the validated dry2d wall model for every fixed-height GROMACS EM."""
+
+    path = Path(__file__).resolve().parents[1] / "configs" / "first_dry_opt.mdp"
+    text = path.read_text(encoding="utf-8")
+    if integrator == "l-bfgs":
+        text = text.replace("integrator              = steep", "integrator              = l-bfgs")
+        text = text.replace("emtol                   = 500.0", "emtol                   = 100.0")
+        text = text.replace("emstep                  = 0.05", "emstep                  = 0.01")
+    elif integrator != "steep":
+        raise ValueError(f"Unsupported fixed-z EM integrator: {integrator}")
+    return text
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _run_formal_make_dry_precleanup(
+    package_dir: Path,
+    workdir: Path,
+    *,
+    system: str,
+    lammps_command: str | None,
+    mpiexec_command: str,
+    lammps_acceleration: str = "auto",
+    lammps_gpu_id: int = 0,
+    ranks: int = MAKE_DRY_LAMMPS_RANKS,
+    run_steps: int = MAKE_DRY_RUN_STEPS,
+    target_box_height_nm: float | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Run or reuse the validated InterMol/make_dry soft-NPT pre-cleanup."""
+    source_gro = workdir / "conf.gro"
+    source_top = workdir / "topol.top"
+    source_hashes = {
+        "gro_sha256": _sha256(source_gro),
+        "top_sha256": _sha256(source_top),
+    }
+    formal_dir = package_dir / "make_dry_style_cleanup"
+    formal_dir.mkdir(parents=True, exist_ok=True)
+    wrapper_audit_path = package_dir / "make_dry_precleanup_audit.json"
+    centered = formal_dir / "soft_min_z_centered.gro"
+    existing = _read_json(wrapper_audit_path) if wrapper_audit_path.is_file() else {}
+    reusable = bool(
+        existing.get("success")
+        and existing.get("source_hashes") == source_hashes
+        and int(existing.get("lammps_ranks", -1)) == ranks
+        and int(existing.get("run_steps", -1)) == run_steps
+        and existing.get("lammps_acceleration_requested") == lammps_acceleration
+        and int(existing.get("lammps_gpu_id", -1)) == lammps_gpu_id
+        and existing.get("target_box_height_nm") == target_box_height_nm
+        and (
+            target_box_height_nm is None
+            or existing.get("fixed_z_box_policy_version")
+            == FIXED_Z_BOX_POLICY_VERSION
+        )
+        and centered.is_file()
+        and centered.stat().st_size > 0
+    )
+
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "run_make_dry_style_cleanup.py"
+    )
+    common = [
+        "--workdir", str(formal_dir),
+        "--system", system,
+        "--lammps-ranks", str(ranks),
+        "--run-steps", str(run_steps),
+        "--lammps-acceleration", lammps_acceleration,
+        "--lammps-gpu-id", str(lammps_gpu_id),
+    ]
+    if target_box_height_nm is not None:
+        common.extend(["--fixed-box-height-nm", str(target_box_height_nm)])
+    if lammps_command:
+        common.extend(["--lammps", lammps_command])
+    if mpiexec_command:
+        common.extend(["--mpiexec", mpiexec_command])
+    prepare_command = [
+        sys.executable,
+        str(script),
+        "prepare",
+        *common,
+        "--source-gro", str(source_gro),
+        "--source-top", str(source_top),
+    ]
+    lammps_stage_command = [sys.executable, str(script), "lammps", *common]
+    prepare_rc: int | None = None
+    lammps_rc: int | None = None
+    if not reusable:
+        prepare_rc = _run_logged(
+            prepare_command,
+            package_dir,
+            formal_dir / "prepare.stdout",
+        )
+        if prepare_rc != 0:
+            raise RuntimeError(
+                "Formal make_dry InterMol preparation failed; inspect "
+                f"{formal_dir / 'prepare.stdout'}"
+            )
+        lammps_rc = _run_logged(
+            lammps_stage_command,
+            package_dir,
+            formal_dir / "lammps_stage.stdout",
+        )
+        if lammps_rc != 0 or not centered.is_file():
+            raise RuntimeError(
+                "Formal make_dry LAMMPS stage failed; inspect "
+                f"{formal_dir / 'lammps_stage.stdout'}"
+            )
+
+    lammps_audit = _read_json(formal_dir / "lammps_stage_audit.json")
+    prepare_audit = _read_json(formal_dir / "prepare_audit.json")
+    if not (
+        prepare_audit.get("success")
+        and lammps_audit.get("success")
+        and lammps_audit.get("lammps_acceleration", {}).get("accepted")
+        and lammps_audit.get("lammps_acceleration", {}).get("requested")
+        == lammps_acceleration
+    ):
+        raise RuntimeError(
+            "Formal make_dry audits did not pass the requested acceleration gate"
+        )
+
+    output_name = "make_dry_soft_min_z_centered.gro"
+    shutil.copy2(centered, workdir / output_name)
+    audit = {
+        "created_at": utc_timestamp(),
+        "phase": "formal_make_dry_precleanup",
+        "success": True,
+        "reused_existing_output": reusable,
+        "source_gro": str(source_gro),
+        "source_top": str(source_top),
+        "source_hashes": source_hashes,
+        "formal_workdir": str(formal_dir),
+        "output_gro": str(workdir / output_name),
+        "prepare_command": prepare_command,
+        "prepare_returncode": prepare_rc,
+        "lammps_command": lammps_stage_command,
+        "lammps_returncode": lammps_rc,
+        "lammps_ranks": ranks,
+        "lammps_effective_ranks": lammps_audit.get("ranks"),
+        "lammps_acceleration_requested": lammps_acceleration,
+        "lammps_acceleration_selected": lammps_audit.get(
+            "lammps_acceleration", {}
+        ).get("selected"),
+        "lammps_gpu_id": lammps_gpu_id,
+        "run_steps": run_steps,
+        "run_time_ps": run_steps / 1000.0,
+        "target_box_height_nm": target_box_height_nm,
+        "fixed_z_box_policy_version": (
+            FIXED_Z_BOX_POLICY_VERSION if target_box_height_nm is not None else None
+        ),
+        "prepare_audit": str(formal_dir / "prepare_audit.json"),
+        "lammps_stage_audit": str(formal_dir / "lammps_stage_audit.json"),
+        "engine_health": lammps_audit.get("engine_health"),
+    }
+    write_json(wrapper_audit_path, audit)
+    return output_name, audit
+
+
+def _restore_box_floor(
+    workdir: Path,
+    gro_name: str,
+    floor_gro_name: str,
+    label: str,
+    *,
+    fixed_z_nm: float | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Restore bonded z images before expanding a slab-oriented LAMMPS box."""
+    source = workdir / gro_name
+    floor_source = workdir / floor_gro_name
+    if fixed_z_nm is not None:
+        output_name = f"{label}_box_restored.gro"
+        audit = enforce_fixed_z_gro(
+            source,
+            workdir / output_name,
+            target_height_nm=fixed_z_nm,
+        )
+        return output_name, {
+            **audit,
+            "source_gro": gro_name,
+            "floor_source_gro": floor_gro_name,
+            "output_gro": output_name,
+            "changed": bool(
+                abs(float(audit["input_box_nm"][2]) - fixed_z_nm) > 1.0e-6
+                or abs(float(audit["global_z_translation_nm"])) > 1.0e-6
+            ),
+            "reason": (
+                "Dry2d target box height is an immutable physical wall separation. "
+                "Only one global z translation is permitted; z images are not periodic."
+            ),
+        }
+    lines = source.read_text(encoding="utf-8").splitlines()
+    floor_lines = floor_source.read_text(encoding="utf-8").splitlines()
+    box = [float(value) for value in lines[-1].split()]
+    floor = [float(value) for value in floor_lines[-1].split()]
+    if len(box) != 3 or len(floor) != 3:
+        raise ValueError("Cleanup currently requires orthorhombic three-value GRO boxes")
+    box_floor_changed = any(value < floor_value for value, floor_value in zip(box, floor))
+    output_name = gro_name
+    restored = [max(value, floor_value) for value, floor_value in zip(box, floor)]
+    image_shifted_atom_count = 0
+    coordinate_updated_atom_count = 0
+    maximum_bond_distance_nm = None
+    atom_count = int(lines[1].strip())
+    coordinates: dict[int, list[float]] = {}
+    line_indices: dict[int, int] = {}
+    for line_index, line in enumerate(lines[2 : 2 + atom_count], start=2):
+        atom_id = int(line[15:20])
+        coordinates[atom_id] = [
+            float(line[20:28]),
+            float(line[28:36]),
+            float(line[36:44]),
+        ]
+        line_indices[atom_id] = line_index
+    _atoms, bonds = parse_gromacs_topology(workdir / "topol.top")
+    adjacency: dict[int, set[int]] = defaultdict(set)
+    for atom_i, atom_j in bonds:
+        adjacency[atom_i].add(atom_j)
+        adjacency[atom_j].add(atom_i)
+    unwrapped_z: dict[int, float] = {}
+    for root in coordinates:
+        if root in unwrapped_z:
+            continue
+        unwrapped_z[root] = coordinates[root][2]
+        queue: deque[int] = deque([root])
+        while queue:
+            atom_i = queue.popleft()
+            for atom_j in adjacency.get(atom_i, ()):
+                if atom_j in unwrapped_z or atom_j not in coordinates:
+                    continue
+                delta = coordinates[atom_j][2] - coordinates[atom_i][2]
+                delta -= round(delta / box[2]) * box[2]
+                unwrapped_z[atom_j] = unwrapped_z[atom_i] + delta
+                queue.append(atom_j)
+    bonded_image_changed = any(
+        abs(z_value - coordinates[atom_id][2]) > 5.0e-4
+        for atom_id, z_value in unwrapped_z.items()
+    )
+    changed = box_floor_changed or bonded_image_changed
+    if changed:
+        margin_nm = 0.15
+        z_min = min(unwrapped_z.values())
+        z_max = max(unwrapped_z.values())
+        shift = margin_nm - z_min
+        required_z = z_max - z_min + 2.0 * margin_nm
+        restored[2] = max(floor[2], required_z)
+        for atom_id, z_value in unwrapped_z.items():
+            new_z = z_value + shift
+            if abs(z_value - coordinates[atom_id][2]) > 0.5 * box[2]:
+                image_shifted_atom_count += 1
+            if abs(new_z - coordinates[atom_id][2]) > 5.0e-4:
+                coordinate_updated_atom_count += 1
+            line_index = line_indices[atom_id]
+            line = lines[line_index]
+            lines[line_index] = line[:36] + f"{new_z:8.3f}" + line[44:]
+            coordinates[atom_id][2] = new_z
+        maximum_bond_distance_nm = 0.0
+        for atom_i, atom_j in bonds:
+            if atom_i not in coordinates or atom_j not in coordinates:
+                continue
+            delta = []
+            for axis in range(3):
+                value = coordinates[atom_i][axis] - coordinates[atom_j][axis]
+                if axis < 2:
+                    value -= round(value / restored[axis]) * restored[axis]
+                delta.append(value)
+            maximum_bond_distance_nm = max(
+                maximum_bond_distance_nm,
+                sum(value * value for value in delta) ** 0.5,
+            )
+        output_name = f"{label}_box_restored.gro"
+        lines[-1] = "".join(f"{value:10.5f}" for value in restored)
+        (workdir / output_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output_name, {
+        "source_gro": gro_name,
+        "floor_source_gro": floor_gro_name,
+        "input_box_nm": box,
+        "floor_box_nm": floor,
+        "output_box_nm": restored,
+        "changed": changed,
+        "box_floor_changed": box_floor_changed,
+        "bonded_image_changed": bonded_image_changed,
+        "bonded_image_shifted_atom_count": image_shifted_atom_count,
+        "coordinate_updated_atom_count": coordinate_updated_atom_count,
+        "maximum_bond_distance_after_restore_nm": maximum_bond_distance_nm,
+        "output_gro": output_name,
+        "reason": (
+            "The shared membrane cleanup may contract z to the atomic span for "
+            "LAMMPS. Bonded images are unwrapped in that periodic box before "
+            "restoring at least the original packed box for GROMACS PME."
+        ),
+    }
+
+
+def _em_force_ok(summary: dict[str, Any]) -> bool:
+    return bool(summary.get("lbfgs_ok") or summary.get("steep_ok"))
+
+
+def _geometry_acceptance(qc: dict[str, Any] | None) -> dict[str, Any]:
+    bond = qc.get("bond", {}) if qc else {}
+    detect = qc.get("detect", {}) if qc else {}
+    angle = qc.get("angle", {}) if qc else {}
+    planarity = qc.get("planarity", {}) if qc else {}
+    return {
+        "missing_params": bond.get("missing_param_count"),
+        "bond_fail_count": bond.get("fail_count"),
+        "piercing_count": detect.get("piercing_count"),
+        "angle_missing_params": angle.get("missing_params"),
+        "angle_fail_count": angle.get("fail_count"),
+        "planarity_failure_count": planarity.get("failure_count"),
+    }
+
+
+def _core_geometry_accepted(qc: dict[str, Any] | None) -> bool:
+    """Hard local gates; finite-stiffness improper deviations remain warnings."""
+    if not qc:
+        return False
+    bond = qc.get("bond", {})
+    detect = qc.get("detect", {})
+    angle = qc.get("angle", {})
+    return bool(
+        int(bond.get("missing_param_count", -1)) == 0
+        and int(bond.get("fail_count", -1)) == 0
+        and int(detect.get("piercing_count", -1)) == 0
+        and int(angle.get("missing_params", -1)) == 0
+        and int(angle.get("fail_count", -1)) == 0
+    )
+
+
+def _push_piercing_bonds_outward(
+    workdir: Path,
+    gro_name: str,
+    prefix: str,
+    jobs: int,
+) -> tuple[str, dict[str, Any]]:
+    out_gro = f"{prefix}_pushbond.gro"
+    summary_json = f"{prefix}_pushbond.json"
+    command = [
+        sys.executable,
+        str(PROJECT_ROOT / "pe_cc_smoke" / "experimental_push_piercing_bonds_outward.py"),
+        "--workdir",
+        ".",
+        "--gro",
+        gro_name,
+        "--top",
+        "topol.top",
+        "--out",
+        out_gro,
+        "--summary",
+        summary_json,
+        "--auto-rings",
+        "--bond-scope",
+        "all",
+        "--long-bond-a",
+        "2.0",
+        "--min-segment-t",
+        "0.15",
+        "--max-segment-t",
+        "0.85",
+        "--edge-tol-a",
+        "0.03",
+        "--jobs",
+        str(jobs),
+        "--rounds",
+        "8",
+        "--max-events",
+        "50",
+        "--edge-clearance-a",
+        "4.0",
+        "--max-step-a",
+        "4.0",
+        "--neighbor-depth",
+        "5",
+        "--decay",
+        "0.75",
+        "--rigid-resnames",
+        "XLK",
+    ]
+    rc = _run_logged(command, workdir, workdir / f"{prefix}_pushbond.stdout")
+    summary = (
+        _read_json(workdir / summary_json)
+        if (workdir / summary_json).is_file()
+        else {"missing_summary": summary_json}
+    )
+    summary.update(
+        {
+            "command": command,
+            "returncode": rc,
+            "out_gro": out_gro,
+        }
+    )
+    return out_gro, summary
+
+
+def _run_force_fallback(
+    workdir: Path,
+    start_gro: str,
+    prefix: str,
+    *,
+    gmx_executable: str,
+    jobs: int,
+    ntomp: int,
+    request_gpu: bool,
+    lammps_command: str | None,
+    mpiexec_command: str,
+    pbc_dimensions: str = "xy",
+    target_box_height_nm: float | None = None,
+) -> dict[str, Any]:
+    """Recover cases where geometry is clean but true-force EM remains too high."""
+    steps: list[dict[str, Any]] = []
+    steep_gro, steep_em = _run_steep(
+        workdir,
+        start_gro,
+        f"{prefix}_steep_fallback1",
+        gmx_executable,
+        ntomp,
+        request_gpu,
+        mdp_text=(
+            _fixed_z_em_mdp(integrator="steep")
+            if target_box_height_nm is not None
+            else None
+        ),
+    )
+    steep_qc = _qc(workdir, steep_gro, f"{prefix}_steep_fallback1_qc", jobs) if (workdir / steep_gro).is_file() else None
+    steps.append(
+        {
+            "kind": "steep_fallback",
+            "input_gro": start_gro,
+            "output_gro": steep_gro,
+            "em": steep_em,
+            "qc": steep_qc,
+            "accepted": _em_force_ok(steep_em) and _core_geometry_accepted(steep_qc),
+        }
+    )
+    if steps[-1]["accepted"]:
+        return {
+            "accepted": True,
+            "final_em_gro": steep_gro,
+            "final_em": steep_em,
+            "final_qc": steep_qc,
+            "steps": steps,
+        }
+    if steep_qc is None:
+        return {"accepted": False, "steps": steps}
+
+    detect = steep_qc.get("detect", {})
+    if int(detect.get("piercing_count", 0)) <= 0:
+        return {"accepted": False, "steps": steps}
+
+    push_gro, push_summary = _push_piercing_bonds_outward(
+        workdir,
+        steep_gro,
+        f"{prefix}_steep_fallback2",
+        jobs,
+    )
+    push_qc = _qc(workdir, push_gro, f"{prefix}_steep_fallback2_pushbond_qc", jobs)
+    steps.append(
+        {
+            "kind": "push_piercing_bond_fragment",
+            "input_gro": steep_gro,
+            "output_gro": push_gro,
+            "summary": push_summary,
+            "qc": push_qc,
+            "accepted": _core_geometry_accepted(push_qc),
+        }
+    )
+
+    soft_gro, soft_qc, repair = _repair_to_pre_em_clean(
+        workdir,
+        push_gro,
+        push_qc,
+        f"{prefix}_steep_fallback3",
+        jobs,
+        ntomp,
+        lammps_command,
+        mpiexec_command,
+        pbc_dimensions,
+        target_box_height_nm,
+    )
+    steps.append(
+        {
+            "kind": "soft_repair_after_pushbond",
+            "input_gro": push_gro,
+            "output_gro": soft_gro,
+            "qc": soft_qc,
+            "repair_attempts": repair,
+            "accepted": _core_geometry_accepted(soft_qc),
+        }
+    )
+    if not _core_geometry_accepted(soft_qc):
+        return {"accepted": False, "steps": steps}
+
+    final_steep_gro, final_steep_em = _run_steep(
+        workdir,
+        soft_gro,
+        f"{prefix}_steep_fallback4",
+        gmx_executable,
+        ntomp,
+        request_gpu,
+        mdp_text=(
+            _fixed_z_em_mdp(integrator="steep")
+            if target_box_height_nm is not None
+            else None
+        ),
+    )
+    final_steep_qc = (
+        _qc(workdir, final_steep_gro, f"{prefix}_steep_fallback4_qc", jobs)
+        if (workdir / final_steep_gro).is_file()
+        else None
+    )
+    accepted = _em_force_ok(final_steep_em) and _core_geometry_accepted(final_steep_qc)
+    steps.append(
+        {
+            "kind": "final_steep_after_soft_repair",
+            "input_gro": soft_gro,
+            "output_gro": final_steep_gro,
+            "em": final_steep_em,
+            "qc": final_steep_qc,
+            "accepted": accepted,
+        }
+    )
+    return {
+        "accepted": accepted,
+        "final_em_gro": final_steep_gro,
+        "final_em": final_steep_em,
+        "final_qc": final_steep_qc,
+        "steps": steps,
+    }
+
+
+def _run_residual_geometry_fallback(
+    workdir: Path,
+    start_gro: str,
+    start_qc: dict[str, Any],
+    prefix: str,
+    *,
+    gmx_executable: str,
+    jobs: int,
+    ntomp: int,
+    request_gpu: bool,
+    lammps_command: str | None,
+    mpiexec_command: str,
+    pbc_dimensions: str = "xy",
+    target_box_height_nm: float | None = None,
+) -> dict[str, Any]:
+    """Final fallback for a small persistent piercing/bond cluster after EM."""
+    steps: list[dict[str, Any]] = [
+        {
+            "kind": "residual_start",
+            "input_gro": start_gro,
+            "qc": start_qc,
+            "accepted": _core_geometry_accepted(start_qc),
+        }
+    ]
+    push_gro, push_summary = _push_piercing_bonds_outward(
+        workdir,
+        start_gro,
+        f"{prefix}_residual_fallback1",
+        jobs,
+    )
+    push_qc = _qc(workdir, push_gro, f"{prefix}_residual_fallback1_pushbond_qc", jobs)
+    steps.append(
+        {
+            "kind": "strong_push_piercing_bond_fragment",
+            "input_gro": start_gro,
+            "output_gro": push_gro,
+            "summary": push_summary,
+            "qc": push_qc,
+            "accepted": _core_geometry_accepted(push_qc),
+        }
+    )
+    soft_gro, soft_qc, repair = _repair_to_pre_em_clean(
+        workdir,
+        push_gro,
+        push_qc,
+        f"{prefix}_residual_fallback2",
+        jobs,
+        ntomp,
+        lammps_command,
+        mpiexec_command,
+        pbc_dimensions,
+        target_box_height_nm,
+    )
+    steps.append(
+        {
+            "kind": "soft_repair_after_strong_pushbond",
+            "input_gro": push_gro,
+            "output_gro": soft_gro,
+            "qc": soft_qc,
+            "repair_attempts": repair,
+            "accepted": _core_geometry_accepted(soft_qc),
+        }
+    )
+    if not _core_geometry_accepted(soft_qc):
+        return {"accepted": False, "steps": steps}
+
+    final_steep_gro, final_steep_em = _run_steep(
+        workdir,
+        soft_gro,
+        f"{prefix}_residual_fallback3",
+        gmx_executable,
+        ntomp,
+        request_gpu,
+        mdp_text=(
+            _fixed_z_em_mdp(integrator="steep")
+            if target_box_height_nm is not None
+            else None
+        ),
+    )
+    final_steep_qc = (
+        _qc(workdir, final_steep_gro, f"{prefix}_residual_fallback3_qc", jobs)
+        if (workdir / final_steep_gro).is_file()
+        else None
+    )
+    accepted = _em_force_ok(final_steep_em) and _core_geometry_accepted(final_steep_qc)
+    steps.append(
+        {
+            "kind": "final_steep_after_residual_soft_repair",
+            "input_gro": soft_gro,
+            "output_gro": final_steep_gro,
+            "em": final_steep_em,
+            "qc": final_steep_qc,
+            "accepted": accepted,
+        }
+    )
+    return {
+        "accepted": accepted,
+        "final_em_gro": final_steep_gro,
+        "final_em": final_steep_em,
+        "final_qc": final_steep_qc,
+        "steps": steps,
+    }
+
+
+def run_copolymer_cleanup(
+    package_dir: Path,
+    *,
+    gmx_executable: str = "gmx",
+    jobs: int = 32,
+    ntomp: int = 8,
+    request_gpu: bool = True,
+    lammps_command: str | None = None,
+    mpiexec_command: str = "mpiexec",
+    lammps_acceleration: str = "auto",
+    lammps_gpu_id: int = 0,
+    max_em_attempts: int = 5,
+    profile: str = "post_crosslink_product",
+    pbc_dimensions: str = "xy",
+    target_box_height_nm: float | None = None,
+) -> dict[str, Any]:
+    package_dir = package_dir.resolve()
+    packing = json.loads((package_dir / "packing_audit.json").read_text(encoding="utf-8"))
+    workdir = Path(packing["target_dir"])
+    topology_audit = _read_json(package_dir / "copolymer_topology_audit.json")
+    if not topology_audit.get("success"):
+        raise ValueError("Minimal/full pdb2gmx and runtime topology gates have not passed")
+    if pbc_dimensions == "xyz" and target_box_height_nm is not None:
+        raise ValueError("A fixed nonperiodic z height is not valid for periodic xyz cleanup")
+
+    if pbc_dimensions == "xyz":
+        formal_start_gro = "conf.gro"
+        formal_make_dry = {
+            "created_at": utc_timestamp(),
+            "phase": "formal_make_dry_precleanup",
+            "success": True,
+            "executed": False,
+            "skipped": True,
+            "reason": (
+                "Periodic 3D bulk cleanup has no z walls or slab-only xy-NPT "
+                "precleanup; it starts from the fully periodic topology source."
+            ),
+        }
+    else:
+        formal_start_gro, formal_make_dry = _run_formal_make_dry_precleanup(
+            package_dir,
+            workdir,
+            system=str(topology_audit.get("system") or "CrossParGen"),
+            lammps_command=lammps_command,
+            mpiexec_command=mpiexec_command,
+            lammps_acceleration=lammps_acceleration,
+            lammps_gpu_id=lammps_gpu_id,
+            target_box_height_nm=target_box_height_nm,
+        )
+    initial_qc = _qc(workdir, formal_start_gro, "cleanup_initial", jobs)
+    pre_em_gro = formal_start_gro
+    pre_em_qc = initial_qc
+    repair_attempts: list[dict[str, Any]] = []
+    if not _core_geometry_accepted(initial_qc):
+        pre_em_gro, pre_em_qc, repair_attempts = _repair_to_pre_em_clean(
+            workdir,
+            formal_start_gro,
+            initial_qc,
+            "cleanup_repair",
+            jobs,
+            ntomp,
+            lammps_command,
+            mpiexec_command,
+            pbc_dimensions,
+            target_box_height_nm,
+        )
+    if pbc_dimensions == "xyz":
+        box_restore_audit = {
+            "changed": False,
+            "skipped": True,
+            "reason": "No slab z-floor restoration in periodic 3D bulk mode.",
+        }
+    else:
+        pre_em_gro, box_restore_audit = _restore_box_floor(
+            workdir,
+            pre_em_gro,
+            "conf.gro",
+            "cleanup_pre_em",
+            fixed_z_nm=target_box_height_nm,
+        )
+
+    em_attempts: list[dict[str, Any]] = []
+    current_gro = pre_em_gro
+    final_qc: dict[str, Any] | None = None
+    final_em: dict[str, Any] = {}
+    final_em_gro = ""
+    for attempt in range(1, max_em_attempts + 1):
+        prefix = "final_lbfgs" if attempt == 1 else f"final_lbfgs_retry{attempt - 1}"
+        final_em_gro, final_em = _run_lbfgs(
+            workdir,
+            current_gro,
+            prefix,
+            gmx_executable,
+            ntomp,
+            request_gpu,
+            mdp_text=(
+                _fixed_z_em_mdp(integrator="l-bfgs")
+                if target_box_height_nm is not None
+                else None
+            ),
+        )
+        if (workdir / final_em_gro).is_file():
+            final_qc = _qc(workdir, final_em_gro, f"{prefix}_qc", jobs)
+        accepted_attempt = _em_force_ok(final_em) and _core_geometry_accepted(final_qc)
+        steep_fallback: dict[str, Any] | None = None
+        if not accepted_attempt and (
+            final_qc is None or int(final_em.get("mdrun_returncode") or 0) != 0
+        ):
+            steep_gro, steep_em = _run_steep(
+                workdir,
+                current_gro,
+                f"{prefix}_steep_fallback",
+                gmx_executable,
+                ntomp,
+                request_gpu,
+                mdp_text=(
+                    _fixed_z_em_mdp(integrator="steep")
+                    if target_box_height_nm is not None
+                    else None
+                ),
+            )
+            steep_qc = (
+                _qc(workdir, steep_gro, f"{prefix}_steep_fallback_qc", jobs)
+                if (workdir / steep_gro).is_file()
+                else None
+            )
+            steep_fallback = {
+                "trigger": "lbfgs_mdrun_failed_or_no_final_qc",
+                "input_gro": current_gro,
+                "output_gro": steep_gro,
+                "em": steep_em,
+                "qc": steep_qc,
+                "accepted": _em_force_ok(steep_em)
+                and _core_geometry_accepted(steep_qc),
+            }
+            if steep_fallback["accepted"]:
+                final_em_gro = steep_gro
+                final_em = steep_em
+                final_qc = steep_qc
+                accepted_attempt = True
+        force_fallback: dict[str, Any] | None = None
+        if (
+            not accepted_attempt
+            and final_qc is not None
+            and _core_geometry_accepted(final_qc)
+        ):
+            force_fallback = _run_force_fallback(
+                workdir,
+                final_em_gro,
+                prefix,
+                gmx_executable=gmx_executable,
+                jobs=jobs,
+                ntomp=ntomp,
+                request_gpu=request_gpu,
+                lammps_command=lammps_command,
+                mpiexec_command=mpiexec_command,
+                pbc_dimensions=pbc_dimensions,
+                target_box_height_nm=target_box_height_nm,
+            )
+            if force_fallback.get("accepted"):
+                final_em_gro = force_fallback["final_em_gro"]
+                final_em = force_fallback["final_em"]
+                final_qc = force_fallback["final_qc"]
+                accepted_attempt = True
+        residual_fallback: dict[str, Any] | None = None
+        if (
+            not accepted_attempt
+            and final_qc is not None
+            and attempt >= max_em_attempts
+        ):
+            residual = _geometry_acceptance(final_qc)
+            piercing_count = int(residual.get("piercing_count") or 0)
+            bond_fail_count = int(residual.get("bond_fail_count") or 0)
+            angle_fail_count = int(residual.get("angle_fail_count") or 0)
+            if (
+                0 < piercing_count <= 20
+                and bond_fail_count <= 80
+                and angle_fail_count <= 20
+            ):
+                residual_fallback = _run_residual_geometry_fallback(
+                    workdir,
+                    final_em_gro,
+                    final_qc,
+                    prefix,
+                    gmx_executable=gmx_executable,
+                    jobs=jobs,
+                    ntomp=ntomp,
+                    request_gpu=request_gpu,
+                    lammps_command=lammps_command,
+                    mpiexec_command=mpiexec_command,
+                    pbc_dimensions=pbc_dimensions,
+                    target_box_height_nm=target_box_height_nm,
+                )
+                if residual_fallback.get("accepted"):
+                    final_em_gro = residual_fallback["final_em_gro"]
+                    final_em = residual_fallback["final_em"]
+                    final_qc = residual_fallback["final_qc"]
+                    accepted_attempt = True
+        em_attempts.append(
+            {
+                "attempt": attempt,
+                "input_gro": current_gro,
+                "output_gro": final_em_gro,
+                "em": final_em,
+                "qc": final_qc,
+                "steep_fallback": steep_fallback,
+                "force_fallback": force_fallback,
+                "residual_geometry_fallback": residual_fallback,
+                "accepted": accepted_attempt,
+            }
+        )
+        if accepted_attempt or final_qc is None or attempt >= max_em_attempts:
+            break
+        current_gro, _repaired_qc, recovery = _repair_to_pre_em_clean(
+            workdir,
+            final_em_gro,
+            final_qc,
+            f"cleanup_em_retry{attempt}",
+            jobs,
+            ntomp,
+            lammps_command,
+            mpiexec_command,
+            pbc_dimensions,
+            target_box_height_nm,
+        )
+        if pbc_dimensions == "xyz" and attempt == 1:
+            current_gro, _bulk_npt_qc, bulk_npt = (
+                _run_bulk3d_soft_npt_after_clean(
+                    workdir,
+                    current_gro,
+                    "cleanup_after_first_lbfgs_bulk_soft_npt",
+                    jobs,
+                    ntomp,
+                    lammps_command=lammps_command,
+                    mpiexec_command=mpiexec_command,
+                    run_steps=100000,
+                )
+            )
+            recovery.append({"bulk3d_collective_stress_recovery": bulk_npt})
+        if pbc_dimensions == "xyz":
+            recovery_box_audit = {
+                "changed": False,
+                "skipped": True,
+                "reason": "No slab z-floor restoration in periodic 3D bulk mode.",
+            }
+        else:
+            current_gro, recovery_box_audit = _restore_box_floor(
+                workdir,
+                current_gro,
+                "conf.gro",
+                f"cleanup_em_retry{attempt}",
+                fixed_z_nm=target_box_height_nm,
+            )
+        recovery.append({"box_restore": recovery_box_audit})
+        repair_attempts.extend(recovery)
+
+    final_bond = final_qc.get("bond", {}) if final_qc else {}
+    final_detect = final_qc.get("detect", {}) if final_qc else {}
+    final_angle = final_qc.get("angle", {}) if final_qc else {}
+    final_planarity = final_qc.get("planarity", {}) if final_qc else {}
+    accepted = (
+        _em_force_ok(final_em)
+        and final_em.get("maximum_force") is not None
+        and float(final_em["maximum_force"]) < 500.0
+        and int(final_bond.get("missing_param_count", -1)) == 0
+        and int(final_bond.get("fail_count", -1)) == 0
+        and int(final_detect.get("piercing_count", -1)) == 0
+        and int(final_angle.get("missing_params", -1)) == 0
+        and int(final_angle.get("fail_count", -1)) == 0
+    )
+    summary = {
+        "created_at": utc_timestamp(),
+        "phase": f"{packing['target_label']}_latest_cleanup_loop",
+        "cleanup_profile": profile,
+        "pbc_dimensions": pbc_dimensions,
+        "target_box_height_nm": target_box_height_nm,
+        "fixed_z_box_policy_version": (
+            FIXED_Z_BOX_POLICY_VERSION if target_box_height_nm is not None else None
+        ),
+        "accepted": accepted,
+        "algorithm": [
+            (
+                "fully periodic xyz cleanup without slab walls"
+                if pbc_dimensions == "xyz"
+                else "required InterMol make_dry profile: accelerator-audited LAMMPS soft, z walls, 1000 K xy-NPT 200 ps"
+            ),
+            "bond/angle/all-bonds-piercing hard QC plus audited local-improper deviations",
+            "conditional geometric repair",
+            "conditional InterMol-backed LAMMPS soft cleanup",
+            "guided recovery for residual diagnosed defects",
+            "unconstrained 3D GROMACS L-BFGS ordinary EM",
+            "final bond/angle/all-bonds-piercing/force hard QC plus local-improper audit",
+        ],
+        "reference_50_of_50": str(
+            PROJECT_ROOT
+            / "xlink50_pushout_intermol_20260711"
+            / "pushring_lammps50_fix11149_guided_v4_repaired_from_baseline_summary_all50_audit.json"
+        ),
+        "start_gro": "conf.gro",
+        "formal_make_dry_precleanup": formal_make_dry,
+        "post_make_dry_start_gro": formal_start_gro,
+        "lammps_command": lammps_command or "auto",
+        "mpiexec_command": mpiexec_command,
+        "lammps_acceleration_requested": lammps_acceleration,
+        "lammps_gpu_id": lammps_gpu_id,
+        "max_em_attempts": max_em_attempts,
+        "initial_qc": initial_qc,
+        "soft_stage_executed": bool(repair_attempts),
+        "soft_stage_skip_reason": (
+            "initial bond/angle/piercing hard QC was clean"
+            if not repair_attempts
+            else None
+        ),
+        "repair_attempts": repair_attempts,
+        "pre_em_gro": pre_em_gro,
+        "pre_em_qc": pre_em_qc,
+        "pre_em_box_restore": box_restore_audit,
+        "em_attempts": em_attempts,
+        "final_em_gro": final_em_gro,
+        "final_em": final_em,
+        "final_qc": final_qc,
+        "acceptance": {
+            "missing_params": final_bond.get("missing_param_count"),
+            "bond_fail_count": final_bond.get("fail_count"),
+            "piercing_count": final_detect.get("piercing_count"),
+            "angle_missing_params": final_angle.get("missing_params"),
+            "angle_warn_count": final_angle.get("warn_count"),
+            "angle_fail_count": final_angle.get("fail_count"),
+            "angle_max_abs_delta_deg": final_angle.get("max_abs_delta_deg"),
+            "planarity_failure_count": final_planarity.get("failure_count"),
+            "planarity_max_out_of_plane_A": final_planarity.get(
+                "maximum_out_of_plane_distance_A"
+            ),
+            "Fmax": final_em.get("maximum_force"),
+            "Fmax_limit": 500.0,
+            "optimization_target_Fmax": 100.0,
+        },
+    }
+    write_json(package_dir / "cleanup_loop_audit.json", summary)
+    _write_cleanup_csv(package_dir / "cleanup_loop_summary.csv", summary)
+    final_record = {
+        "created_at": utc_timestamp(),
+        "accepted": accepted,
+        "final_structure": str(workdir / final_em_gro),
+        **summary["acceptance"],
+        "lbfgs_ok": final_em.get("lbfgs_ok"),
+        "gpu_requested": final_em.get("gpu_requested"),
+        "gpu_used": final_em.get("gpu_used"),
+        "cleanup_audit": str(package_dir / "cleanup_loop_audit.json"),
+    }
+    write_json(package_dir / "final_qc.json", final_record)
+    return summary

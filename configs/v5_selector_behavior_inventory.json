@@ -1,0 +1,43 @@
+{
+  "reference": "Algorithms_for_building_2D_membrane/xlink_full_pipeline_v5.py",
+  "reference_sha256": "9b3dd7bf61263be7a935c9c1d9f19f5fe15b9a78b9c5f3d20216ec7cd697a7a4",
+  "rule_families": [
+    "configurable-dimensional MIC candidate generation",
+    "inter-chain candidates and endpoint uniqueness",
+    "per-chain-pair candidate-pool protection",
+    "exact balanced chain endpoint quotas",
+    "selected-site minimum sequence separation",
+    "chain sequence-bin balance and optional caps",
+    "xy crosslink-midpoint bins and optional caps",
+    "membrane-relative quantile-based z framing",
+    "z midpoint bins and optional lower/upper bounds",
+    "availability-aware endpoint-z targets and caps",
+    "chain-pair count caps, coverage and partner degree",
+    "local crosslink-center spacing and clustering",
+    "distance and distribution scoring",
+    "deficit-first chain-driven search",
+    "randomized hard-quota trials",
+    "z-balanced candidate-pool augmentation",
+    "targeted tail repair and local rebuilding",
+    "strict topology and optional matching fallback policies",
+    "early infeasibility checks",
+    "refusal of quota-breaking partial selections",
+    "selection and balance audit reports"
+  ],
+  "non_selector_requirements": [
+    "reaction-local-environment validation",
+    "collision-free atom and residue mapping",
+    "endpoint intended-target and wrong-target checks",
+    "periodic-image preparation for pdb2gmx",
+    "exact special-bond topology validation",
+    "counterion insertion",
+    "multi-trial prescreen, ranking and retry orchestration"
+  ],
+  "legacy_chemistry_not_generic": [
+    "2R/N2 eligibility",
+    "2R deletion",
+    "2CU/2CD neighbor renaming",
+    "four-ended 2C5 replacement",
+    "C01-C04 endpoint naming"
+  ]
+}

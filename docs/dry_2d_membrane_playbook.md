@@ -1,0 +1,328 @@
+# CrossParGen dry 2D crosslinked membrane playbook
+
+## Status and scope
+
+This document records the end-to-end procedure validated for system181 on
+2026-08-20. It is the implementation baseline for dry 2D crosslinked membrane
+construction in CrossParGen. The chemistry-independent sequence is established, but
+portability must still be demonstrated explicitly on systems 271 and 361.
+
+Validated system181 target:
+
+- 10 polymer chains;
+- 150 CUs per chain;
+- 120 bifunctional crosslinkers;
+- 240 cationic branch-linker endpoints in the polymer network;
+- 240 chloride counterions;
+- xy-periodic dry membrane with no z-periodic crosslinking.
+
+## Non-negotiable invariants
+
+1. Chemistry is prepared before membrane construction. RTP, atom types,
+   bonded parameters, impropers, residue states, specbond rules, and charges
+   must pass their own audits first.
+2. PolyConf residue PDB atom names and port names must match the corresponding
+   RTP definitions. Port naming must remain chemistry-independent, such as
+   `CPL/CPR`, `NPL/NPR`, and `OPL/OPR`.
+3. Polymer insertion must reject any placement with an atom below the lower z
+   boundary or above the upper z boundary. xy periodicity does not permit z
+   wrapping during dry-film construction.
+4. Counterions are added after crosslink topology construction, not while the
+   uncrosslinked source film is being built.
+5. Crosslink selection is xy-periodic only. A short distance through z PBC is
+   never a valid membrane crosslink.
+6. Software termination is not evidence of a valid structure. Every stage is
+   followed by explicit topology and geometry gates.
+7. The final simulation structure uses membrane-consistent bonded z images.
+   An xy-unwrapped copy is for visualization only.
+
+## Validated construction sequence
+
+### 1. Generate the chemistry package
+
+Use CrossParGen chemical input to generate and audit:
+
+- start, normal, branch/product, and end residue states;
+- atom typing from complete CRU-neighborhood models;
+- RESP charges from CU/state-level capped models;
+- RTP, HDB when needed, force-field files, and specbond rules;
+- internal and cross-residue improper assignments;
+- exact residue and total-charge accounting.
+
+Foyer supplies atom types. Exact GROMACS atom-type rows supply GROMACS bonded
+classes, and the GROMACS force-field files supply bonded parameters. Generated
+assignments using native GROMACS parameters are not provisional overlays.
+
+### 2. Build PolyConf-compatible CU templates
+
+Generate residue PDB templates with real atoms and explicit continuation port
+atoms. Chemically equivalent CU states use one template and one RTP definition,
+even when they occupy several equivalent positions in a CRU. The template must
+not encode system-specific names such as `VP` when a generic state name is
+available.
+
+### 3. Build and insert uncrosslinked chains
+
+Use PolyConf to construct each polymer chain, then use the strict insertion
+logic to place all chains in the dry membrane box. Required checks are:
+
+- exact chain count and CU count;
+- PDB/RTP atom-name set equality;
+- topology-coordinate atom-order agreement after `pdb2gmx`;
+- no atom outside the box;
+- no z-crossing bonded segment;
+- exact uncrosslinked topology and charge.
+
+### 4. Perform first dry relaxation
+
+Run GROMACS EM followed by the established long dry annealing schedule. The
+relaxed uncrosslinked film, not the raw packed box, is the source for crosslink
+selection. For system181 the validated source was the 11 ns annealed film.
+
+### 5. Select a balanced 2D crosslink network
+
+Retain the complete v5 selector requirements rather than reducing selection to
+nearest distance. The selector must enforce and audit:
+
+- xy minimum-image distance only;
+- no z-periodic crosslink;
+- unique endpoints;
+- preferential interchain linking;
+- exact per-chain endpoint quotas;
+- chain-pair diversity and coverage;
+- local and global z balance;
+- xy and z spatial-bin balance;
+- sequence-bin limits and minimum sequence separation;
+- deterministic output for a fixed seed.
+
+For the validated system181 candidate, all 10 chains had 24 endpoints,
+`chain_endpoint_cv=0`, all 45 chain pairs were represented,
+`min_partner_degree=9`, and `chain_pair_max=4`.
+
+### 6. Apply the reaction and build topology
+
+For each selected pair:
+
+1. change both precursor residues to the post-reaction branch state;
+2. place the two crosslinker attachment atoms near the two branch attachment
+   atoms using the real physical coordinates;
+3. temporarily adjust recognition images only when needed by `pdb2gmx`;
+4. run `pdb2gmx` with the generated specbond rules;
+5. restore the physical insertion coordinates in topology order;
+6. append graph-derived cross-special-bond impropers;
+7. check every expected special bond and improper;
+8. add the exact number of counterions required by the network charge;
+9. run `grompp` and parameter-completeness gates.
+
+System181 contains 120 `XLK`, 240 `B01`, 240 special bonds, and 240 chloride
+ions. Decimal charge summation gives polymer charge `+240.000 e` and complete
+system charge exactly `0.000 e`.
+
+### 7. Run make_dry-style InterMol/LAMMPS cleanup
+
+InterMol must read both the GROMACS coordinates and complete topology. Reuse
+its generated bonded styles and parameters; do not reproduce the bonded force
+field manually in LAMMPS.
+
+The validated membrane profile uses:
+
+- InterMol bonded parameters with LAMMPS `pair_style soft`;
+- automatic accelerator selection: one MPI rank with `soft/gpu` or `soft/kk`
+  on a supported NVIDIA build, otherwise 8 CPU/OpenMPI ranks;
+- `units real` and `atom_style full`;
+- InterMol-derived bond, angle, dihedral, and special-bond styles;
+- `pair_style soft 1.0` and amplitude 5.0;
+- z walls;
+- initial CG minimization;
+- 1000 K, xy-coupled NPT for 200 ps with a 1 fs timestep;
+- final CG minimization.
+
+Out-of-box coordinates from periodic x/y representations are diagnostic at
+LAMMPS `read_data` time. Extreme MIC bonded distances are the hard
+communication gate. LAMMPS must finish with no lost atoms, missing bond atoms,
+nonnumeric values, or dangerous neighbor builds.
+
+The accelerator choice, executable capability probe, effective rank count,
+and any automatic GPU-to-CPU runtime fallback are recorded in
+`lammps_stage_audit.json`.
+
+### 8. Run residual CrossParGen geometry repair
+
+The long soft-NPT profile can still leave local defects. Run the established
+CrossParGen loop:
+
+```text
+all-bond piercing and parameter-aware bond QC
+-> push pierced ring / local bonded repair
+-> bonded-image repair
+-> short InterMol/LAMMPS soft relaxation
+-> ordinary GROMACS EM
+-> repeat only if hard geometry defects remain
+```
+
+Piercing detection includes every covalent bond, including C-H bonds. LAMMPS
+soft relaxation is expected to repair temporary bond strain introduced by a
+geometric ring move.
+
+### 9. Restore 2D bonded images
+
+The generic cleanup loop can temporarily use xyz periodicity. Before accepting
+a membrane result:
+
+- unwrap every bonded component consistently along z;
+- restore at least the original membrane z extent;
+- recenter the slab;
+- confirm no direct z-crossing bond and no out-of-box atom;
+- run the final GROMACS EM with `pbc=xy` and z walls.
+
+Skipping this step can produce a numerically valid xyz-periodic structure that
+is visually and physically wrong for a 2D membrane.
+
+Bonded-image detection must run even when the temporary cleanup box is equal
+to or larger than the original membrane box. Box contraction is not a valid
+proxy for image wrapping. Rebuild z coordinates by traversing the topology
+graph with minimum-image z bond vectors, then validate bonds with xy minimum
+images and direct z distances. Using z minimum images in this final check would
+hide the exact defect this stage is intended to remove.
+
+### 10. Apply final hard gates
+
+The final structure is accepted only when all conditions pass:
+
+- missing bond and angle parameters = 0;
+- missing expected special bonds and impropers = 0;
+- bond failures = 0;
+- angle failures = 0;
+- all-bond ring piercings = 0;
+- GROMACS `Fmax < 500 kJ mol-1 nm-1`;
+- z-crossing bonds = 0;
+- out-of-box atoms = 0;
+- complete aromatic-ring planarity failures = 0;
+- exact crosslink and counterion counts;
+- after excluding free counterions, exactly one covalent connected component
+  covers every non-ion atom;
+- every bifunctional `XLK` has exactly two external covalent bonds.
+
+Run the connectivity gate on the production `final_2D_em.gro`. Generate an
+xy-unwrapped GRO only as a derived visualization artifact; never make that
+display copy an input or prerequisite for production validation.
+
+For an explicitly audited CPU-only intermediate repair, reciprocal-space
+meshes may be replaced by Coulomb/LJ cut-offs to return a soft-clean structure
+to the ordinary force-field basin. This is not acceptance evidence. The final
+`pbc=xy` EM must still use the production PME settings and pass every hard
+gate. Preserve the default/GPU repair profile unchanged.
+
+Local aromatic improper distances above 0.25 A are retained as warnings when
+all complete aromatic rings remain planar. OPLS impropers have finite
+stiffness, and steric or network strain can tilt a substituent without breaking
+the aromatic ring. Missing improper parameters and clearly folded complete
+rings remain hard failures.
+
+## Failures and lessons from system181
+
+1. Hard-coded historical residue names cannot be reused as a generalized
+   builder. Residues and attachment atoms must come from CrossParGen metadata.
+2. Matching PDB/RTP atom-name sets is necessary but not sufficient; topology
+   coordinate order must also be validated.
+3. Binary floating-point accumulation produced a false residual charge of
+   approximately `-1.24e-11 e`. Charge audits now use decimal arithmetic.
+4. The original make_dry soft-NPT stage completed normally but its first
+   GROMACS EM still had 52 bond failures and 8 piercings. Engine success alone
+   was therefore insufficient.
+5. The CrossParGen repair loop removed every bond and piercing failure, but temporary
+   xyz periodicity changed bonded z images. Explicit z-image restoration was
+   required before final membrane EM.
+6. A universal 0.25 A improper hard gate was too strict. Complete-ring
+   planarity is the chemically meaningful hard test; substituent improper
+   deviations are separately audited.
+7. QC must resolve force-field files from the actual `forcefield.itp` include,
+   not assume a local directory named `10Q5.ff`.
+8. Graph connectivity is a required post-crosslink gate. Excluding chloride,
+   system181 has one 32,360-atom connected component and no isolated atom.
+9. Parallelism is workload-dependent. Independent bond-ring geometric tests
+   benefit from multiple cores; a 32k-node connectivity BFS is faster and more
+   deterministic in one process.
+
+## System181 evidence
+
+Run directory:
+
+`runs/system181_make_dry_cleanup_20260820/formal/`
+
+Primary evidence:
+
+- `final_2D_em.gro`: accepted simulation structure;
+- `topol.top`: matching topology;
+- `final_2D_em_xy_unwrapped_visualization.gro`: visualization-only copy;
+- `final_2D_cleanup_audit.json`: consolidated hard-gate result;
+- `final_network_connectivity_audit.json`: non-ion graph connectivity;
+- `CLEANUP_REPORT.md`: concise numerical report.
+
+Final validated values:
+
+- `Fmax = 431.944 kJ mol-1 nm-1`;
+- bond failures = 0;
+- angle failures = 0;
+- all-bond piercings = 0;
+- z-crossing bonds = 0;
+- out-of-box atoms = 0;
+- complete-ring planarity failures = 0 / 1500;
+- maximum complete-ring out-of-plane distance = 0.077 A;
+- non-chloride components = 1;
+- sole component size = 32,360 / 32,360 atoms;
+- malformed or dangling XLK residues = 0 / 120.
+
+Final GRO SHA256:
+
+`b9ef314d4321df1b250b2d9ef722706de9664a7fd32ad982f6834faa1b3cb0b5`
+
+## Required portability regression
+
+Before declaring the membrane builder chemistry-general, repeat the complete
+sequence for systems 271 and 361. Do not reuse system181 residue names,
+attachment atom names, charge assumptions, or branching-index lists. Compare
+the same stage audits and require the same hard gates. Any system-specific
+exception must be represented as input metadata, not a conditional keyed by
+the system name.
+
+## Portability evidence: systems271 and 361
+
+The required regression was completed under
+`runs/dry2d_271_361_playbook_20260820/`. Both systems were newly built from
+their audited chemistry metadata and passed the same sequence and hard gates;
+historical 271/361 coordinates were not used as target starting structures.
+
+| Result | system271 | system361 |
+|---|---:|---:|
+| Crosslinks / unique endpoints | 120 / 240 | 120 / 240 |
+| Chain-pair coverage | 45 | 42 |
+| Minimum partner degree | 9 | 7 |
+| Maximum links per pair | 4 | 5 |
+| Special bonds / cross-bond impropers | 240 / 240 | 240 / 240 |
+| Polymer / neutral charge (e) | +240.000 / 0.000 | +240.000 / 0.000 |
+| Chlorides | 240 | 240 |
+| LAMMPS wall time | 0:29:43 | 0:25:29 |
+| Final Fmax (kJ mol-1 nm-1) | 492.418 | 492.801 |
+| Bond / angle / piercing failures | 0 / 0 / 0 | 0 / 0 / 0 |
+| z crossings / out-of-box atoms | 0 / 0 | 0 / 0 |
+| Complete-ring planarity failures | 0 / 1500 | 0 / 1500 |
+| Non-chloride component size | 35,210 / 35,210 | 38,060 / 38,060 |
+| Malformed or dangling XLK | 0 / 120 | 0 / 120 |
+
+System361 provides a useful rejection example: its first ordinary EM was force
+converged below 500 but still had 122 bad bonds and 20 all-bond piercings. The
+combined geometry repair was therefore necessary; force convergence alone
+would have accepted a chemically invalid structure.
+
+Production soft-NPT inputs should write rotating LAMMPS restart files. The
+current runner uses a 10,000-step interval and records the policy in JSON. If
+LAMMPS has already written a complete final data file and engine termination
+marker but the calling Python process is interrupted, use the `collect-lammps`
+stage to validate, convert, center, and audit the existing result rather than
+rerunning the trajectory. The collector must reject partial output.
+
+For checkpointed GROMACS annealing, command provenance must come from the
+stdout that actually wrote the final coordinates. An earlier attempt's command
+can remain in an append-mode `annealing.log`; selecting it would produce a
+contradictory CPU/GPU audit even though the structure is valid.
