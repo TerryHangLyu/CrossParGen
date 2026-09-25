@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import crosspargen.v5_balanced_selector as selector_module
+
 from crosspargen.crosslink_topology_gate import (
     COUNTERION_CLEARANCE_ATTEMPTS_NM,
     _restore_physical_coordinates,
@@ -360,6 +362,145 @@ def test_binary_milp_can_relax_fixed_pair_counts_when_that_subspace_is_infeasibl
     assert audit["milp_attempts"][1]["preserve_pair_counts"] is False
     assert "chain-pair count maximum" in audit["preserved_invariants"]
     assert "chain-pair counts" not in audit["preserved_invariants"]
+
+
+def test_stalled_local_refinement_switches_to_milp_without_full_iteration_budget(
+    monkeypatch,
+) -> None:
+    sites = _uniformity_sites()
+    site_by_key = {(str(row["chain_id"]), str(row["sequence_id"])): row for row in sites}
+    targets = _topology_uniformity_targets(
+        sites,
+        chain_count=2,
+        endpoints_per_chain=4,
+        eligible_branch_indices=(0, 1),
+        tolerance=0,
+    )
+    selected = [
+        (_legacy_atom(0, first), _legacy_atom(1, second), 10.0)
+        for first, second in zip((0, 2, 10, 12), (0, 2, 10, 12))
+    ]
+    candidates = [
+        {"a": atom_a, "b": atom_b, "dist": distance}
+        for atom_a, atom_b, distance in selected
+    ]
+    milp_calls: list[bool] = []
+
+    def fake_milp(
+        initial_selected,
+        _candidates,
+        *,
+        preserve_pair_counts,
+        **_kwargs,
+    ):
+        milp_calls.append(bool(preserve_pair_counts))
+        return list(initial_selected), {
+            "accepted": True,
+            "preserve_pair_counts": bool(preserve_pair_counts),
+            "final_metrics": {"accepted": True, "score": [0]},
+        }
+
+    monkeypatch.setattr(
+        selector_module,
+        "_milp_refine_topology_uniformity",
+        fake_milp,
+    )
+    refined, audit = _refine_topology_uniformity(
+        selected,
+        candidates,
+        sites=sites,
+        site_by_key=site_by_key,
+        targets=targets,
+        chain_count=2,
+        residues_per_chain=20,
+        config=V5SelectorConfig(
+            crosslinks=4,
+            min_sequence_separation=3,
+            sequence_bin_size=10,
+            xy_bins=1,
+            z_bins=1,
+            branch_quota_tolerance=0,
+            max_unlinked_sequence_run=6,
+            topology_refinement_iterations=100_000,
+            topology_refinement_restarts=3,
+            topology_refinement_stall_iterations=5,
+            topology_refinement_progress_interval=1,
+            topology_direct_milp_candidate_threshold=10_000,
+            seed=17,
+        ),
+        geometry_module=_UniformityGeometryStub,
+        box_A=[20.0, 20.0, 20.0],
+        z_frame={},
+    )
+
+    assert refined == selected
+    assert audit["accepted"] is True
+    assert audit["iterations_run"] == 5
+    assert audit["local_search_stalled"] is True
+    assert audit["switch_to_milp_reason"] == "consecutive_iterations_without_improvement"
+    assert milp_calls == [True]
+    assert any(row["event"] == "switch_to_milp" for row in audit["progress"])
+
+
+def test_system361_shape_can_switch_directly_to_verified_milp(monkeypatch) -> None:
+    sites = _uniformity_sites()
+    site_by_key = {(str(row["chain_id"]), str(row["sequence_id"])): row for row in sites}
+    targets = _topology_uniformity_targets(
+        sites,
+        chain_count=2,
+        endpoints_per_chain=4,
+        eligible_branch_indices=(0, 1),
+        tolerance=0,
+    )
+    selected = [
+        (_legacy_atom(0, first), _legacy_atom(1, second), 10.0)
+        for first, second in zip((0, 2, 10, 12), (0, 2, 10, 12))
+    ]
+    candidates = [
+        {"a": _legacy_atom(0, first), "b": _legacy_atom(1, second), "dist": 10.0}
+        for first in range(20)
+        for second in range(20)
+    ]
+
+    def fake_milp(initial_selected, _candidates, **kwargs):
+        return list(initial_selected), {
+            "accepted": True,
+            "preserve_pair_counts": kwargs["preserve_pair_counts"],
+            "final_metrics": {"accepted": True, "score": [0]},
+        }
+
+    monkeypatch.setattr(
+        selector_module,
+        "_milp_refine_topology_uniformity",
+        fake_milp,
+    )
+    _refined, audit = _refine_topology_uniformity(
+        selected,
+        candidates,
+        sites=sites,
+        site_by_key=site_by_key,
+        targets=targets,
+        chain_count=2,
+        residues_per_chain=20,
+        config=V5SelectorConfig(
+            crosslinks=4,
+            branch_quota_tolerance=0,
+            max_unlinked_sequence_run=6,
+            xy_bins=1,
+            z_bins=1,
+            topology_direct_milp_candidate_threshold=400,
+            topology_direct_milp_global_violation_threshold=1,
+            seed=17,
+        ),
+        geometry_module=_UniformityGeometryStub,
+        box_A=[20.0, 20.0, 20.0],
+        z_frame={},
+    )
+
+    assert audit["accepted"] is True
+    assert audit["direct_milp"] is True
+    assert audit["iterations_run"] == 0
+    assert audit["switch_to_milp_reason"] == "large_exact_quota_problem"
 
 
 def test_reaction_metadata_parses_rtp_and_two_specbond_endpoints(tmp_path: Path) -> None:

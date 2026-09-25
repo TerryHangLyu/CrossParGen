@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import crosspargen.dry2d_integrated as dry2d
@@ -57,6 +59,34 @@ def _write_case(tmp_path: Path) -> tuple[Path, dict[str, object], Path]:
     return package, topology, raw_dir
 
 
+def _write_large_counterion_case(
+    tmp_path: Path,
+    *,
+    charge: int = 240,
+) -> tuple[Path, dict[str, object], Path]:
+    package, topology, raw_dir = _write_case(tmp_path)
+    source_gro = Path(str(topology["coordinates"]))
+    text = source_gro.read_text(encoding="utf-8").replace(
+        "  3.0 3.0 3.0", " 20.0 20.0 10.0"
+    )
+    source_gro.write_text(text, encoding="utf-8")
+    (raw_dir / "conf.gro").write_text(text, encoding="utf-8")
+    topology["total_charge_e"] = float(charge)
+    return package, topology, raw_dir
+
+
+def _gro_coords_by_resname(path: Path, resname: str) -> np.ndarray:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    atom_count = int(lines[1])
+    return np.asarray(
+        [
+            [float(row[20:28]), float(row[28:36]), float(row[36:44])]
+            for row in lines[2 : 2 + atom_count]
+            if row[5:10].strip() == resname
+        ]
+    )
+
+
 def test_counterions_are_inserted_before_cleanup_and_reused_idempotently(
     tmp_path: Path,
 ) -> None:
@@ -101,6 +131,33 @@ def test_counterions_are_inserted_before_cleanup_and_reused_idempotently(
     assert resumed["reused_existing_counterions"]
     assert resumed["minimum_requested_distance_nm"] == 0.1
     assert installed["gro_counterion_count"] == 2
+
+
+def test_counterion_reuse_accepts_the_recorded_named_output_path(
+    tmp_path: Path,
+) -> None:
+    package, topology, _raw_dir = _write_case(tmp_path)
+    first = add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+    )
+
+    resumed = add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        source_gro_override=Path(first["output_gro"]),
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+    )
+
+    assert resumed["reused_existing_counterions"] is True
+    assert all(resumed["reuse_provenance_validation"].values())
 
 
 def test_counterion_xyz_placement_uses_periodic_spatial_index(
@@ -173,3 +230,103 @@ def test_counterion_retry_policy_uses_the_validated_second_clearance(
     assert result["passed"]
     assert [clearance for clearance, _seed in calls] == [0.35, 0.30]
     assert calls[1][1] - calls[0][1] == 1000
+
+
+@pytest.mark.parametrize("system", ["091", "181", "271"])
+def test_production_count_dry2d_counterions_stay_inside_wall_safe_interval(
+    tmp_path: Path,
+    system: str,
+) -> None:
+    package, topology, raw_dir = _write_large_counterion_case(tmp_path / system)
+
+    result = add_chloride_counterions(
+        package,
+        topology,
+        system=system,
+        count=240,
+        min_distance_nm=0.30,
+        pbc_dimensions="xy",
+    )
+
+    chloride = _gro_coords_by_resname(raw_dir / "conf.gro", "CL")
+    polymer = _gro_coords_by_resname(raw_dir / "conf.gro", "POL")
+    assert chloride.shape == (240, 3)
+    assert float(chloride[:, 2].min()) >= 0.25
+    assert float(chloride[:, 2].max()) <= 9.75
+    assert result["required_wall_clearance_nm"] == 0.25
+    assert result["counterion_wall_clearance_passed"] is True
+    assert result["z_sampling_interval_nm"] == [0.25, 9.75]
+    assert result["wall_clearance_audit"]["accepted"] is True
+
+    # x/y are periodic and z is physical for dry2d, matching insertion logic.
+    delta = chloride[:, None, :] - polymer[None, :, :]
+    delta[:, :, :2] -= np.round(delta[:, :, :2] / 20.0) * 20.0
+    assert float(np.sqrt(np.sum(delta * delta, axis=2)).min()) >= 0.30 - 1.0e-3
+    ion_delta = chloride[:, None, :] - chloride[None, :, :]
+    ion_delta[:, :, :2] -= np.round(ion_delta[:, :, :2] / 20.0) * 20.0
+    ion_distances = np.sqrt(np.sum(ion_delta * ion_delta, axis=2))
+    ion_distances[np.diag_indices_from(ion_distances)] = np.inf
+    assert float(ion_distances.min()) >= 0.30 - 1.0e-3
+
+
+def test_bulk3d_counterion_sampling_keeps_full_periodic_z_interval(
+    tmp_path: Path,
+) -> None:
+    package, topology, _raw_dir = _write_large_counterion_case(tmp_path, charge=2)
+
+    result = add_chloride_counterions(
+        package,
+        topology,
+        system="bulk",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xyz",
+    )
+
+    assert result["required_wall_clearance_nm"] == 0.0
+    assert result["z_sampling_interval_nm"] == [0.0, 10.0]
+    assert result["placement_distance_index"] == "scipy_ckdtree_periodic_xyz"
+
+
+def test_legacy_counterion_audit_without_wall_provenance_is_not_reused(
+    tmp_path: Path,
+) -> None:
+    package, topology, raw_dir = _write_case(tmp_path)
+    add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+    )
+    audit_path = package / "systemprobe_counterion_insertion_audit.json"
+    old_audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    for key in (
+        "counterion_insertion_policy_version",
+        "wall_clearance_policy_version",
+        "required_wall_clearance_nm",
+        "insertion_config_sha256",
+        "output_gro_sha256",
+        "output_topology_sha256",
+    ):
+        old_audit.pop(key, None)
+    audit_path.write_text(json.dumps(old_audit), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="stale_counterion_audit"):
+        add_chloride_counterions(
+            package,
+            topology,
+            system="probe",
+            count=2,
+            source_gro_override=raw_dir / "conf.gro",
+            min_distance_nm=0.1,
+            pbc_dimensions="xy",
+        )
+    stale = json.loads(
+        (package / "systemprobe_stale_counterion_audit.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert stale["passed"] is False
+    assert "policy_version" in stale["failures"]

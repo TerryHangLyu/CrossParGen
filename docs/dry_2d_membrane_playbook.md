@@ -99,6 +99,15 @@ For the validated system181 candidate, all 10 chains had 24 endpoints,
 `chain_endpoint_cv=0`, all 45 chain pairs were represented,
 `min_partner_degree=9`, and `chain_pair_max=4`.
 
+The selector plan is generated once per candidate and then passed unchanged to
+the all-atom builder. Reuse requires matching source-GRO SHA256, selector
+configuration and seed, candidate index, geometry/PBC mode, selector source
+SHA256, and output hashes. A stale plan is never silently accepted. Local
+topology refinement stops after a bounded consecutive-no-improvement interval;
+large exact branch-quota problems can enter MILP directly. Every MILP result is
+accepted only after all existing endpoint, per-chain, branch, sequence-gap,
+chain-pair, and partner-degree hard gates have been revalidated.
+
 ### 6. Apply the reaction and build topology
 
 For each selected pair:
@@ -113,6 +122,15 @@ For each selected pair:
 7. check every expected special bond and improper;
 8. add the exact number of counterions required by the network charge;
 9. run `grompp` and parameter-completeness gates.
+
+For dry2d, chloride z coordinates are sampled only in
+`[DRY2D_WALL_CUTOFF_NM, box_z - DRY2D_WALL_CUTOFF_NM]`; the current shared
+wall cutoff is 0.25 nm. Bulk3d remains fully periodic and samples the complete
+box. Counterion reuse requires matching source/configuration/output hashes and
+wall-clearance provenance. Immediately before an `xy` LAMMPS wall stage, a
+hard preflight reports mobile-counterion and covalent-network violations
+separately and aborts before LAMMPS if any atom lies inside the reserved wall
+layer.
 
 System181 contains 120 `XLK`, 240 `B01`, 240 special bonds, and 240 chloride
 ions. Decimal charge summation gives polymer charge `+240.000 e` and complete

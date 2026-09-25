@@ -35,7 +35,9 @@ from run_ring_align_intermol_soft_loop import (  # noqa: E402
 from crosspargen.audit import utc_timestamp, write_json  # noqa: E402
 from crosspargen.copolymer_cleanup import _restore_box_floor  # noqa: E402
 from crosspargen.fixed_z_box import (  # noqa: E402
+    DRY2D_WALL_CUTOFF_NM,
     FIXED_Z_BOX_POLICY_VERSION,
+    audit_gro_wall_clearance,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
@@ -534,12 +536,47 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             "bonded_z_unwrap_skipped": True,
             "reason": "z is nonperiodic in the fixed-height dry2d contract",
         }
+        wall_clearance_preflight = audit_gro_wall_clearance(
+            workdir / "conf.gro",
+            required_clearance_nm=DRY2D_WALL_CUTOFF_NM,
+            target_height_nm=args.fixed_box_height_nm,
+        )
+        wall_clearance_path = workdir / "wall_clearance_preflight.json"
+        write_json(wall_clearance_path, wall_clearance_preflight)
+        if not wall_clearance_preflight["accepted"]:
+            violations = wall_clearance_preflight["violations"]
+            summary = "; ".join(
+                (
+                    f"atom_id={row['atom_id']} resname={row['resname']} "
+                    f"atom_name={row['atom_name']} z_nm={row['z_nm']:.6f} "
+                    f"distance_nm={row['minimum_wall_distance_nm']:.6f} "
+                    f"class={row['classification']}"
+                )
+                for row in violations[:20]
+            )
+            write_json(
+                workdir / "prepare_audit.json",
+                {
+                    "created_at": utc_timestamp(),
+                    "phase": "make_dry_style_intermol_prepare",
+                    "success": False,
+                    "blocker": "dry2d_wall_clearance_preflight",
+                    "wall_clearance_preflight": wall_clearance_preflight,
+                    "wall_clearance_preflight_audit": str(wall_clearance_path),
+                    "lammps_started": False,
+                },
+            )
+            raise RuntimeError(
+                "dry2d wall-clearance preflight failed before LAMMPS: " + summary
+            )
     else:
         bonded_z_unwrap = unwrap_bonded_z_before_box_expansion(
             wrapped_input,
             geometry_topology,
             workdir / "conf.gro",
         )
+        wall_clearance_preflight = None
+        wall_clearance_path = None
     intermol_dir = workdir / "intermol"
     intermol_dir.mkdir(exist_ok=True)
     command = [
@@ -598,6 +635,10 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "geometry_topology": str(geometry_topology),
         "geometry_topology_audit": geometry_topology_audit,
         "bonded_z_unwrap": bonded_z_unwrap,
+        "wall_clearance_preflight": wall_clearance_preflight,
+        "wall_clearance_preflight_audit": (
+            str(wall_clearance_path) if wall_clearance_path is not None else None
+        ),
         "intermol_command": command,
         "intermol_returncode": rc,
         "intermol_data": str(data_path),

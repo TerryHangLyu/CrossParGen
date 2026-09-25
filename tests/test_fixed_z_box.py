@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 from crosspargen.fixed_z_box import (
+    DRY2D_WALL_CUTOFF_NM,
     TargetBoxInfeasibleError,
+    audit_gro_wall_clearance,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
@@ -73,3 +75,28 @@ def test_fixed_z_lammps_contract_keeps_coordinates_and_sets_nonperiodic_boundary
     text = input_path.read_text(encoding="ascii")
     assert "boundary p p f" in text
     assert "pbc yes" not in text
+
+
+def test_wall_clearance_audit_separates_counterion_and_network_violations(
+    tmp_path: Path,
+) -> None:
+    gro = tmp_path / "wall_violation.gro"
+    gro.write_text(
+        "wall check\n3\n"
+        f"{1:5d}{'POL':<5s}{'C1':>5s}{1:5d}{0.5:8.3f}{0.5:8.3f}{0.100:8.3f}\n"
+        f"{1:5d}{'POL':<5s}{'C2':>5s}{2:5d}{0.5:8.3f}{0.5:8.3f}{5.000:8.3f}\n"
+        f"{2:5d}{'CL':<5s}{'CL':>5s}{3:5d}{1.0:8.3f}{1.0:8.3f}{9.900:8.3f}\n"
+        "  2.00000  2.00000 10.00000\n",
+        encoding="ascii",
+    )
+
+    audit = audit_gro_wall_clearance(gro)
+
+    assert audit["accepted"] is False
+    assert audit["required_wall_clearance_nm"] == DRY2D_WALL_CUTOFF_NM
+    assert audit["mobile_counterion_violation_count"] == 1
+    assert audit["covalent_network_violation_count"] == 1
+    assert {row["classification"] for row in audit["violations"]} == {
+        "mobile_counterion",
+        "covalent_network",
+    }

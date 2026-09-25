@@ -9,6 +9,7 @@ from .audit import read_json, utc_timestamp, write_json
 from .dry2d_integrated import (
     _count_missing_parameter_messages,
     _run_logged,
+    _system_seed_offset,
     _topology_total_charge,
     _write_probe_mdp,
     add_chloride_counterions,
@@ -200,13 +201,30 @@ def run_topology_gate(
             and Path(existing_counterions.get("output_gro", "")).is_file()
             and Path(existing_counterions.get("output_topology", "")).is_file()
         ):
-            counterions = existing_counterions
+            effective_seed = int(existing_counterions.get("placement_seed", 5821))
+            base_seed = (effective_seed - _system_seed_offset(system)) % (2**32)
+            counterions = add_chloride_counterions(
+                package_dir,
+                charged_gate,
+                system=system,
+                count=2 * int(reaction["crosslink_count"]),
+                source_gro_override=Path(existing_counterions["output_gro"]),
+                output_prefix=f"system{system}_v5_selected",
+                seed=base_seed,
+                min_distance_nm=float(
+                    existing_counterions.get("minimum_requested_distance_nm", 0.35)
+                ),
+                pbc_dimensions="xy",
+            )
             counterion_attempts.append(
                 {
-                    "attempt": "reuse",
+                    "attempt": "validated_reuse",
                     "minimum_distance_nm": counterions.get("minimum_requested_distance_nm"),
                     "success": True,
                     "audit": str(existing_counterion_audit),
+                    "reuse_provenance_validation": counterions.get(
+                        "reuse_provenance_validation"
+                    ),
                 }
             )
         else:

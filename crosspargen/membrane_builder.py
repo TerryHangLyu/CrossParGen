@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections
 import csv
+import hashlib
 import math
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,50 @@ from .periodic_geometry import mic_delta
 def _read_csv(path: Path) -> list[dict[str, str]]:
     with path.open(encoding="utf-8", newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+SELECTOR_PLAN_PROVENANCE_VERSION = "selector_plan_single_invocation_v1"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _selector_seed(geometry_mode: str, candidate_index: int) -> int:
+    base = 731947 if geometry_mode == "periodic_3d_bulk" else 1009179
+    return base + 104729 * int(candidate_index)
+
+
+def _selector_contract(
+    *,
+    chains: int,
+    cus_per_chain: int,
+    crosslinks: int,
+    candidate_index: int,
+    geometry_mode: str,
+) -> dict[str, Any]:
+    return {
+        "chains": int(chains),
+        "cus_per_chain": int(cus_per_chain),
+        "crosslinks": int(crosslinks),
+        "candidate_index": int(candidate_index),
+        "geometry_mode": geometry_mode,
+        "pbc_dimensions": "xyz" if geometry_mode == "periodic_3d_bulk" else "xy",
+        "seed": _selector_seed(geometry_mode, candidate_index),
+    }
+
+
+def _current_selector_source(geometry_mode: str) -> Path:
+    name = (
+        "bulk3d_selector.py"
+        if geometry_mode == "periodic_3d_bulk"
+        else "v5_balanced_selector.py"
+    )
+    return Path(__file__).with_name(name).resolve()
 
 
 def _site_xy(chain_index: int, cu_index: int, chain_count: int) -> tuple[float, float, float]:
@@ -1204,6 +1249,52 @@ def _select_links_with_bulk3d(
     return links, selector_audit
 
 
+def _selector_plan_provenance(
+    package_dir: Path,
+    *,
+    chains: int,
+    cus_per_chain: int,
+    crosslinks: int,
+    candidate_index: int,
+    geometry_mode: str,
+    pinned_v5_audit: dict[str, Any] | None,
+    bulk3d_audit: dict[str, Any] | None,
+) -> dict[str, Any]:
+    relaxed_source = _first_dry_relaxed_source(package_dir)
+    source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
+    selector_source = _current_selector_source(geometry_mode)
+    output_hashes = {
+        name: _sha256_file(package_dir / name)
+        for name in (
+            "crosslink_selection_report.csv",
+            "membrane_endpoint_plan.csv",
+            "crosslink_balance_summary.json",
+            "crosslink_balance_summary.csv",
+        )
+    }
+    engine_audit = bulk3d_audit if bulk3d_audit is not None else pinned_v5_audit
+    return {
+        "version": SELECTOR_PLAN_PROVENANCE_VERSION,
+        "source_gro": str(source_gro) if source_gro is not None else None,
+        "source_gro_sha256": (
+            _sha256_file(source_gro) if source_gro is not None else None
+        ),
+        "selector_config": _selector_contract(
+            chains=chains,
+            cus_per_chain=cus_per_chain,
+            crosslinks=crosslinks,
+            candidate_index=candidate_index,
+            geometry_mode=geometry_mode,
+        ),
+        "selector_implementation": str(selector_source),
+        "selector_implementation_sha256": _sha256_file(selector_source),
+        "selector_reference_sha256": (
+            engine_audit.get("v5_reference_sha256") if engine_audit else None
+        ),
+        "output_sha256": output_hashes,
+    }
+
+
 def write_membrane_plan(
     package_dir: Path,
     *,
@@ -1460,6 +1551,16 @@ def write_membrane_plan(
         "plan_only_not_all_atom": True,
     }
     write_json(package_dir / "crosslink_balance_summary.json", balance)
+    plan_provenance = _selector_plan_provenance(
+        package_dir,
+        chains=chains,
+        cus_per_chain=cus_per_chain,
+        crosslinks=crosslinks,
+        candidate_index=candidate_index,
+        geometry_mode=geometry_mode,
+        pinned_v5_audit=pinned_v5_audit,
+        bulk3d_audit=bulk3d_audit,
+    )
 
     audit = {
         "created_at": utc_timestamp(),
@@ -1493,9 +1594,185 @@ def write_membrane_plan(
         "balance_summary": str(package_dir / "crosslink_balance_summary.json"),
         "balance_summary_csv": str(package_dir / "crosslink_balance_summary.csv"),
         "balance": balance,
+        "plan_provenance": plan_provenance,
+        "selector_invocation_count": 1,
+        "selector_invocations_current_run": 1,
+        "selector_lifetime_invocation_count": 1,
+        "selector_reused": False,
+        "reused_plan_path": None,
+        "provenance_validation": {
+            "accepted": True,
+            "mode": "generated_in_current_process",
+            "failures": [],
+        },
     }
     write_json(package_dir / "membrane_build_audit.json", audit)
     return audit
+
+
+def validate_membrane_plan(
+    package_dir: Path,
+    plan: dict[str, Any],
+    *,
+    chains: int,
+    cus_per_chain: int,
+    crosslinks: int,
+    candidate_index: int,
+    geometry_mode: str,
+) -> dict[str, Any]:
+    package_dir = package_dir.resolve()
+    provenance = plan.get("plan_provenance") or {}
+    expected_contract = _selector_contract(
+        chains=chains,
+        cus_per_chain=cus_per_chain,
+        crosslinks=crosslinks,
+        candidate_index=candidate_index,
+        geometry_mode=geometry_mode,
+    )
+    relaxed_source = _first_dry_relaxed_source(package_dir)
+    source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
+    selector_source = _current_selector_source(geometry_mode)
+    checks: dict[str, bool] = {
+        "accepted_as_selector_plan": bool(plan.get("accepted_as_selector_plan")),
+        "provenance_version": provenance.get("version")
+        == SELECTOR_PLAN_PROVENANCE_VERSION,
+        "selector_config": provenance.get("selector_config") == expected_contract,
+        "source_gro_path": provenance.get("source_gro")
+        == (str(source_gro) if source_gro is not None else None),
+        "source_gro_sha256": provenance.get("source_gro_sha256")
+        == (_sha256_file(source_gro) if source_gro is not None else None),
+        "selector_implementation_sha256": provenance.get(
+            "selector_implementation_sha256"
+        )
+        == _sha256_file(selector_source),
+    }
+    if geometry_mode != "periodic_3d_bulk":
+        checks["selector_reference_sha256"] = provenance.get(
+            "selector_reference_sha256"
+        ) == _sha256_file(require_selector_runtime())
+    recorded_hashes = provenance.get("output_sha256") or {}
+    for name in (
+        "crosslink_selection_report.csv",
+        "membrane_endpoint_plan.csv",
+        "crosslink_balance_summary.json",
+        "crosslink_balance_summary.csv",
+    ):
+        path = package_dir / name
+        checks[f"output_sha256:{name}"] = bool(
+            path.is_file()
+            and recorded_hashes.get(name) == _sha256_file(path)
+        )
+    failures = [name for name, passed in checks.items() if not passed]
+    return {
+        "accepted": not failures,
+        "version": SELECTOR_PLAN_PROVENANCE_VERSION,
+        "checks": checks,
+        "failures": failures,
+        "expected_selector_config": expected_contract,
+        "recorded_selector_config": provenance.get("selector_config"),
+        "source_gro": str(source_gro) if source_gro is not None else None,
+    }
+
+
+def resolve_membrane_plan(
+    package_dir: Path,
+    *,
+    chains: int = 10,
+    cus_per_chain: int = 150,
+    crosslinks: int = 120,
+    candidate_index: int = 0,
+    geometry_mode: str = "dry_2d_membrane",
+) -> dict[str, Any]:
+    """Reuse one fully validated selector plan or generate it exactly once."""
+
+    package_dir = package_dir.resolve()
+    plan_path = package_dir / "membrane_build_audit.json"
+    previous_validation: dict[str, Any] | None = None
+    if plan_path.is_file():
+        existing = read_json(plan_path)
+        previous_validation = validate_membrane_plan(
+            package_dir,
+            existing,
+            chains=chains,
+            cus_per_chain=cus_per_chain,
+            crosslinks=crosslinks,
+            candidate_index=candidate_index,
+            geometry_mode=geometry_mode,
+        )
+        if previous_validation["accepted"]:
+            resolved = {
+                **existing,
+                "selector_invocation_count": 1,
+                "selector_invocations_current_run": 0,
+                "selector_lifetime_invocation_count": 1,
+                "selector_reused": True,
+                "reused_plan_path": str(plan_path),
+                "provenance_validation": previous_validation,
+            }
+            write_json(plan_path, resolved)
+            write_json(
+                package_dir / "membrane_plan_resolution_audit.json",
+                {
+                    "created_at": utc_timestamp(),
+                    "accepted": True,
+                    "selector_invocation_count": 1,
+                    "selector_invocations_current_run": 0,
+                    "selector_lifetime_invocation_count": 1,
+                    "selector_reused": True,
+                    "reused_plan_path": str(plan_path),
+                    "provenance_validation": previous_validation,
+                },
+            )
+            return resolved
+
+    generated = write_membrane_plan(
+        package_dir,
+        chains=chains,
+        cus_per_chain=cus_per_chain,
+        crosslinks=crosslinks,
+        candidate_index=candidate_index,
+        geometry_mode=geometry_mode,
+    )
+    validation = validate_membrane_plan(
+        package_dir,
+        generated,
+        chains=chains,
+        cus_per_chain=cus_per_chain,
+        crosslinks=crosslinks,
+        candidate_index=candidate_index,
+        geometry_mode=geometry_mode,
+    )
+    if not validation["accepted"]:
+        raise ValueError(
+            "Generated selector plan failed provenance validation: "
+            + ", ".join(validation["failures"])
+        )
+    generated.update(
+        {
+            "selector_invocation_count": 1,
+            "selector_invocations_current_run": 1,
+            "selector_lifetime_invocation_count": 1,
+            "selector_reused": False,
+            "reused_plan_path": None,
+            "provenance_validation": validation,
+        }
+    )
+    write_json(plan_path, generated)
+    write_json(
+        package_dir / "membrane_plan_resolution_audit.json",
+        {
+            "created_at": utc_timestamp(),
+            "accepted": True,
+            "selector_invocation_count": 1,
+            "selector_invocations_current_run": 1,
+            "selector_lifetime_invocation_count": 1,
+            "selector_reused": False,
+            "reused_plan_path": None,
+            "provenance_validation": validation,
+            "rejected_existing_plan_validation": previous_validation,
+        },
+    )
+    return generated
 
 
 def _rotation_from_vectors(source: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -2141,6 +2418,7 @@ def build_all_atom_membrane(
     crosslinks: int = 120,
     candidate_index: int = 0,
     geometry_mode: str = "dry_2d_membrane",
+    selector_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     normalized = read_json(package_dir / "normalized_chemical_input.json")
@@ -2149,14 +2427,31 @@ def build_all_atom_membrane(
     chemical_audit = package_dir / "chemical_input_audit.json"
     if chemical_audit.exists():
         system_name = str(read_json(chemical_audit).get("name") or system_name)
-    plan = write_membrane_plan(
+    plan = selector_plan
+    selector_reused = plan is not None
+    if plan is None:
+        plan = resolve_membrane_plan(
+            package_dir,
+            chains=chains,
+            cus_per_chain=cus_per_chain,
+            crosslinks=crosslinks,
+            candidate_index=candidate_index,
+            geometry_mode=geometry_mode,
+        )
+    provenance_validation = validate_membrane_plan(
         package_dir,
+        plan,
         chains=chains,
         cus_per_chain=cus_per_chain,
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
     )
+    if not provenance_validation["accepted"]:
+        raise ValueError(
+            "Cannot build all-atom membrane from a stale selector plan: "
+            + ", ".join(provenance_validation["failures"])
+        )
     if not plan["accepted_as_selector_plan"]:
         raise ValueError("Cannot build all-atom membrane from a rejected selector plan")
 
@@ -2652,6 +2947,19 @@ def build_all_atom_membrane(
         "all_atoms_inside_box": bool(np.all(coords >= 0.0) and np.all(coords <= box)),
         "residue_counts": dict(sorted(residue_counter.items())),
         "selector_plan_audit": str(package_dir / "membrane_build_audit.json"),
+        "selector_invocation_count": int(plan.get("selector_invocation_count", 0)),
+        "selector_invocations_current_run": int(
+            plan.get("selector_invocations_current_run", 0)
+        ),
+        "selector_lifetime_invocation_count": int(
+            plan.get(
+                "selector_lifetime_invocation_count",
+                plan.get("selector_invocation_count", 0),
+            )
+        ),
+        "selector_reused": selector_reused,
+        "reused_plan_path": str(package_dir / "membrane_build_audit.json"),
+        "provenance_validation": provenance_validation,
         "coordinate_caveat": (
             "Polymer coordinates inherit first-dry relaxed coordinates when available; "
             "XLK coordinates are deterministic endpoint-anchored RESP-template placements "

@@ -657,6 +657,13 @@ bonds, angles, proper torsions, and impropers, including cross-residue terms.
 For crosslinked dry2d construction, the balanced selector excludes the absolute
 first and last CU of every chain because their START/END cap chemistry is not an
 interior BRANCH state. Both linker endpoints must be written by `specbond.dat`.
+The selector runs once per candidate; the all-atom builder reuses that plan only
+after source, configuration, implementation, and output hashes pass provenance
+validation. Stalled local topology refinement switches to hard-gate-validated
+MILP instead of exhausting the full local iteration budget. Dry2d chloride ions
+are sampled outside the shared 0.25 nm z-wall interaction layer, and a final
+wall-clearance preflight rejects both counterion and covalent-network violations
+before LAMMPS starts. Bulk3d counterion sampling remains fully periodic.
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.

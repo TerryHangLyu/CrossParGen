@@ -47,7 +47,12 @@ from .target_system import (
     write_target_system,
 )
 from .cleanup_engine import CleanupContract, CleanupProfile, run_cleanup_profile
-from .fixed_z_box import DRY2D_WALL_CUTOFF_NM, FIXED_Z_BOX_POLICY_VERSION
+from .fixed_z_box import (
+    DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+    DRY2D_WALL_CUTOFF_NM,
+    FIXED_Z_BOX_POLICY_VERSION,
+    audit_gro_wall_clearance,
+)
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import ensure_boss51_chloride_forcefield
 from .academic_opls_parameterization import (
@@ -60,6 +65,7 @@ from .academic_opls_parameterization import (
 _complete_ordinary_dry2d = complete_ordinary_dry2d
 from .membrane_builder import (
     build_all_atom_membrane,
+    resolve_membrane_plan,
     write_membrane_plan,
 )
 
@@ -3586,6 +3592,53 @@ def audit_existing_chloride_counterions(
     return audit
 
 
+COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v1"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _counterion_insertion_config(
+    *,
+    system: str,
+    count: int,
+    placement_seed: int,
+    min_distance_nm: float,
+    pbc_dimensions: str,
+    box_nm: list[float],
+) -> dict[str, Any]:
+    required_wall_clearance_nm = (
+        DRY2D_WALL_CUTOFF_NM if pbc_dimensions == "xy" else 0.0
+    )
+    return {
+        "policy_version": COUNTERION_INSERTION_POLICY_VERSION,
+        "wall_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+        "system": system,
+        "count": count,
+        "placement_seed": placement_seed,
+        "minimum_requested_distance_nm": min_distance_nm,
+        "pbc_dimensions": pbc_dimensions,
+        "box_nm": [round(float(value), 6) for value in box_nm],
+        "required_wall_clearance_nm": required_wall_clearance_nm,
+        "z_sampling_interval_nm": [
+            required_wall_clearance_nm,
+            float(box_nm[2]) - required_wall_clearance_nm,
+        ],
+    }
+
+
+def _canonical_payload_sha256(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def add_chloride_counterions(
     package_dir: Path,
     topology: dict[str, Any],
@@ -3621,6 +3674,19 @@ def add_chloride_counterions(
     source_gro = source_gro_override.resolve() if source_gro_override else raw_dir / "conf.gro"
     source_top = Path(topology["topology"]).resolve()
     installed_top = raw_dir / "topol.top"
+    lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
+    placement_seed = (seed + _system_seed_offset(system)) % (2**32)
+    insertion_config = _counterion_insertion_config(
+        system=system,
+        count=count,
+        placement_seed=placement_seed,
+        min_distance_nm=min_distance_nm,
+        pbc_dimensions=pbc_dimensions,
+        box_nm=[float(value) for value in box],
+    )
+    insertion_config_sha256 = _canonical_payload_sha256(insertion_config)
+    source_gro_sha256_before_insertion = _sha256_file(source_gro)
+    source_topology_sha256_before_insertion = _sha256_file(source_top)
     existing_gro_count = _count_gro_resname(source_gro, "CL")
     existing_top_count = (
         _count_topology_molecules(installed_top, "CL")
@@ -3644,6 +3710,84 @@ def add_chloride_counterions(
                 "Refusing non-idempotent chloride insertion: existing GRO/topology "
                 f"counts are {existing_gro_count}/{existing_top_count}, expected {count}/{count}"
             )
+        wall_clearance = (
+            audit_gro_wall_clearance(
+                source_gro,
+                required_clearance_nm=DRY2D_WALL_CUTOFF_NM,
+                target_height_nm=float(box[2]),
+            )
+            if pbc_dimensions == "xy"
+            else {
+                "accepted": True,
+                "pbc_dimensions": pbc_dimensions,
+                "required_wall_clearance_nm": 0.0,
+                "minimum_counterion_wall_distance_nm": None,
+                "counterion_wall_clearance_passed": True,
+                "z_sampling_interval_nm": [0.0, float(box[2])],
+            }
+        )
+        provenance_checks = {
+            "prior_audit_present": prior_audit_path.is_file(),
+            "prior_audit_passed": bool(prior_audit.get("passed")),
+            "policy_version": prior_audit.get("counterion_insertion_policy_version")
+            == COUNTERION_INSERTION_POLICY_VERSION,
+            "wall_policy_version": prior_audit.get("wall_clearance_policy_version")
+            == DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+            "config_sha256": prior_audit.get("insertion_config_sha256")
+            == insertion_config_sha256,
+            "source_or_output_gro_path": str(source_gro)
+            in {
+                str(prior_audit.get("source_gro")),
+                str(prior_audit.get("output_gro")),
+            },
+            "source_gro_lineage_present": bool(
+                prior_audit.get("source_gro_sha256_before_insertion")
+            ),
+            "source_topology_sha256": prior_audit.get(
+                "source_topology_sha256_before_insertion"
+            )
+            == source_topology_sha256_before_insertion,
+            "output_gro_sha256": prior_audit.get("output_gro_sha256")
+            == _sha256_file(source_gro),
+            "output_topology_sha256": prior_audit.get("output_topology_sha256")
+            == _sha256_file(installed_top),
+            "pbc_dimensions": prior_audit.get("pbc_dimensions") == pbc_dimensions,
+            "required_wall_clearance_nm": prior_audit.get(
+                "required_wall_clearance_nm"
+            )
+            == insertion_config["required_wall_clearance_nm"],
+            "counterion_wall_clearance": bool(
+                wall_clearance["counterion_wall_clearance_passed"]
+            ),
+        }
+        stale_reasons = [
+            key for key, passed in provenance_checks.items() if not passed
+        ]
+        if stale_reasons:
+            stale_audit = {
+                "created_at": utc_timestamp(),
+                "phase": "stale_counterion_audit",
+                "passed": False,
+                "system": system,
+                "reason": "Existing counterions cannot be reused safely.",
+                "failures": stale_reasons,
+                "provenance_checks": provenance_checks,
+                "prior_audit": str(prior_audit_path),
+                "current_coordinates": str(source_gro),
+                "current_topology": str(installed_top),
+                "wall_clearance": wall_clearance,
+                "requested_insertion_config": insertion_config,
+                "requested_insertion_config_sha256": insertion_config_sha256,
+            }
+            write_json(
+                package_dir / f"system{system}_stale_counterion_audit.json",
+                stale_audit,
+            )
+            raise ValueError(
+                "stale_counterion_audit: existing CL coordinates lack matching "
+                "wall-clearance/config/hash provenance: "
+                + ", ".join(stale_reasons)
+            )
         audit = {
             **existing,
             "phase": "dry2d_counterion_insertion",
@@ -3656,6 +3800,24 @@ def add_chloride_counterions(
             "expected_neutral_charge_e": float(existing["effective_total_charge_e"]),
             "reason": "Existing audited chloride population was reused without reinsertion.",
             "counterion_forcefield": chloride_forcefield,
+            "counterion_insertion_policy_version": COUNTERION_INSERTION_POLICY_VERSION,
+            "wall_clearance_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+            "pbc_dimensions": pbc_dimensions,
+            "required_wall_clearance_nm": insertion_config[
+                "required_wall_clearance_nm"
+            ],
+            "minimum_counterion_wall_distance_nm": wall_clearance[
+                "minimum_counterion_wall_distance_nm"
+            ],
+            "counterion_wall_clearance_passed": wall_clearance[
+                "counterion_wall_clearance_passed"
+            ],
+            "z_sampling_interval_nm": insertion_config["z_sampling_interval_nm"],
+            "insertion_config": insertion_config,
+            "insertion_config_sha256": insertion_config_sha256,
+            "output_gro_sha256": _sha256_file(source_gro),
+            "output_topology_sha256": _sha256_file(installed_top),
+            "reuse_provenance_validation": provenance_checks,
         }
         for key in (
             "placement_seed",
@@ -3670,8 +3832,6 @@ def add_chloride_counterions(
                 audit[key] = prior_audit[key]
         write_json(package_dir / f"system{system}_counterion_insertion_audit.json", audit)
         return audit
-    lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
-    placement_seed = (seed + _system_seed_offset(system)) % (2**32)
     rng = np.random.default_rng(placement_seed)
     placed: list[np.ndarray] = []
     trials = 0
@@ -3686,6 +3846,14 @@ def add_chloride_counterions(
     while len(placed) < count and trials < max_trials:
         trials += 1
         point = rng.random(3) * box
+        if pbc_dimensions == "xy":
+            z_low, z_high = insertion_config["z_sampling_interval_nm"]
+            if z_high <= z_low:
+                raise ValueError(
+                    "target_box_infeasible: dry2d wall clearances leave no "
+                    "counterion sampling interval"
+                )
+            point[2] = float(z_low) + rng.random() * (float(z_high) - float(z_low))
         if coordinate_tree is not None:
             nearest_distance, _nearest_index = coordinate_tree.query(point, k=1)
             if float(nearest_distance) ** 2 < min_dist_sq:
@@ -3750,6 +3918,27 @@ def add_chloride_counterions(
     shutil.copy2(output_gro, raw_dir / "conf.gro")
     shutil.copy2(output_top, raw_dir / "topol.top")
 
+    wall_clearance = (
+        audit_gro_wall_clearance(
+            raw_dir / "conf.gro",
+            required_clearance_nm=DRY2D_WALL_CUTOFF_NM,
+            target_height_nm=float(box[2]),
+        )
+        if pbc_dimensions == "xy"
+        else {
+            "accepted": True,
+            "pbc_dimensions": pbc_dimensions,
+            "required_wall_clearance_nm": 0.0,
+            "minimum_counterion_wall_distance_nm": None,
+            "counterion_wall_clearance_passed": True,
+            "z_sampling_interval_nm": [0.0, float(box[2])],
+        }
+    )
+    if not wall_clearance["counterion_wall_clearance_passed"]:
+        raise RuntimeError(
+            "Counterion insertion violated the dry2d wall-clearance contract"
+        )
+
     audit = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_counterion_insertion",
@@ -3771,12 +3960,34 @@ def add_chloride_counterions(
         "placement_seed": placement_seed,
         "minimum_requested_distance_nm": min_distance_nm,
         "clearance_pbc_dimensions": pbc_dimensions,
+        "pbc_dimensions": pbc_dimensions,
+        "counterion_insertion_policy_version": COUNTERION_INSERTION_POLICY_VERSION,
+        "wall_clearance_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+        "required_wall_clearance_nm": insertion_config[
+            "required_wall_clearance_nm"
+        ],
+        "minimum_counterion_wall_distance_nm": wall_clearance[
+            "minimum_counterion_wall_distance_nm"
+        ],
+        "counterion_wall_clearance_passed": wall_clearance[
+            "counterion_wall_clearance_passed"
+        ],
+        "z_sampling_interval_nm": insertion_config["z_sampling_interval_nm"],
+        "wall_clearance_audit": wall_clearance,
+        "insertion_config": insertion_config,
+        "insertion_config_sha256": insertion_config_sha256,
         "placement_trials": trials,
         "placement_distance_index": placement_distance_index,
         "counterion_forcefield": chloride_forcefield,
         "box_nm": [round(float(value), 6) for value in box],
         "polymer_atom_count": atom_count,
         "total_atom_count": atom_count + count,
+        "source_gro_sha256_before_insertion": source_gro_sha256_before_insertion,
+        "source_topology_sha256_before_insertion": (
+            source_topology_sha256_before_insertion
+        ),
+        "output_gro_sha256": _sha256_file(raw_dir / "conf.gro"),
+        "output_topology_sha256": _sha256_file(raw_dir / "topol.top"),
         "reason": (
             f"Inserted {count} chloride counterions from the audited target-system "
             "charge-neutralization contract."
@@ -6372,7 +6583,7 @@ def run_one_system(
         write_json(completion_path, completion)
         return completion
     verify_target("balanced_selector")
-    selector = write_membrane_plan(
+    selector = resolve_membrane_plan(
         package_dir,
         chains=chains,
         cus_per_chain=cus_per_chain,
@@ -6390,6 +6601,7 @@ def run_one_system(
             crosslinks=crosslinks,
             candidate_index=candidate_index,
             geometry_mode=geometry_mode,
+            selector_plan=selector,
         )
     else:
         raw = {

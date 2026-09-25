@@ -9,10 +9,114 @@ FIXED_Z_BOX_POLICY_VERSION = "dry2d_fixed_physical_z_v1"
 # The validated LAMMPS wall/lj126 declaration uses a 2.5 A cutoff. Initial
 # rigid-chain packing therefore reserves this physical wall-interaction layer.
 DRY2D_WALL_CUTOFF_NM = 0.25
+DRY2D_WALL_CLEARANCE_POLICY_VERSION = "dry2d_wall_clearance_v1"
 
 
 class TargetBoxInfeasibleError(RuntimeError):
     """The structure cannot fit in the requested nonperiodic z interval."""
+
+
+def audit_gro_wall_clearance(
+    gro_path: Path,
+    *,
+    required_clearance_nm: float = DRY2D_WALL_CUTOFF_NM,
+    target_height_nm: float | None = None,
+    tolerance_nm: float = 5.0e-4,
+    counterion_resnames: tuple[str, ...] = ("CL",),
+) -> dict[str, Any]:
+    """Audit a fixed-z GRO before applying the physical LAMMPS walls."""
+
+    if required_clearance_nm < 0.0:
+        raise ValueError("required_clearance_nm must not be negative")
+    lines = gro_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 3:
+        raise ValueError(f"Malformed GRO file: {gro_path}")
+    atom_count = int(lines[1].strip())
+    if len(lines) < atom_count + 3:
+        raise ValueError(f"Truncated GRO file: {gro_path}")
+    box = [float(value) for value in lines[2 + atom_count].split()]
+    if len(box) != 3:
+        raise ValueError("Fixed dry2d wall audits require an orthorhombic GRO box")
+    box_height_nm = float(target_height_nm if target_height_nm is not None else box[2])
+    if box_height_nm <= 2.0 * required_clearance_nm:
+        raise TargetBoxInfeasibleError(
+            "target_box_infeasible: dry2d wall clearances leave no mobile interval"
+        )
+
+    violations: list[dict[str, Any]] = []
+    counterion_distances: list[float] = []
+    network_distances: list[float] = []
+    counterion_names = {name.upper() for name in counterion_resnames}
+    threshold = required_clearance_nm - tolerance_nm
+    for file_atom_index, line in enumerate(lines[2 : 2 + atom_count], start=1):
+        try:
+            atom_id = int(line[15:20])
+            resname = line[5:10].strip()
+            atom_name = line[10:15].strip()
+            z_nm = float(line[36:44])
+        except ValueError as exc:
+            raise ValueError(
+                f"Cannot parse GRO atom line {file_atom_index}: {line!r}"
+            ) from exc
+        lower_distance = z_nm
+        upper_distance = box_height_nm - z_nm
+        wall_distance = min(lower_distance, upper_distance)
+        classification = (
+            "mobile_counterion"
+            if resname.upper() in counterion_names
+            else "covalent_network"
+        )
+        if classification == "mobile_counterion":
+            counterion_distances.append(wall_distance)
+        else:
+            network_distances.append(wall_distance)
+        if wall_distance < threshold:
+            violations.append(
+                {
+                    "file_atom_index": file_atom_index,
+                    "atom_id": atom_id,
+                    "resname": resname,
+                    "atom_name": atom_name,
+                    "z_nm": z_nm,
+                    "lower_wall_distance_nm": lower_distance,
+                    "upper_wall_distance_nm": upper_distance,
+                    "minimum_wall_distance_nm": wall_distance,
+                    "classification": classification,
+                }
+            )
+
+    counterion_violations = [
+        row for row in violations if row["classification"] == "mobile_counterion"
+    ]
+    network_violations = [
+        row for row in violations if row["classification"] == "covalent_network"
+    ]
+    return {
+        "accepted": not violations,
+        "policy": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+        "coordinates": str(gro_path.resolve()),
+        "pbc_dimensions": "xy",
+        "atom_count": atom_count,
+        "box_height_nm": box_height_nm,
+        "required_wall_clearance_nm": required_clearance_nm,
+        "tolerance_nm": tolerance_nm,
+        "z_sampling_interval_nm": [
+            required_clearance_nm,
+            box_height_nm - required_clearance_nm,
+        ],
+        "minimum_counterion_wall_distance_nm": (
+            min(counterion_distances) if counterion_distances else None
+        ),
+        "minimum_covalent_network_wall_distance_nm": (
+            min(network_distances) if network_distances else None
+        ),
+        "counterion_wall_clearance_passed": not counterion_violations,
+        "covalent_network_wall_clearance_passed": not network_violations,
+        "mobile_counterion_violation_count": len(counterion_violations),
+        "covalent_network_violation_count": len(network_violations),
+        "violation_count": len(violations),
+        "violations": violations,
+    }
 
 
 def _target_box_error(*, span_nm: float, target_height_nm: float, source: Path) -> str:

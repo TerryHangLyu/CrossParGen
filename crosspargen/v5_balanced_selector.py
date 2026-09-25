@@ -10,6 +10,7 @@ import math
 import os
 import random
 import shutil
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
@@ -63,8 +64,13 @@ class V5SelectorConfig:
     max_unlinked_sequence_run: int = 12
     topology_refinement_iterations: int = 100_000
     topology_refinement_restarts: int = 3
+    topology_refinement_stall_iterations: int = 2_000
+    topology_refinement_progress_interval: int = 250
+    topology_direct_milp_candidate_threshold: int = 30_000
+    topology_direct_milp_global_violation_threshold: int = 24
     topology_milp_fallback: bool = True
     topology_milp_time_limit_s: float = 300.0
+    topology_milp_relative_gap: float = 1.0
     z_lower_quantile: float = 0.02
     z_upper_quantile: float = 0.98
     seed: int = 1009179
@@ -909,6 +915,8 @@ def _milp_refine_topology_uniformity(
         "constraint_count": len(lower_bounds),
         "matrix_nonzero_count": int(constraint_matrix.nnz),
         "time_limit_s": config.topology_milp_time_limit_s,
+        "relative_gap": config.topology_milp_relative_gap,
+        "acceptance_policy": "first_returned_feasible_solution_after_hard_gate_validation",
         "initial_selected_edges_present": len(initial_edge_keys & set(deduplicated)),
         "initial_selected_edge_count": len(initial_edge_keys),
     }
@@ -926,7 +934,7 @@ def _milp_refine_topology_uniformity(
                 "disp": False,
                 "presolve": True,
                 "time_limit": float(config.topology_milp_time_limit_s),
-                "mip_rel_gap": 0.0,
+                "mip_rel_gap": float(config.topology_milp_relative_gap),
             },
         )
     except Exception as exc:
@@ -1055,6 +1063,14 @@ def _refine_topology_uniformity(
             "restarts_requested": config.topology_refinement_restarts,
             "iterations_run": 0,
             "accepted_moves": 0,
+            "local_search_stalled": False,
+            "direct_milp": False,
+            "switch_to_milp_reason": None,
+            "topology_refinement_stall_iterations": (
+                config.topology_refinement_stall_iterations
+            ),
+            "progress": [],
+            "elapsed_time_s": 0.0,
             "milp_fallback_enabled": config.topology_milp_fallback,
             "milp_attempts": [],
             "spatial_metrics_policy": "audit_only",
@@ -1080,13 +1096,57 @@ def _refine_topology_uniformity(
     best_metrics = initial
     accepted_moves = 0
     iterations_run = 0
-    for restart in range(max(1, config.topology_refinement_restarts)):
+    progress: list[dict[str, Any]] = []
+    started_at = time.monotonic()
+    direct_milp = bool(
+        config.pbc_dimensions == "xy"
+        and len(candidates) >= config.topology_direct_milp_candidate_threshold
+        and int(initial["branch_index_global_violation"])
+        >= config.topology_direct_milp_global_violation_threshold
+    )
+    switch_to_milp_reason = (
+        "large_exact_quota_problem"
+        if direct_milp
+        else "local_search_not_accepted"
+    )
+    local_search_stalled = False
+    for restart in range(0 if direct_milp else max(1, config.topology_refinement_restarts)):
         current = list(selected)
         current_metrics = initial
         used = {_site_key(atom) for pair in current for atom in pair[:2]}
         rng = random.Random(config.seed + 32452843 * (restart + 1))
+        iterations_since_improvement = 0
+        restart_accepted_moves = 0
+        restart_stop_reason = "iteration_budget_exhausted"
+        restart_iterations_run = 0
         for iteration in range(config.topology_refinement_iterations):
+            if (
+                config.topology_refinement_stall_iterations > 0
+                and iterations_since_improvement
+                >= config.topology_refinement_stall_iterations
+            ):
+                restart_stop_reason = "consecutive_iterations_without_improvement"
+                local_search_stalled = True
+                break
             iterations_run += 1
+            restart_iterations_run += 1
+            iterations_since_improvement += 1
+            if (
+                config.topology_refinement_progress_interval > 0
+                and iteration % config.topology_refinement_progress_interval == 0
+            ):
+                progress.append(
+                    {
+                        "event": "local_search_progress",
+                        "restart": restart + 1,
+                        "iteration": iteration,
+                        "current_score": current_metrics["score"],
+                        "best_score": best_metrics["score"],
+                        "accepted_moves": accepted_moves,
+                        "iterations_since_improvement": iterations_since_improvement,
+                        "elapsed_time_s": round(time.monotonic() - started_at, 6),
+                    }
+                )
             global_counts = {
                 int(branch): int(count)
                 for branch, count in current_metrics["branch_index_counts"].items()
@@ -1222,17 +1282,60 @@ def _refine_topology_uniformity(
             used.difference_update(old_keys)
             used.update(new_keys)
             accepted_moves += 1
+            restart_accepted_moves += 1
+            iterations_since_improvement = 0
             if tuple(current_metrics["score"]) < tuple(best_metrics["score"]):
                 best_selected = list(current)
                 best_metrics = current_metrics
             if current_metrics["accepted"]:
+                restart_stop_reason = "hard_constraints_satisfied"
                 break
-        if best_metrics["accepted"]:
+        progress.append(
+            {
+                "event": "local_search_restart_complete",
+                "restart": restart + 1,
+                "iteration": restart_iterations_run,
+                "current_score": current_metrics["score"],
+                "best_score": best_metrics["score"],
+                "accepted_moves": accepted_moves,
+                "restart_accepted_moves": restart_accepted_moves,
+                "iterations_since_improvement": iterations_since_improvement,
+                "elapsed_time_s": round(time.monotonic() - started_at, 6),
+                "stop_reason": restart_stop_reason,
+            }
+        )
+        if best_metrics["accepted"] or local_search_stalled:
             break
+
+    if direct_milp:
+        switch_to_milp_reason = "large_exact_quota_problem"
+    elif local_search_stalled:
+        switch_to_milp_reason = "consecutive_iterations_without_improvement"
+    elif config.topology_refinement_iterations == 0:
+        switch_to_milp_reason = "local_search_disabled"
+    elif not best_metrics["accepted"]:
+        switch_to_milp_reason = "local_iteration_or_restart_budget_exhausted"
 
     milp_attempts: list[dict[str, Any]] = []
     pair_counts_preserved = True
     if not best_metrics["accepted"] and config.topology_milp_fallback:
+        progress.append(
+            {
+                "event": "switch_to_milp",
+                "restart": None,
+                "iteration": iterations_run,
+                "current_score": best_metrics["score"],
+                "best_score": best_metrics["score"],
+                "accepted_moves": accepted_moves,
+                "iterations_since_improvement": (
+                    progress[-1].get("iterations_since_improvement", 0)
+                    if progress
+                    else 0
+                ),
+                "elapsed_time_s": round(time.monotonic() - started_at, 6),
+                "reason": switch_to_milp_reason,
+            }
+        )
         # First preserve the mature selector's chain-pair topology exactly. If
         # that subspace is infeasible, permit a global rearrangement while
         # retaining the original diversity and pair-count hard gates.
@@ -1278,6 +1381,14 @@ def _refine_topology_uniformity(
         "restarts_requested": config.topology_refinement_restarts,
         "iterations_run": iterations_run,
         "accepted_moves": accepted_moves,
+        "local_search_stalled": local_search_stalled,
+        "direct_milp": direct_milp,
+        "switch_to_milp_reason": switch_to_milp_reason,
+        "topology_refinement_stall_iterations": (
+            config.topology_refinement_stall_iterations
+        ),
+        "progress": progress,
+        "elapsed_time_s": round(time.monotonic() - started_at, 6),
         "milp_fallback_enabled": config.topology_milp_fallback,
         "milp_attempts": milp_attempts,
         "spatial_metrics_policy": "audit_only",

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
-from crosspargen import copolymer_cleanup
+import pytest
+
+from crosspargen import copolymer_cleanup, make_dry_cleanup
 
 
 def test_formal_make_dry_precleanup_uses_eight_ranks_and_reuses_audit(
@@ -142,3 +145,57 @@ def test_formal_make_dry_accepts_twelve_lammps_ranks(
     assert audit["lammps_ranks"] == 12
     assert audit["lammps_effective_ranks"] == 12
     assert commands[1][commands[1].index("--lammps-ranks") + 1] == "12"
+
+
+def test_prepare_rejects_wall_violations_before_starting_intermol_or_lammps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_gro = tmp_path / "source.gro"
+    source_gro.write_text(
+        "wall violation\n3\n"
+        f"{1:5d}{'CL':<5s}{'CL':>5s}{1:5d}{0.5:8.3f}{0.5:8.3f}{0.010:8.3f}\n"
+        f"{2:5d}{'POL':<5s}{'C1':>5s}{2:5d}{1.0:8.3f}{1.0:8.3f}{5.000:8.3f}\n"
+        f"{2:5d}{'POL':<5s}{'C2':>5s}{3:5d}{1.0:8.3f}{1.0:8.3f}{9.990:8.3f}\n"
+        "  2.00000  2.00000 10.00000\n",
+        encoding="ascii",
+    )
+    source_top = tmp_path / "topol.top"
+    source_top.write_text("[ bonds ]\n1 2 1\n", encoding="ascii")
+    workdir = tmp_path / "cleanup"
+
+    def fake_geometry_topology(_source: Path, output: Path) -> dict[str, object]:
+        output.write_text("[ bonds ]\n1 2 1\n", encoding="ascii")
+        return {"atom_count": 3, "bond_count": 1}
+
+    called = {"external": False}
+
+    def forbidden_external(*_args: object, **_kwargs: object) -> int:
+        called["external"] = True
+        raise AssertionError("InterMol/LAMMPS must not start after wall preflight failure")
+
+    monkeypatch.setattr(
+        make_dry_cleanup,
+        "prepare_bonded_geometry_topology",
+        fake_geometry_topology,
+    )
+    monkeypatch.setattr(make_dry_cleanup, "run_logged", forbidden_external)
+
+    with pytest.raises(RuntimeError, match="wall-clearance preflight failed"):
+        make_dry_cleanup.prepare(
+            argparse.Namespace(
+                workdir=workdir,
+                source_gro=source_gro,
+                source_top=source_top,
+                fixed_box_height_nm=10.0,
+                intermol_python=Path("python"),
+                run_steps=10,
+            )
+        )
+
+    assert called["external"] is False
+    audit = json.loads((workdir / "prepare_audit.json").read_text(encoding="utf-8"))
+    assert audit["lammps_started"] is False
+    wall = audit["wall_clearance_preflight"]
+    assert wall["mobile_counterion_violation_count"] == 1
+    assert wall["covalent_network_violation_count"] == 1
