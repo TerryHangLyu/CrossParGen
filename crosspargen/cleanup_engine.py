@@ -10,7 +10,12 @@ from typing import Any
 
 from .audit import read_json, utc_timestamp, write_json
 from .copolymer_cleanup import run_copolymer_cleanup
-from .fixed_z_box import FIXED_Z_BOX_POLICY_VERSION, enforce_fixed_z_gro
+from .fixed_z_box import (
+    FIXED_Z_BOX_POLICY_VERSION,
+    enforce_fixed_z_gro,
+    gro_contains_resname,
+    preserve_fixed_z_gro,
+)
 from .topology import audit_network_connectivity
 
 
@@ -109,7 +114,12 @@ def run_cleanup_profile(
     stage_topology_workspace(source_gro, source_topology, workdir)
     fixed_z_input: dict[str, Any] | None = None
     if target_box_height_nm is not None:
-        fixed_z_input = enforce_fixed_z_gro(
+        fixed_z_stage = (
+            preserve_fixed_z_gro
+            if gro_contains_resname(workdir / "conf.gro")
+            else enforce_fixed_z_gro
+        )
+        fixed_z_input = fixed_z_stage(
             workdir / "conf.gro",
             workdir / "conf_fixed_z.gro",
             target_height_nm=target_box_height_nm,

@@ -127,10 +127,12 @@ For dry2d, chloride z coordinates are sampled only in
 `[DRY2D_WALL_CUTOFF_NM, box_z - DRY2D_WALL_CUTOFF_NM]`; the current shared
 wall cutoff is 0.25 nm. Bulk3d remains fully periodic and samples the complete
 box. Counterion reuse requires matching source/configuration/output hashes and
-wall-clearance provenance. Immediately before an `xy` LAMMPS wall stage, a
-hard preflight reports mobile-counterion and covalent-network violations
-separately and aborts before LAMMPS if any atom lies inside the reserved wall
-layer.
+wall-clearance provenance. The covalent network is centered before chloride
+placement, and its z frame is frozen after insertion. Immediately before an
+`xy` LAMMPS wall stage, a hard preflight reports mobile-counterion and
+covalent-network violations separately. The 0.25 nm value is the wall
+interaction cutoff, not an excluded layer; the hard 0.10 nm singularity guard
+rejects only coordinates close enough to produce pathological wall forces.
 
 System181 contains 120 `XLK`, 240 `B01`, 240 special bonds, and 240 chloride
 ions. Decimal charge summation gives polymer charge `+240.000 e` and complete

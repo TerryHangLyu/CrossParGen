@@ -101,6 +101,11 @@ def test_counterions_are_inserted_before_cleanup_and_reused_idempotently(
     )
     assert first["passed"]
     assert not first.get("reused_existing_counterions", False)
+    assert first["pre_insertion_centering"]["global_z_translation_nm"] == pytest.approx(
+        1.2
+    )
+    polymer = _gro_coords_by_resname(raw_dir / "conf.gro", "POL")
+    assert polymer[:, 2].tolist() == pytest.approx([1.5, 1.5], abs=1.0e-3)
 
     installed = audit_existing_chloride_counterions(
         package,
@@ -128,6 +133,7 @@ def test_counterions_are_inserted_before_cleanup_and_reused_idempotently(
         pbc_dimensions="xy",
     )
     assert resumed["passed"]
+    assert resumed["reuse_provenance_validation"]["pre_insertion_centering"] is True
     assert resumed["reused_existing_counterions"]
     assert resumed["minimum_requested_distance_nm"] == 0.1
     assert installed["gro_counterion_count"] == 2

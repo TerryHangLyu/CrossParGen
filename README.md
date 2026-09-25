@@ -661,9 +661,12 @@ The selector runs once per candidate; the all-atom builder reuses that plan only
 after source, configuration, implementation, and output hashes pass provenance
 validation. Stalled local topology refinement switches to hard-gate-validated
 MILP instead of exhausting the full local iteration budget. Dry2d chloride ions
-are sampled outside the shared 0.25 nm z-wall interaction layer, and a final
-wall-clearance preflight rejects both counterion and covalent-network violations
-before LAMMPS starts. Bulk3d counterion sampling remains fully periodic.
+are sampled outside the shared 0.25 nm z-wall interaction layer after the
+covalent network receives its final z centering. No later preparation step
+translates the ion-containing structure. A final preflight rejects counterion or
+covalent-network atoms inside the 0.10 nm wall singularity guard; it reports,
+but does not reject, ordinary atoms in the 0.25 nm interaction layer. Bulk3d
+counterion sampling remains fully periodic.
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.

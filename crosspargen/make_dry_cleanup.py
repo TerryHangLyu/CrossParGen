@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import collections
 from collections import deque
+import hashlib
 import json
 import math
 import os
@@ -35,12 +36,14 @@ from run_ring_align_intermol_soft_loop import (  # noqa: E402
 from crosspargen.audit import utc_timestamp, write_json  # noqa: E402
 from crosspargen.copolymer_cleanup import _restore_box_floor  # noqa: E402
 from crosspargen.fixed_z_box import (  # noqa: E402
-    DRY2D_WALL_CUTOFF_NM,
+    DRY2D_WALL_SINGULARITY_GUARD_NM,
     FIXED_Z_BOX_POLICY_VERSION,
     audit_gro_wall_clearance,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
+    gro_contains_resname,
+    preserve_fixed_z_gro,
 )
 from crosspargen.lammps_acceleration import (  # noqa: E402
     ACCELERATION_MODES,
@@ -527,18 +530,26 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         geometry_topology,
     )
     if args.fixed_box_height_nm is not None:
+        contains_counterions = gro_contains_resname(wrapped_input)
+        fixed_z_stage = (
+            preserve_fixed_z_gro
+            if contains_counterions
+            else enforce_fixed_z_gro
+        )
         bonded_z_unwrap = {
-            **enforce_fixed_z_gro(
+            **fixed_z_stage(
                 wrapped_input,
                 workdir / "conf.gro",
                 target_height_nm=args.fixed_box_height_nm,
             ),
             "bonded_z_unwrap_skipped": True,
             "reason": "z is nonperiodic in the fixed-height dry2d contract",
+            "contains_counterions": contains_counterions,
+            "post_counterion_z_translation_forbidden": contains_counterions,
         }
         wall_clearance_preflight = audit_gro_wall_clearance(
             workdir / "conf.gro",
-            required_clearance_nm=DRY2D_WALL_CUTOFF_NM,
+            required_clearance_nm=DRY2D_WALL_SINGULARITY_GUARD_NM,
             target_height_nm=args.fixed_box_height_nm,
         )
         wall_clearance_path = workdir / "wall_clearance_preflight.json"
@@ -631,6 +642,13 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "success": rc == 0 and data_qc["passed_make_dry_gate"],
         "source_gro": str(args.source_gro.resolve()),
         "source_top": str(args.source_top.resolve()),
+        "final_lammps_input_gro": str((workdir / "conf.gro").resolve()),
+        "final_lammps_input_gro_sha256": hashlib.sha256(
+            (workdir / "conf.gro").read_bytes()
+        ).hexdigest(),
+        "final_lammps_input_topology_sha256": hashlib.sha256(
+            (workdir / "topol.top").read_bytes()
+        ).hexdigest(),
         "staged_topology_dependencies": staged_topology_dependencies,
         "geometry_topology": str(geometry_topology),
         "geometry_topology_audit": geometry_topology_audit,
@@ -787,7 +805,7 @@ def _collect_lammps_output(
     )
     centered = workdir / "soft_min_z_centered.gro"
     centering = (
-        enforce_fixed_z_gro(
+        preserve_fixed_z_gro(
             soft_gro,
             centered,
             target_height_nm=args.fixed_box_height_nm,

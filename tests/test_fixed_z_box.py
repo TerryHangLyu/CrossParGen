@@ -6,11 +6,13 @@ import pytest
 
 from crosspargen.fixed_z_box import (
     DRY2D_WALL_CUTOFF_NM,
+    DRY2D_WALL_SINGULARITY_GUARD_NM,
     TargetBoxInfeasibleError,
     audit_gro_wall_clearance,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
+    preserve_fixed_z_gro,
 )
 
 
@@ -100,3 +102,38 @@ def test_wall_clearance_audit_separates_counterion_and_network_violations(
         "mobile_counterion",
         "covalent_network",
     }
+
+
+def test_wall_singularity_guard_allows_normal_wall_interaction_layer(
+    tmp_path: Path,
+) -> None:
+    gro = tmp_path / "wall_interaction.gro"
+    _write_gro(gro, [0.151, 5.0, 9.764], 10.0)
+
+    audit = audit_gro_wall_clearance(
+        gro,
+        required_clearance_nm=DRY2D_WALL_SINGULARITY_GUARD_NM,
+    )
+
+    assert audit["accepted"] is True
+    assert audit["required_wall_clearance_nm"] == 0.10
+    assert audit["wall_interaction_cutoff_nm"] == 0.25
+    assert audit["covalent_network_within_wall_interaction_cutoff_count"] == 2
+    assert audit["hard_failure_boundary"] == "wall_singularity_guard"
+
+
+def test_preserve_fixed_z_gro_does_not_recenter_final_coordinates(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.gro"
+    output = tmp_path / "staged.gro"
+    _write_gro(source, [0.264, 5.0, 9.736], 12.0)
+
+    audit = preserve_fixed_z_gro(source, output, target_height_nm=10.0)
+    lines = output.read_text(encoding="ascii").splitlines()
+    z_values = [float(line[36:44]) for line in lines[2:5]]
+
+    assert z_values == pytest.approx([0.264, 5.0, 9.736], abs=1.0e-6)
+    assert float(lines[-1].split()[2]) == 10.0
+    assert audit["global_z_translation_nm"] == 0.0
+    assert audit["coordinates_frozen"] is True

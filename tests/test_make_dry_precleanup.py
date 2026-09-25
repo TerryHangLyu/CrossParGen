@@ -199,3 +199,59 @@ def test_prepare_rejects_wall_violations_before_starting_intermol_or_lammps(
     wall = audit["wall_clearance_preflight"]
     assert wall["mobile_counterion_violation_count"] == 1
     assert wall["covalent_network_violation_count"] == 1
+
+
+def test_prepare_freezes_z_after_counterion_insertion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_gro = tmp_path / "source.gro"
+    source_gro.write_text(
+        "final ion coordinates\n3\n"
+        f"{1:5d}{'POL':<5s}{'C1':>5s}{1:5d}{0.5:8.3f}{0.5:8.3f}{0.151:8.3f}\n"
+        f"{1:5d}{'POL':<5s}{'C2':>5s}{2:5d}{0.5:8.3f}{0.5:8.3f}{9.700:8.3f}\n"
+        f"{2:5d}{'CL':<5s}{'CL':>5s}{3:5d}{1.0:8.3f}{1.0:8.3f}{9.736:8.3f}\n"
+        "  2.00000  2.00000 10.00000\n",
+        encoding="ascii",
+    )
+    source_top = tmp_path / "topol.top"
+    source_top.write_text("[ bonds ]\n1 2 1\n", encoding="ascii")
+    workdir = tmp_path / "cleanup"
+
+    def fake_geometry_topology(_source: Path, output: Path) -> dict[str, object]:
+        output.write_text("[ bonds ]\n1 2 1\n", encoding="ascii")
+        return {"atom_count": 3, "bond_count": 1}
+
+    def inspect_staged_coordinates(
+        _command: list[str], cwd: Path, _log: Path, _env: dict[str, str]
+    ) -> int:
+        lines = (cwd / "conf.gro").read_text(encoding="ascii").splitlines()
+        z_values = [float(row[36:44]) for row in lines[2:5]]
+        assert z_values == pytest.approx([0.151, 9.700, 9.736], abs=1.0e-6)
+        raise RuntimeError("staged coordinates inspected")
+
+    monkeypatch.setattr(
+        make_dry_cleanup,
+        "prepare_bonded_geometry_topology",
+        fake_geometry_topology,
+    )
+    monkeypatch.setattr(make_dry_cleanup, "run_logged", inspect_staged_coordinates)
+
+    with pytest.raises(RuntimeError, match="staged coordinates inspected"):
+        make_dry_cleanup.prepare(
+            argparse.Namespace(
+                workdir=workdir,
+                source_gro=source_gro,
+                source_top=source_top,
+                fixed_box_height_nm=10.0,
+                intermol_python=Path("python"),
+                run_steps=10,
+            )
+        )
+
+    wall = json.loads(
+        (workdir / "wall_clearance_preflight.json").read_text(encoding="utf-8")
+    )
+    assert wall["accepted"] is True
+    assert wall["minimum_covalent_network_wall_distance_nm"] == pytest.approx(0.151)
+    assert wall["minimum_counterion_wall_distance_nm"] == pytest.approx(0.264)

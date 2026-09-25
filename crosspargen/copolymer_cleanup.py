@@ -9,7 +9,12 @@ import sys
 from typing import Any
 
 from .audit import utc_timestamp, write_json
-from .fixed_z_box import FIXED_Z_BOX_POLICY_VERSION, enforce_fixed_z_gro
+from .fixed_z_box import (
+    FIXED_Z_BOX_POLICY_VERSION,
+    enforce_fixed_z_gro,
+    gro_contains_resname,
+    preserve_fixed_z_gro,
+)
 from .pe_aromatic_cleanup import (
     PROJECT_ROOT,
     REFERENCE_CLEANUP_DIR,
@@ -203,7 +208,12 @@ def _restore_box_floor(
     floor_source = workdir / floor_gro_name
     if fixed_z_nm is not None:
         output_name = f"{label}_box_restored.gro"
-        audit = enforce_fixed_z_gro(
+        fixed_z_stage = (
+            preserve_fixed_z_gro
+            if gro_contains_resname(source)
+            else enforce_fixed_z_gro
+        )
+        audit = fixed_z_stage(
             source,
             workdir / output_name,
             target_height_nm=fixed_z_nm,
@@ -219,7 +229,7 @@ def _restore_box_floor(
             ),
             "reason": (
                 "Dry2d target box height is an immutable physical wall separation. "
-                "Only one global z translation is permitted; z images are not periodic."
+                "Post-counterion coordinates are preserved; z images are not periodic."
             ),
         }
     lines = source.read_text(encoding="utf-8").splitlines()

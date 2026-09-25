@@ -52,6 +52,7 @@ from .fixed_z_box import (
     DRY2D_WALL_CUTOFF_NM,
     FIXED_Z_BOX_POLICY_VERSION,
     audit_gro_wall_clearance,
+    enforce_fixed_z_gro,
 )
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import ensure_boss51_chloride_forcefield
@@ -3592,7 +3593,7 @@ def audit_existing_chloride_counterions(
     return audit
 
 
-COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v1"
+COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v2"
 
 
 def _sha256_file(path: Path) -> str:
@@ -3675,6 +3676,30 @@ def add_chloride_counterions(
     source_top = Path(topology["topology"]).resolve()
     installed_top = raw_dir / "topol.top"
     lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
+    existing_gro_count = _count_gro_resname(source_gro, "CL")
+    existing_top_count = (
+        _count_topology_molecules(installed_top, "CL")
+        if installed_top.is_file()
+        else 0
+    )
+    pre_insertion_centering: dict[str, Any] | None = None
+    if pbc_dimensions == "xy" and not existing_gro_count and not existing_top_count:
+        centered_source = source_gro.with_name(
+            f".{source_gro.name}.pre_counterion_centered.tmp"
+        )
+        pre_insertion_centering = enforce_fixed_z_gro(
+            source_gro,
+            centered_source,
+            target_height_nm=float(box[2]),
+        )
+        centered_source.replace(source_gro)
+        pre_insertion_centering["output"] = str(source_gro)
+        pre_insertion_centering["coordinates_sha256"] = _sha256_file(source_gro)
+        write_json(
+            package_dir / f"system{system}_pre_counterion_centering_audit.json",
+            pre_insertion_centering,
+        )
+        lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
     placement_seed = (seed + _system_seed_offset(system)) % (2**32)
     insertion_config = _counterion_insertion_config(
         system=system,
@@ -3687,12 +3712,6 @@ def add_chloride_counterions(
     insertion_config_sha256 = _canonical_payload_sha256(insertion_config)
     source_gro_sha256_before_insertion = _sha256_file(source_gro)
     source_topology_sha256_before_insertion = _sha256_file(source_top)
-    existing_gro_count = _count_gro_resname(source_gro, "CL")
-    existing_top_count = (
-        _count_topology_molecules(installed_top, "CL")
-        if installed_top.is_file()
-        else 0
-    )
     if existing_gro_count or existing_top_count:
         prior_audit_path = package_dir / f"system{system}_counterion_insertion_audit.json"
         prior_audit = read_json(prior_audit_path) if prior_audit_path.is_file() else {}
@@ -3742,6 +3761,10 @@ def add_chloride_counterions(
             },
             "source_gro_lineage_present": bool(
                 prior_audit.get("source_gro_sha256_before_insertion")
+            ),
+            "pre_insertion_centering": bool(
+                isinstance(prior_audit.get("pre_insertion_centering"), dict)
+                and prior_audit["pre_insertion_centering"].get("accepted")
             ),
             "source_topology_sha256": prior_audit.get(
                 "source_topology_sha256_before_insertion"
@@ -3813,6 +3836,9 @@ def add_chloride_counterions(
                 "counterion_wall_clearance_passed"
             ],
             "z_sampling_interval_nm": insertion_config["z_sampling_interval_nm"],
+            "pre_insertion_centering": prior_audit.get(
+                "pre_insertion_centering"
+            ),
             "insertion_config": insertion_config,
             "insertion_config_sha256": insertion_config_sha256,
             "output_gro_sha256": _sha256_file(source_gro),
@@ -3974,6 +4000,7 @@ def add_chloride_counterions(
         ],
         "z_sampling_interval_nm": insertion_config["z_sampling_interval_nm"],
         "wall_clearance_audit": wall_clearance,
+        "pre_insertion_centering": pre_insertion_centering,
         "insertion_config": insertion_config,
         "insertion_config_sha256": insertion_config_sha256,
         "placement_trials": trials,

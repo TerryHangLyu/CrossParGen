@@ -1,19 +1,43 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import re
 from typing import Any
 
 
 FIXED_Z_BOX_POLICY_VERSION = "dry2d_fixed_physical_z_v1"
-# The validated LAMMPS wall/lj126 declaration uses a 2.5 A cutoff. Initial
-# rigid-chain packing therefore reserves this physical wall-interaction layer.
+# The validated LAMMPS wall/lj126 declaration uses sigma=1 A and a 2.5 A
+# interaction cutoff.  The cutoff is not an excluded-volume distance: atoms
+# may legitimately enter that interaction layer.  Counterions are sampled
+# outside it as a conservative placement policy, while the smaller singularity
+# guard is the hard pre-LAMMPS failure boundary.
 DRY2D_WALL_CUTOFF_NM = 0.25
-DRY2D_WALL_CLEARANCE_POLICY_VERSION = "dry2d_wall_clearance_v1"
+DRY2D_WALL_SINGULARITY_GUARD_NM = 0.10
+DRY2D_WALL_CLEARANCE_POLICY_VERSION = "dry2d_wall_clearance_v2"
 
 
 class TargetBoxInfeasibleError(RuntimeError):
     """The structure cannot fit in the requested nonperiodic z interval."""
+
+
+def gro_contains_resname(
+    gro_path: Path,
+    resnames: tuple[str, ...] = ("CL",),
+) -> bool:
+    """Return whether a GRO contains one of the requested residue names."""
+
+    lines = gro_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 3:
+        raise ValueError(f"Malformed GRO file: {gro_path}")
+    atom_count = int(lines[1].strip())
+    if len(lines) < atom_count + 3:
+        raise ValueError(f"Truncated GRO file: {gro_path}")
+    wanted = {name.upper() for name in resnames}
+    return any(
+        row[5:10].strip().upper() in wanted
+        for row in lines[2 : 2 + atom_count]
+    )
 
 
 def audit_gro_wall_clearance(
@@ -99,6 +123,13 @@ def audit_gro_wall_clearance(
         "atom_count": atom_count,
         "box_height_nm": box_height_nm,
         "required_wall_clearance_nm": required_clearance_nm,
+        "wall_interaction_cutoff_nm": DRY2D_WALL_CUTOFF_NM,
+        "hard_failure_boundary": (
+            "wall_singularity_guard"
+            if required_clearance_nm <= DRY2D_WALL_SINGULARITY_GUARD_NM
+            else "caller_requested_clearance"
+        ),
+        "coordinates_sha256": hashlib.sha256(gro_path.read_bytes()).hexdigest(),
         "tolerance_nm": tolerance_nm,
         "z_sampling_interval_nm": [
             required_clearance_nm,
@@ -109,6 +140,12 @@ def audit_gro_wall_clearance(
         ),
         "minimum_covalent_network_wall_distance_nm": (
             min(network_distances) if network_distances else None
+        ),
+        "counterion_within_wall_interaction_cutoff_count": sum(
+            distance < DRY2D_WALL_CUTOFF_NM for distance in counterion_distances
+        ),
+        "covalent_network_within_wall_interaction_cutoff_count": sum(
+            distance < DRY2D_WALL_CUTOFF_NM for distance in network_distances
         ),
         "counterion_wall_clearance_passed": not counterion_violations,
         "covalent_network_wall_clearance_passed": not network_violations,
@@ -205,6 +242,62 @@ def enforce_fixed_z_gro(
         "z_min_after_nm": centered_min,
         "z_max_after_nm": centered_max,
         "per_atom_z_wrapping": False,
+    }
+
+
+def preserve_fixed_z_gro(
+    source: Path,
+    output: Path,
+    *,
+    target_height_nm: float,
+    tolerance_nm: float = 1.0e-6,
+) -> dict[str, Any]:
+    """Stage an already positioned dry2d structure without translating it."""
+
+    if target_height_nm <= 0.0:
+        raise ValueError("target_height_nm must be positive")
+    lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 3:
+        raise ValueError(f"Malformed GRO file: {source}")
+    atom_count = int(lines[1].strip())
+    if len(lines) < atom_count + 3:
+        raise ValueError(f"Truncated GRO file: {source}")
+    box = [float(value) for value in lines[2 + atom_count].split()]
+    if len(box) != 3:
+        raise ValueError("Fixed dry2d z boxes require orthorhombic GRO boxes")
+    z_values = [float(line[36:44]) for line in lines[2 : 2 + atom_count]]
+    z_min = min(z_values) if z_values else 0.5 * target_height_nm
+    z_max = max(z_values) if z_values else 0.5 * target_height_nm
+    if z_min < -tolerance_nm or z_max > target_height_nm + tolerance_nm:
+        raise TargetBoxInfeasibleError(
+            "target_box_infeasible: frozen post-counterion coordinates have z range "
+            f"[{z_min:.6f}, {z_max:.6f}] nm outside [0, {target_height_nm:.6f}] "
+            f"nm for {source}"
+        )
+    staged = lines[: 2 + atom_count]
+    staged.append(
+        "".join(f"{value:10.5f}" for value in (box[0], box[1], target_height_nm))
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(staged) + "\n", encoding="utf-8")
+    return {
+        "accepted": True,
+        "policy": FIXED_Z_BOX_POLICY_VERSION,
+        "source": str(source),
+        "output": str(output),
+        "atom_count": atom_count,
+        "input_box_nm": box,
+        "output_box_nm": [box[0], box[1], float(target_height_nm)],
+        "target_box_height_nm": float(target_height_nm),
+        "z_wall_planes_nm": [0.0, float(target_height_nm)],
+        "z_min_before_nm": z_min,
+        "z_max_before_nm": z_max,
+        "z_span_nm": z_max - z_min,
+        "global_z_translation_nm": 0.0,
+        "z_min_after_nm": z_min,
+        "z_max_after_nm": z_max,
+        "per_atom_z_wrapping": False,
+        "coordinates_frozen": True,
     }
 
 
