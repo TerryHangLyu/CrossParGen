@@ -12749,3 +12749,12 @@ angle、piercing、wall、原子/拓扑组成、counterion、盒高和交联连�
 完整 QC、前序 checkpoint id 和运行资源分别记录，最后原子写入 `completed_audit.json`
 与 `latest_valid_checkpoint.json`。中断轮次没有 completed 标记，不会覆盖上一完整轮；
 恢复从最后完整且物理上下文兼容的输出继续。
+
+真实四套旧目录还暴露出一个更窄的边界问题：后续 counterion/topology 生命周期已经
+改变当前发布的 `conf.gro` 字节，但旧循环修复产物仍有受信任的路径和 SHA256 证据。
+若 LAMMPS 复用唯一失败项是 `source_gro_byte_identical`，且存在该下游候选或兼容的
+事务 checkpoint，planner 现在把 LAMMPS 标记为
+`superseded_pending_validation`，action 为 `validate_downstream_checkpoint`，并把恢复
+边界推进到 `pre_em_geometry_repair`。executor 在任何正式 LAMMPS 启动前重新执行完整
+QC；通过则直接进入 GROMACS，不通过则从候选继续局部修复。topology 语义、墙模型、
+盒高、步数、engine health 或输出完整性任一不匹配时不适用这个例外。

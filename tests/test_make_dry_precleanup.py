@@ -157,17 +157,12 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
         "detect": {"piercing_count": 0},
         "planarity": {"failure_count": 0},
     }
-    unclean = {
-        **clean,
-        "bond": {"missing_param_count": 0, "fail_count": 1},
-    }
-
     def fake_formal(*_args, **_kwargs):
-        (workdir / "formal.gro").write_text("formal\n0\n1 1 10\n", encoding="ascii")
-        return "formal.gro", {"success": True, "reused_existing_output": True}
+        raise AssertionError("formal LAMMPS must be superseded by downstream QC")
 
     def fake_qc(_workdir, gro, *_args, **_kwargs):
-        return unclean if gro == "formal.gro" else clean
+        assert gro in {"prior_pre_em.gro", "final.gro"}
+        return clean
 
     def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
         assert gro == "prior_pre_em.gro"
@@ -210,11 +205,19 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
         package,
         request_gpu=False,
         target_box_height_nm=10.0,
+        resume_stage_actions={
+            "post_crosslink_lammps_cleanup": "validate_downstream_checkpoint",
+            "pre_em_geometry_repair": "run_fresh_pre_em_qc",
+        },
     )
 
     assert audit["accepted"] is True
     assert audit["pre_em_resume"]["reused"] is True
     assert audit["pre_em_gro"] == "prior_pre_em.gro"
+    assert audit["formal_make_dry_precleanup"]["skipped"] is True
+    assert audit["formal_make_dry_precleanup"]["reason"] == (
+        "superseded_by_trusted_downstream_candidate_full_qc"
+    )
     migration = json.loads(
         (package / "pre_em_geometry_repair_audit.json").read_text(
             encoding="utf-8"

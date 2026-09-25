@@ -685,6 +685,37 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     assert pre_em_stage["status"] == "migrated_pending_validation"
     assert pre_em_stage["action"] == "run_fresh_pre_em_qc"
 
+    lammps_wrapper_path = post_dir / "make_dry_precleanup_audit.json"
+    lammps_wrapper = json.loads(lammps_wrapper_path.read_text(encoding="utf-8"))
+    lammps_wrapper["source_hashes"]["gro_sha256"] = "legacy-source-no-longer-published"
+    lammps_wrapper_path.write_text(json.dumps(lammps_wrapper), encoding="utf-8")
+    downstream_plan = build_dry2d_resume_plan(
+        package,
+        expected_target_fingerprint=target_fingerprint,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+        expected_counterions=0,
+    )
+    assert downstream_plan["selected_resume_boundary"] == "pre_em_geometry_repair"
+    downstream_lammps = next(
+        row
+        for row in downstream_plan["stages"]
+        if row["stage"] == "post_crosslink_lammps_cleanup"
+    )
+    assert downstream_lammps["status"] == "superseded_pending_validation"
+    assert downstream_lammps["action"] == "validate_downstream_checkpoint"
+    assert "post_crosslink_lammps_cleanup" not in downstream_plan["reuse_stages"]
+
     topology_audit_path = package / "copolymer_topology_audit.json"
     topology_audit = json.loads(topology_audit_path.read_text(encoding="utf-8"))
     topology_audit["resume_provenance"]["topology_sha256"] = "untrusted"

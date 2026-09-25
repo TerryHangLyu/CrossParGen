@@ -450,3 +450,12 @@ the next local repair round without replaying the completed 200,000-step
 formal LAMMPS precleanup. Repair rounds are transactionally registered under
 `geometry_repair/iteration_NNN`, so an interrupted next round resumes from the
 last complete compatible checkpoint.
+
+If the only failed formal-LAMMPS reuse check is byte identity of its original
+source GRO, and a lineage-verified downstream pre-EM candidate or compatible
+transactional repair checkpoint exists, the planner records
+`superseded_pending_validation` with action
+`validate_downstream_checkpoint`. The executor validates that downstream
+structure before invoking formal LAMMPS. This exception does not cover a
+changed topology semantic hash, wall model, box height, run length, failed
+engine-health audit, missing output, or any other physical mismatch.

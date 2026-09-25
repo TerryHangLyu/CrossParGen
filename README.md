@@ -710,6 +710,12 @@ pending candidates until current bond, angle, piercing, wall, composition,
 counterion, box, and connectivity checks pass. Local repair rounds are stored
 under `geometry_repair/iteration_NNN`, allowing recovery from the last complete
 round rather than replaying the initial 200,000-step LAMMPS cleanup.
+When a later counterion/topology migration has changed the currently published
+`conf.gro` bytes, a lineage-verified legacy pre-EM candidate may supersede only
+the resulting `source_gro_byte_identical` failure. The plan records
+`superseded_pending_validation`/`validate_downstream_checkpoint`; execution
+then performs the full current QC before any formal LAMMPS launch. Other
+LAMMPS provenance or physics failures still require the LAMMPS stage to rerun.
 
 The post-`pdb2gmx` topology is published as a complete, versioned bundle rather
 than as a lone `topol.top`. CrossParGen recursively materializes local include

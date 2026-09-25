@@ -911,38 +911,6 @@ def run_copolymer_cleanup(
     if pbc_dimensions == "xyz" and target_box_height_nm is not None:
         raise ValueError("A fixed nonperiodic z height is not valid for periodic xyz cleanup")
 
-    if pbc_dimensions == "xyz":
-        formal_start_gro = "conf.gro"
-        formal_make_dry = {
-            "created_at": utc_timestamp(),
-            "phase": "formal_make_dry_precleanup",
-            "success": True,
-            "executed": False,
-            "skipped": True,
-            "reason": (
-                "Periodic 3D bulk cleanup has no z walls or slab-only xy-NPT "
-                "precleanup; it starts from the fully periodic topology source."
-            ),
-        }
-    else:
-        formal_start_gro, formal_make_dry = _run_formal_make_dry_precleanup(
-            package_dir,
-            workdir,
-            system=str(topology_audit.get("system") or "CrossParGen"),
-            lammps_command=lammps_command,
-            mpiexec_command=mpiexec_command,
-            lammps_acceleration=lammps_acceleration,
-            lammps_gpu_id=lammps_gpu_id,
-            target_box_height_nm=target_box_height_nm,
-            ranks=lammps_ranks,
-            required_resume_action=(resume_stage_actions or {}).get(
-                "post_crosslink_lammps_cleanup"
-            ),
-        )
-    initial_qc = _qc(workdir, formal_start_gro, "cleanup_initial", jobs)
-    pre_em_gro = formal_start_gro
-    pre_em_qc = initial_qc
-    repair_attempts: list[dict[str, Any]] = []
     geometry_root = package_dir / "geometry_repair"
     current_checkpoint_context = {
         "pbc_dimensions": pbc_dimensions,
@@ -974,10 +942,6 @@ def run_copolymer_cleanup(
     next_checkpoint_iteration = (
         max(existing_iteration_indices) + 1 if existing_iteration_indices else 0
     )
-    pre_em_resume: dict[str, Any] = {
-        "reused": False,
-        "reason": "formal_start_geometry_already_clean",
-    }
     prior_cleanup_path = package_dir / "cleanup_loop_audit.json"
     prior_cleanup = _read_json(prior_cleanup_path) if prior_cleanup_path.is_file() else {}
     prior_pre_em_name = str(prior_cleanup.get("pre_em_gro") or "")
@@ -992,9 +956,8 @@ def run_copolymer_cleanup(
             if isinstance(row, dict)
         },
     }
-    legacy_candidate_trusted = bool(
-        formal_make_dry.get("reused_existing_output")
-        and prior_pre_em_path is not None
+    legacy_candidate_evidence = bool(
+        prior_pre_em_path is not None
         and prior_pre_em_path.is_relative_to(workdir.resolve())
         and prior_pre_em_path.is_file()
         and any(
@@ -1007,6 +970,9 @@ def run_copolymer_cleanup(
             or _core_geometry_accepted(prior_cleanup.get("pre_em_qc"))
         )
     )
+    planned_post_lammps_action = (resume_stage_actions or {}).get(
+        "post_crosslink_lammps_cleanup"
+    )
     resume_candidate_name: str | None = None
     resume_candidate_source = None
     if completed_checkpoints:
@@ -1014,9 +980,79 @@ def run_copolymer_cleanup(
         shutil.copy2(checkpoint_output, workdir / "resumed_geometry_checkpoint.gro")
         resume_candidate_name = "resumed_geometry_checkpoint.gro"
         resume_candidate_source = "transactional_geometry_checkpoint"
-    elif legacy_candidate_trusted:
+    elif legacy_candidate_evidence:
         resume_candidate_name = prior_pre_em_name
         resume_candidate_source = "legacy_cleanup_loop_candidate"
+
+    if pbc_dimensions == "xyz":
+        if planned_post_lammps_action == "validate_downstream_checkpoint":
+            raise RuntimeError(
+                "accepted_resume_plan_runtime_mismatch: a slab-only downstream "
+                "LAMMPS supersession action was requested for periodic bulk cleanup"
+            )
+        formal_start_gro = "conf.gro"
+        formal_make_dry = {
+            "created_at": utc_timestamp(),
+            "phase": "formal_make_dry_precleanup",
+            "success": True,
+            "executed": False,
+            "skipped": True,
+            "reason": (
+                "Periodic 3D bulk cleanup has no z walls or slab-only xy-NPT "
+                "precleanup; it starts from the fully periodic topology source."
+            ),
+        }
+    elif planned_post_lammps_action == "validate_downstream_checkpoint":
+        if resume_candidate_name is None:
+            raise RuntimeError(
+                "accepted_resume_plan_runtime_mismatch: post-crosslink LAMMPS "
+                "was superseded by downstream validation but the referenced "
+                "candidate cannot be proven at execution time"
+            )
+        formal_start_gro = resume_candidate_name
+        formal_make_dry = {
+            "created_at": utc_timestamp(),
+            "phase": "formal_make_dry_precleanup",
+            "success": True,
+            "executed": False,
+            "skipped": True,
+            "reused_existing_output": False,
+            "reason": "superseded_by_trusted_downstream_candidate_full_qc",
+            "resume_action_consumed": planned_post_lammps_action,
+            "downstream_candidate_source": resume_candidate_source,
+            "downstream_candidate_gro": str(workdir / resume_candidate_name),
+            "downstream_candidate_gro_sha256": _sha256(
+                workdir / resume_candidate_name
+            ),
+            "source_cleanup_loop_audit": str(prior_cleanup_path),
+        }
+    else:
+        formal_start_gro, formal_make_dry = _run_formal_make_dry_precleanup(
+            package_dir,
+            workdir,
+            system=str(topology_audit.get("system") or "CrossParGen"),
+            lammps_command=lammps_command,
+            mpiexec_command=mpiexec_command,
+            lammps_acceleration=lammps_acceleration,
+            lammps_gpu_id=lammps_gpu_id,
+            target_box_height_nm=target_box_height_nm,
+            ranks=lammps_ranks,
+            required_resume_action=planned_post_lammps_action,
+        )
+        if (
+            resume_candidate_source == "legacy_cleanup_loop_candidate"
+            and not formal_make_dry.get("reused_existing_output")
+        ):
+            resume_candidate_name = None
+            resume_candidate_source = None
+    initial_qc = _qc(workdir, formal_start_gro, "cleanup_initial", jobs)
+    pre_em_gro = formal_start_gro
+    pre_em_qc = initial_qc
+    repair_attempts: list[dict[str, Any]] = []
+    pre_em_resume: dict[str, Any] = {
+        "reused": False,
+        "reason": "formal_start_geometry_already_clean",
+    }
 
     candidate_validation: dict[str, Any] | None = None
     if resume_candidate_name is not None:

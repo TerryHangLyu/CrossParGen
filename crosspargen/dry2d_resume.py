@@ -30,11 +30,15 @@ from .fixed_z_box import (
 )
 
 
-RESUME_PLAN_SCHEMA_VERSION = 2
-RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v2"
+RESUME_PLAN_SCHEMA_VERSION = 3
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v3"
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _VALID_REUSE_STATES = {"valid", "migrated_valid"}
+_NONINVALID_STAGE_STATES = {
+    *_VALID_REUSE_STATES,
+    "superseded_pending_validation",
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -790,6 +794,31 @@ def build_dry2d_resume_plan(
             else ["pre_em_geometry_not_revalidated_clean"]
         ),
     }
+    downstream_candidate = (
+        compatible_checkpoints[-1] if compatible_checkpoints else None
+    )
+    if downstream_candidate is None and legacy_candidate:
+        downstream_candidate = {
+            "kind": "legacy_pre_em_candidate",
+            "path": str(pre_em_path),
+            "sha256": sha256_file(pre_em_path),
+        }
+    if (
+        downstream_candidate is not None
+        and post_lammps.get("status") == "stale"
+        and set(post_lammps.get("failures", [])) == {"source_gro_byte_identical"}
+    ):
+        post_lammps = {
+            **post_lammps,
+            "status": "superseded_pending_validation",
+            "reusable": False,
+            "superseded_by": "pre_em_geometry_repair",
+            "downstream_candidate": downstream_candidate,
+            "reasons": [
+                "legacy_lammps_source_bytes_changed_but_a_trusted_downstream_"
+                "candidate_requires_current_full_qc"
+            ],
+        }
     final_qc = _audit_stage(
         package_dir,
         stage="final_gromacs_em_and_qc",
@@ -869,20 +898,24 @@ def build_dry2d_resume_plan(
     for row in stages:
         if row["status"] == "not_requested":
             continue
-        if invalid_seen and row["status"] in _VALID_REUSE_STATES:
+        if invalid_seen and row["status"] in _NONINVALID_STAGE_STATES:
             row["status_before_invalidation"] = row["status"]
             row["status"] = "stale"
             row["reusable"] = False
             row.setdefault("reasons", []).append(
                 f"invalidated_by_upstream_stage:{invalidated_by}"
             )
-        if row["status"] not in _VALID_REUSE_STATES and not invalid_seen:
+        if row["status"] not in _NONINVALID_STAGE_STATES and not invalid_seen:
             invalid_seen = True
             invalidated_by = row["stage"]
     for row in stages:
         row["action"] = stage_action(row["status"])
     boundary = next(
-        (row["stage"] for row in stages if row["status"] not in _VALID_REUSE_STATES | {"not_requested"}),
+        (
+            row["stage"]
+            for row in stages
+            if row["status"] not in _NONINVALID_STAGE_STATES | {"not_requested"}
+        ),
         "complete",
     )
     deterministic = {
