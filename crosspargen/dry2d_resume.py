@@ -1,0 +1,742 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Iterable
+
+from .audit import read_json, utc_timestamp, write_json
+from .gromacs_wall import inspect_gromacs_wall_contract
+
+
+RESUME_PLAN_SCHEMA_VERSION = 1
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v1"
+
+_INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
+_VALID_REUSE_STATES = {"valid", "migrated_valid"}
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _stable_hash(payload: Any) -> str:
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _canonical_token(token: str) -> str:
+    lowered = token.strip().lower()
+    try:
+        value = Decimal(lowered)
+    except InvalidOperation:
+        return lowered
+    if not value.is_finite():
+        return lowered
+    normalized = value.normalize()
+    if normalized == 0:
+        return "0"
+    return format(normalized, "f")
+
+
+def mdp_semantic_payload(path: Path) -> dict[str, Any]:
+    path = path.resolve()
+    values: dict[str, list[str]] = {}
+    malformed: list[str] = []
+    if not path.is_file():
+        return {"exists": False, "values": values, "malformed": malformed}
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if not line:
+            continue
+        if "=" not in line:
+            malformed.append(" ".join(line.split()).lower())
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip().lower()] = [
+            _canonical_token(token) for token in value.split()
+        ]
+    return {"exists": True, "values": values, "malformed": malformed}
+
+
+def mdp_semantic_sha256(path: Path) -> str | None:
+    payload = mdp_semantic_payload(path)
+    return _stable_hash(payload) if payload["exists"] else None
+
+
+def _resolve_include(parent: Path, include: str) -> Path:
+    candidate = Path(include)
+    return candidate.resolve() if candidate.is_absolute() else (parent / candidate).resolve()
+
+
+def topology_semantic_payload(path: Path) -> dict[str, Any]:
+    """Expand local includes and ignore comments, paths, and wall overlay names."""
+
+    visited: set[Path] = set()
+    missing: list[dict[str, str]] = []
+
+    def expand(current: Path) -> list[str]:
+        current = current.resolve()
+        if current in visited:
+            return ["@include_cycle_or_repeat"]
+        visited.add(current)
+        if not current.is_file():
+            missing.append({"path": str(current)})
+            return ["@missing_include"]
+        normalized: list[str] = []
+        for raw in current.read_text(encoding="utf-8", errors="ignore").splitlines():
+            include_match = _INCLUDE_RE.match(raw)
+            if include_match:
+                child = _resolve_include(current.parent, include_match.group(1))
+                normalized.extend(expand(child))
+                continue
+            line = raw.split(";", 1)[0].strip()
+            if not line:
+                continue
+            normalized.append(" ".join(line.split()).lower())
+        return normalized
+
+    root = path.resolve()
+    lines = expand(root)
+    return {
+        "exists": root.is_file(),
+        "normalized_lines": lines,
+        "missing_includes": missing,
+    }
+
+
+def topology_semantic_sha256(path: Path) -> str | None:
+    payload = topology_semantic_payload(path)
+    return _stable_hash(payload) if payload["exists"] else None
+
+
+def gro_identity_payload(path: Path) -> dict[str, Any]:
+    path = path.resolve()
+    if not path.is_file():
+        return {"exists": False}
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    if len(lines) < 3:
+        return {"exists": True, "valid": False, "reason": "too_few_lines"}
+    try:
+        atom_count = int(lines[1].strip())
+    except ValueError:
+        return {"exists": True, "valid": False, "reason": "invalid_atom_count"}
+    if len(lines) < atom_count + 3:
+        return {"exists": True, "valid": False, "reason": "truncated"}
+    identities = []
+    for raw in lines[2 : 2 + atom_count]:
+        identities.append(
+            [
+                raw[0:5].strip(),
+                raw[5:10].strip(),
+                raw[10:15].strip(),
+                raw[15:20].strip(),
+            ]
+        )
+    box = []
+    try:
+        box = [float(value) for value in lines[2 + atom_count].split()[:3]]
+    except ValueError:
+        pass
+    return {
+        "exists": True,
+        "valid": len(identities) == atom_count and len(box) == 3,
+        "atom_count": atom_count,
+        "atom_identity_sha256": _stable_hash(identities),
+        "box_nm": box,
+    }
+
+
+def _existing_path(recorded: Any, fallback: Path) -> Path:
+    candidate = Path(str(recorded)).expanduser() if recorded else fallback
+    if candidate.is_file():
+        return candidate.resolve()
+    return fallback.resolve()
+
+
+def evaluate_completed_first_dry(
+    package_dir: Path,
+    *,
+    input_pdb: Path | None,
+    expected_em_mdp: Path,
+    expected_anneal_mdp: Path,
+    geometry_mode: str,
+    target_box_height_nm: float | None,
+    expected_target_fingerprint: str | None = None,
+) -> dict[str, Any]:
+    package_dir = package_dir.resolve()
+    audit_path = package_dir / "first_dry_relaxation_audit.json"
+    workdir = package_dir / "first_dry_relaxation"
+    audit = read_json(audit_path) if audit_path.is_file() else {}
+    local_structure = workdir / "first_dry_post_em.gro"
+    local_topology = workdir / "topol.top"
+    structure = _existing_path(audit.get("relaxed_structure"), local_structure)
+    topology = _existing_path(audit.get("relaxed_topology"), local_topology)
+    stage_em_mdp = workdir / "first_dry_em.mdp"
+    stage_anneal_mdp = workdir / "first_dry_annealing_11ns.mdp"
+    input_hash = sha256_file(input_pdb) if input_pdb is not None and input_pdb.is_file() else None
+    recorded_target = audit.get("target_system_fingerprint")
+    target_compatible = bool(
+        expected_target_fingerprint is None
+        or recorded_target in (None, expected_target_fingerprint)
+    )
+    boundary = audit.get("boundary_contract", {})
+    expected_pbc = "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
+    boundary_compatible = boundary.get("pbc") in (None, expected_pbc)
+    structure_identity = gro_identity_payload(structure)
+    if (
+        target_box_height_nm is not None
+        and structure_identity.get("valid")
+        and len(structure_identity.get("box_nm", [])) == 3
+    ):
+        boundary_compatible = boundary_compatible and abs(
+            float(structure_identity["box_nm"][2]) - float(target_box_height_nm)
+        ) <= 1.0e-4
+    mdp_semantics = {
+        "em_expected": mdp_semantic_sha256(expected_em_mdp),
+        "em_staged": mdp_semantic_sha256(stage_em_mdp),
+        "anneal_expected": mdp_semantic_sha256(expected_anneal_mdp),
+        "anneal_staged": mdp_semantic_sha256(stage_anneal_mdp),
+    }
+    mdp_compatible = bool(
+        mdp_semantics["em_expected"]
+        and mdp_semantics["em_expected"] == mdp_semantics["em_staged"]
+        and mdp_semantics["anneal_expected"]
+        and mdp_semantics["anneal_expected"] == mdp_semantics["anneal_staged"]
+    )
+    topology_payload = topology_semantic_payload(topology)
+    topology_semantic = topology_semantic_sha256(topology)
+    wall_contract = (
+        inspect_gromacs_wall_contract(
+            topology,
+            mdp_paths=[stage_em_mdp, stage_anneal_mdp],
+            require_wall=geometry_mode != "periodic_3d_bulk",
+        )
+        if topology.is_file()
+        else {"accepted": False, "missing_atomtypes": ["W"]}
+    )
+    input_compatible = bool(
+        input_hash
+        and audit.get("uncrosslinked_input_pdb_sha256") == input_hash
+    )
+    post_em = audit.get("post_em", {})
+    completed = bool(
+        audit.get("accepted")
+        and post_em.get("success", True)
+        and input_compatible
+        and target_compatible
+        and boundary_compatible
+        and structure_identity.get("valid")
+        and topology_payload["exists"]
+        and not topology_payload["missing_includes"]
+        and mdp_compatible
+        and wall_contract.get("accepted")
+    )
+    recorded_semantics = audit.get("resume_semantics", {})
+    current_semantics = {
+        "version": RESUME_SEMANTICS_VERSION,
+        "input_pdb_sha256": input_hash,
+        "relaxed_structure_sha256": sha256_file(structure) if structure.is_file() else None,
+        "relaxed_structure_identity": structure_identity,
+        "topology_semantic_sha256": topology_semantic,
+        "mdp_semantics": mdp_semantics,
+        "target_system_fingerprint": expected_target_fingerprint,
+    }
+    exact_semantic_record = bool(
+        recorded_semantics.get("version") == RESUME_SEMANTICS_VERSION
+        and recorded_semantics.get("topology_semantic_sha256") == topology_semantic
+        and recorded_semantics.get("mdp_semantics") == mdp_semantics
+        and recorded_semantics.get("relaxed_structure_sha256")
+        == current_semantics["relaxed_structure_sha256"]
+    )
+    status = "valid" if completed and exact_semantic_record else "migrated_valid" if completed else "stale"
+    if not audit_path.is_file():
+        status = "missing"
+    reasons: list[str] = []
+    checks = {
+        "accepted_audit": bool(audit.get("accepted")),
+        "input_pdb_compatible": input_compatible,
+        "target_fingerprint_compatible": target_compatible,
+        "boundary_compatible": boundary_compatible,
+        "terminal_structure_valid": bool(structure_identity.get("valid")),
+        "topology_include_closure_complete": bool(
+            topology_payload["exists"] and not topology_payload["missing_includes"]
+        ),
+        "topology_wall_contract_accepted": bool(wall_contract.get("accepted")),
+        "mdp_semantics_compatible": mdp_compatible,
+        "post_em_accepted": bool(post_em.get("success", audit.get("accepted"))),
+    }
+    reasons.extend(name for name, passed in checks.items() if not passed)
+    if completed and not exact_semantic_record:
+        reasons.append("legacy_completed_stage_migrated_to_semantic_resume_contract")
+    return {
+        "stage": "first_dry_post_em",
+        "status": status,
+        "reusable": status in _VALID_REUSE_STATES,
+        "audit": str(audit_path),
+        "structure": str(structure),
+        "topology": str(topology),
+        "checks": checks,
+        "reasons": reasons,
+        "resume_semantics": current_semantics,
+        "wall_contract": wall_contract,
+    }
+
+
+def _audit_stage(
+    package_dir: Path,
+    *,
+    stage: str,
+    audit_relative: str,
+    accepted_keys: Iterable[str] = ("accepted", "success", "passed"),
+    artifacts: Iterable[Path] = (),
+) -> dict[str, Any]:
+    audit_path = package_dir / audit_relative
+    audit = read_json(audit_path) if audit_path.is_file() else {}
+    accepted = any(audit.get(key) is True for key in accepted_keys)
+    artifact_rows = [
+        {
+            "path": str(path.resolve()),
+            "exists": path.is_file(),
+            "sha256": sha256_file(path) if path.is_file() else None,
+        }
+        for path in artifacts
+    ]
+    artifacts_ok = all(row["exists"] for row in artifact_rows)
+    status = "valid" if accepted and artifacts_ok else "stale" if audit_path.is_file() else "missing"
+    return {
+        "stage": stage,
+        "status": status,
+        "reusable": status == "valid",
+        "audit": str(audit_path),
+        "audit_exists": audit_path.is_file(),
+        "artifacts": artifact_rows,
+        "reasons": [] if status == "valid" else ["audit_not_accepted_or_artifact_missing"],
+    }
+
+
+def _find_counterion_audit(package_dir: Path) -> Path | None:
+    matches = sorted(package_dir.glob("system*_counterion_insertion_audit.json"))
+    return matches[0] if len(matches) == 1 else None
+
+
+def evaluate_first_dry_checkpoint(package_dir: Path) -> dict[str, Any]:
+    """Validate an interrupted first-dry checkpoint without running GROMACS."""
+
+    workdir = package_dir.resolve() / "first_dry_relaxation"
+    deffnm = "first_dry_annealing_11ns"
+    checkpoint = workdir / f"{deffnm}.cpt"
+    provenance_path = workdir / f"{deffnm}_restart_provenance.json"
+    segmented_path = workdir / f"{deffnm}_segmented_audit.json"
+    provenance = read_json(provenance_path) if provenance_path.is_file() else {}
+    current_paths = {
+        "mdp": workdir / "first_dry_annealing_11ns.mdp",
+        "coordinates": workdir / "first_dry_em.gro",
+        "topology": workdir / "topol.top",
+    }
+    current = {
+        "mdp_sha256": (
+            sha256_file(current_paths["mdp"])
+            if current_paths["mdp"].is_file()
+            else None
+        ),
+        "coordinates_sha256": (
+            sha256_file(current_paths["coordinates"])
+            if current_paths["coordinates"].is_file()
+            else None
+        ),
+        "topology_sha256": (
+            sha256_file(current_paths["topology"])
+            if current_paths["topology"].is_file()
+            else None
+        ),
+        "mdp_semantic_sha256": mdp_semantic_sha256(current_paths["mdp"]),
+        "topology_semantic_sha256": topology_semantic_sha256(
+            current_paths["topology"]
+        ),
+    }
+    coordinate_exact = bool(
+        current["coordinates_sha256"]
+        and provenance.get("coordinates_sha256")
+        == current["coordinates_sha256"]
+    )
+    mdp_compatible = bool(
+        current["mdp_sha256"]
+        and (
+            provenance.get("mdp_sha256") == current["mdp_sha256"]
+            or (
+                provenance.get("mdp_semantic_sha256")
+                and provenance.get("mdp_semantic_sha256")
+                == current["mdp_semantic_sha256"]
+            )
+        )
+    )
+    topology_compatible = bool(
+        current["topology_sha256"]
+        and (
+            provenance.get("topology_sha256") == current["topology_sha256"]
+            or (
+                provenance.get("topology_semantic_sha256")
+                and provenance.get("topology_semantic_sha256")
+                == current["topology_semantic_sha256"]
+            )
+        )
+    )
+    compatible = bool(
+        checkpoint.is_file()
+        and provenance_path.is_file()
+        and coordinate_exact
+        and mdp_compatible
+        and topology_compatible
+    )
+    segmented = read_json(segmented_path) if segmented_path.is_file() else {}
+    records = segmented.get("segments", [])
+    checkpoint_times = [
+        row.get("checkpoint_time_ps_after")
+        for row in records
+        if isinstance(row, dict) and row.get("checkpoint_time_ps_after") is not None
+    ]
+    return {
+        "stage": "first_dry_11ns_annealing",
+        "status": "resumable" if compatible else "stale" if checkpoint.is_file() else "missing",
+        "reusable": False,
+        "checkpoint": str(checkpoint),
+        "checkpoint_exists": checkpoint.is_file(),
+        "checkpoint_sha256": sha256_file(checkpoint) if checkpoint.is_file() else None,
+        "checkpoint_time_ps": checkpoint_times[-1] if checkpoint_times else None,
+        "restart_provenance": str(provenance_path),
+        "segmented_audit": str(segmented_path),
+        "checks": {
+            "checkpoint_exists": checkpoint.is_file(),
+            "restart_provenance_exists": provenance_path.is_file(),
+            "coordinates_byte_identical": coordinate_exact,
+            "mdp_compatible": mdp_compatible,
+            "topology_compatible": topology_compatible,
+        },
+        "current_provenance": current,
+        "reasons": [] if compatible else ["checkpoint_provenance_incompatible_or_incomplete"],
+    }
+
+
+def build_dry2d_resume_plan(
+    package_dir: Path,
+    *,
+    expected_target_fingerprint: str,
+    chains: int,
+    cus_per_chain: int,
+    crosslinks: int,
+    candidate_index: int,
+    geometry_mode: str,
+    target_box_height_nm: float | None,
+    expected_em_mdp: Path,
+    expected_anneal_mdp: Path,
+    execute_topology: bool,
+    execute_cleanup: bool,
+    execute_formal_annealing: bool,
+    anneal_until_energy_saturated: bool,
+) -> dict[str, Any]:
+    package_dir = package_dir.resolve()
+    target_path = package_dir / "target_system.json"
+    existing_target = read_json(target_path) if target_path.is_file() else {}
+    recorded_fingerprint = existing_target.get("target_fingerprint")
+    target_fields_compatible = bool(
+        not existing_target
+        or (
+            int(existing_target.get("chains", -1)) == int(chains)
+            and int(existing_target.get("cus_per_chain", -1)) == int(cus_per_chain)
+            and int(existing_target.get("crosslinks", -1)) == int(crosslinks)
+            and existing_target.get("geometry_mode", geometry_mode) == geometry_mode
+        )
+    )
+    target_compatible = bool(
+        recorded_fingerprint in (None, expected_target_fingerprint)
+        and target_fields_compatible
+    )
+    packing_audit_path = package_dir / "uncrosslinked_dry_build_audit.json"
+    packing_audit = read_json(packing_audit_path) if packing_audit_path.is_file() else {}
+    packing_pdb = _existing_path(
+        packing_audit.get("pdb"),
+        package_dir / "uncrosslinked_dry_membrane" / "uncrosslinked_dry_membrane.pdb",
+    )
+    packing_gro = _existing_path(
+        packing_audit.get("gro"),
+        package_dir / "uncrosslinked_dry_membrane" / "uncrosslinked_dry_membrane.gro",
+    )
+    packing = _audit_stage(
+        package_dir,
+        stage="uncrosslinked_packing",
+        audit_relative="uncrosslinked_dry_build_audit.json",
+        artifacts=[packing_pdb, packing_gro],
+    )
+    packing_configuration_compatible = bool(
+        int(packing_audit.get("chain_count", -1)) == int(chains)
+        and int(packing_audit.get("cus_per_chain", -1)) == int(cus_per_chain)
+        and int(packing_audit.get("candidate_index", -1)) == 0
+        and packing_audit.get("geometry_mode") == geometry_mode
+        and packing_audit.get("target_system_fingerprint")
+        in (None, expected_target_fingerprint)
+    )
+    packing["configuration_compatible"] = packing_configuration_compatible
+    if packing["status"] == "valid" and not packing_configuration_compatible:
+        packing["status"] = "stale"
+        packing["reusable"] = False
+        packing["reasons"].append("packing_configuration_changed")
+    first = evaluate_completed_first_dry(
+        package_dir,
+        input_pdb=packing_pdb if packing_pdb.is_file() else None,
+        expected_em_mdp=expected_em_mdp,
+        expected_anneal_mdp=expected_anneal_mdp,
+        geometry_mode=geometry_mode,
+        target_box_height_nm=target_box_height_nm,
+        expected_target_fingerprint=expected_target_fingerprint,
+    )
+    checkpoint = evaluate_first_dry_checkpoint(package_dir)
+    first_em = {**first, "stage": "first_dry_em"}
+    first_anneal = {**first, "stage": "first_dry_11ns_annealing"}
+    first_post = {**first, "stage": "first_dry_post_em"}
+    first_audit = (
+        read_json(package_dir / "first_dry_relaxation_audit.json")
+        if (package_dir / "first_dry_relaxation_audit.json").is_file()
+        else {}
+    )
+    if not first.get("reusable") and checkpoint["status"] == "resumable":
+        first_em = {
+            "stage": "first_dry_em",
+            "status": "valid",
+            "reusable": True,
+            "artifact": str(package_dir / "first_dry_relaxation" / "first_dry_em.gro"),
+            "reason": "validated_interrupted_annealing_checkpoint_requires_completed_em",
+        }
+        first_anneal = checkpoint
+        first_post = {
+            "stage": "first_dry_post_em",
+            "status": "missing",
+            "reusable": False,
+            "reasons": ["annealing_checkpoint_requires_resume_before_post_em"],
+        }
+    selector = _audit_stage(
+        package_dir,
+        stage="selector",
+        audit_relative="membrane_plan_resolution_audit.json",
+        accepted_keys=("accepted",),
+        artifacts=[package_dir / "candidate_selection_report.csv"],
+    )
+    raw_audit_path = package_dir / "full_raw_build_audit.json"
+    raw_payload = read_json(raw_audit_path) if raw_audit_path.is_file() else {}
+    raw_artifacts = [
+        Path(str(raw_payload.get(key) or package_dir / f".missing_{key}"))
+        .expanduser()
+        for key in ("raw_pdb", "residue_inventory", "crosslink_insertion_map")
+    ]
+    raw = _audit_stage(
+        package_dir,
+        stage="all_atom_crosslinked_build",
+        audit_relative="full_raw_build_audit.json",
+        accepted_keys=("success",),
+        artifacts=raw_artifacts,
+    )
+    topology_audit_path = package_dir / "copolymer_topology_audit.json"
+    topology_payload = (
+        read_json(topology_audit_path) if topology_audit_path.is_file() else {}
+    )
+    topology_artifacts = [
+        Path(str(topology_payload.get(key) or package_dir / f".missing_{key}"))
+        .expanduser()
+        for key in ("topology", "coordinates")
+    ]
+    topology = _audit_stage(
+        package_dir,
+        stage="pdb2gmx_topology_gate",
+        audit_relative="copolymer_topology_audit.json",
+        accepted_keys=("success",),
+        artifacts=topology_artifacts,
+    )
+    counterion_path = _find_counterion_audit(package_dir)
+    counterion_payload = (
+        read_json(counterion_path)
+        if counterion_path is not None and counterion_path.is_file()
+        else {}
+    )
+    counterion_artifacts = [
+        Path(
+            str(counterion_payload.get(key) or package_dir / f".missing_{key}")
+        ).expanduser()
+        for key in ("output_gro", "output_topology")
+    ]
+    counterions = _audit_stage(
+        package_dir,
+        stage="counterion_insertion",
+        audit_relative=(counterion_path.name if counterion_path else "missing_counterion_audit.json"),
+        accepted_keys=("passed", "accepted"),
+        artifacts=counterion_artifacts,
+    )
+    post_lammps_dir = package_dir / "cleanup_profiles" / "post_crosslink_product"
+    post_lammps_audit = post_lammps_dir / "make_dry_precleanup_audit.json"
+    post_lammps_payload = read_json(post_lammps_audit) if post_lammps_audit.is_file() else {}
+    recorded_post_lammps_output = str(post_lammps_payload.get("output_gro") or "")
+    post_lammps_output = (
+        Path(recorded_post_lammps_output).expanduser()
+        if recorded_post_lammps_output
+        else post_lammps_dir / "soft_min_z_centered.gro"
+    )
+    post_lammps = _audit_stage(
+        post_lammps_dir,
+        stage="post_crosslink_lammps_cleanup",
+        audit_relative="make_dry_precleanup_audit.json",
+        accepted_keys=("success",),
+        artifacts=[post_lammps_output],
+    )
+    cleanup_loop_path = post_lammps_dir / "cleanup_loop_audit.json"
+    cleanup_loop = read_json(cleanup_loop_path) if cleanup_loop_path.is_file() else {}
+    cleanup_workdir = post_lammps_dir / "workdir"
+    pre_em_name = str(cleanup_loop.get("pre_em_gro") or "")
+    pre_em_path = cleanup_workdir / pre_em_name if pre_em_name else Path("/nonexistent")
+    pre_em_qc = cleanup_loop.get("pre_em_qc", {})
+    pre_em_clean = bool(
+        pre_em_qc
+        and int(pre_em_qc.get("bond", {}).get("fail_count", -1)) == 0
+        and int(pre_em_qc.get("angle", {}).get("fail_count", -1)) == 0
+        and int(pre_em_qc.get("detect", {}).get("piercing_count", -1)) == 0
+    )
+    pre_em = {
+        "stage": "pre_em_geometry_repair",
+        "status": "valid" if pre_em_path.is_file() and pre_em_clean else "missing" if not cleanup_loop_path.is_file() else "stale",
+        "reusable": bool(pre_em_path.is_file() and pre_em_clean),
+        "audit": str(cleanup_loop_path),
+        "artifact": str(pre_em_path),
+        "artifact_sha256": sha256_file(pre_em_path) if pre_em_path.is_file() else None,
+        "reasons": [] if pre_em_path.is_file() and pre_em_clean else ["pre_em_geometry_not_revalidated_clean"],
+    }
+    final_qc = _audit_stage(
+        package_dir,
+        stage="final_gromacs_em_and_qc",
+        audit_relative="final_qc.json",
+        accepted_keys=("accepted",),
+    )
+    formal = _audit_stage(
+        package_dir,
+        stage="formal_annealing",
+        audit_relative="formal_annealing_audit.json",
+        accepted_keys=("accepted",),
+    )
+    post_qc = _audit_stage(
+        package_dir,
+        stage="post_annealing_qc",
+        audit_relative="post_annealing_dry_qc.json",
+        accepted_keys=("accepted",),
+    )
+    adaptive = _audit_stage(
+        package_dir,
+        stage="adaptive_energy_search",
+        audit_relative="annealing_energy_search_integration_audit.json",
+        accepted_keys=("accepted",),
+    )
+    pre_anneal = _audit_stage(
+        package_dir,
+        stage="pre_anneal_cleanup",
+        audit_relative="cleanup_profiles/pre_anneal_initial_packed_source/cleanup_profile_audit.json",
+    )
+    if first.get("reusable") or checkpoint["status"] == "resumable":
+        embedded = first_audit.get("pre_annealing_packed_source_cleanup", {})
+        if first.get("reusable") or embedded.get("accepted"):
+            pre_anneal = {
+                **pre_anneal,
+                "status": "valid",
+                "reusable": True,
+                "reasons": [],
+                "validated_by": "accepted_first_dry_terminal_or_checkpoint",
+            }
+    stages = [
+        packing,
+        pre_anneal,
+        first_em,
+        first_anneal,
+        first_post,
+        _audit_stage(
+            package_dir,
+            stage="pre_crosslink_cleanup",
+            audit_relative="cleanup_profiles/pre_crosslink_source/cleanup_profile_audit.json",
+        ),
+        selector,
+        raw,
+        topology,
+        counterions,
+        post_lammps,
+        pre_em,
+        final_qc,
+        formal,
+        post_qc,
+        adaptive,
+    ]
+    requested = {
+        "pdb2gmx_topology_gate": execute_topology,
+        "post_crosslink_lammps_cleanup": execute_cleanup,
+        "pre_em_geometry_repair": execute_cleanup,
+        "final_gromacs_em_and_qc": execute_cleanup,
+        "formal_annealing": execute_formal_annealing,
+        "post_annealing_qc": execute_formal_annealing,
+        "adaptive_energy_search": anneal_until_energy_saturated,
+    }
+    for row in stages:
+        if row["stage"] in requested and not requested[row["stage"]]:
+            row["status"] = "not_requested"
+            row["reusable"] = False
+    invalid_seen = False
+    invalidated_by: str | None = None
+    for row in stages:
+        if row["status"] == "not_requested":
+            continue
+        if invalid_seen and row["status"] in _VALID_REUSE_STATES:
+            row["status_before_invalidation"] = row["status"]
+            row["status"] = "stale"
+            row["reusable"] = False
+            row.setdefault("reasons", []).append(
+                f"invalidated_by_upstream_stage:{invalidated_by}"
+            )
+        if row["status"] not in _VALID_REUSE_STATES and not invalid_seen:
+            invalid_seen = True
+            invalidated_by = row["stage"]
+    boundary = next(
+        (row["stage"] for row in stages if row["status"] not in _VALID_REUSE_STATES | {"not_requested"}),
+        "complete",
+    )
+    deterministic = {
+        "schema_version": RESUME_PLAN_SCHEMA_VERSION,
+        "resume_semantics_version": RESUME_SEMANTICS_VERSION,
+        "expected_target_fingerprint": expected_target_fingerprint,
+        "recorded_target_fingerprint": recorded_fingerprint,
+        "target_fingerprint_compatible": target_compatible,
+        "target_fields_compatible": target_fields_compatible,
+        "requested_build": {
+            "chains": chains,
+            "cus_per_chain": cus_per_chain,
+            "crosslinks": crosslinks,
+            "candidate_index": candidate_index,
+            "geometry_mode": geometry_mode,
+        },
+        "selected_resume_boundary": boundary,
+        "stages": stages,
+    }
+    plan = {
+        "created_at": utc_timestamp(),
+        **deterministic,
+        "accepted": target_compatible,
+        "blocker": None if target_compatible else "target_system_fingerprint_mismatch",
+        "decision_fingerprint": _stable_hash(deterministic),
+        "reuse_stages": [row["stage"] for row in stages if row["status"] in _VALID_REUSE_STATES],
+        "execute_from_stage": boundary,
+        "mutation_permitted_after_plan": target_compatible,
+    }
+    write_json(package_dir / "resume_plan.json", plan)
+    return plan

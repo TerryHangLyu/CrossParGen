@@ -12653,3 +12653,39 @@ MDP 均成功通过 `grompp` 并生成 TPR。
 post-crosslink LAMMPS 的 GRO、运行参数和去除墙 include 后的拓扑语义均一致，
 可以复用其成功输出，仅重建 GROMACS topology staging 并从 final L-BFGS/steep
 继续；不需要重算 first-dry 11 ns、selector、交联构建或已通过的 LAMMPS。
+
+## 2026-09-26: dry2d 完整命令自动断点恢复
+
+真实 system091 恢复测试暴露出阶段控制语义错误：完整生产命令中的
+`--execute-cleanup` 和 `--execute-formal-annealing` 本应表示最终必须完成这些
+阶段，但旧代码把 `execute=True` 当成“强制重新执行”。因此已经 accepted 的
+first-dry 11 ns 仍进入分段退火；新版墙 overlay 引起的 MDP/topology 字节变化又
+触发 `annealing_restart_provenance_changed`，把旧 checkpoint 和终态 GRO 移到
+stale 文件后从 step 0 重算。
+
+本轮增加 `crosspargen.dry2d_resume`，在任何科学产物搬移、覆盖或昂贵 MD 之前
+扫描 run-dir 并写出 `resume_plan.json`。恢复被建模为阶段依赖图，每阶段记录
+`valid`, `migrated_valid`, `resumable`, `stale`, `missing` 或
+`not_requested`、字节/语义哈希、checkpoint 证据、失效传播和自动选择的恢复
+边界。target fingerprint 不一致时在旧文件发生变化前 fail closed。
+
+已完成 first-dry 以终态 post-EM GRO、原子顺序、盒子/PBC、输入 PDB、accepted
+QC、展开后的 topology 语义、MDP 物理语义和墙合同为复用依据，不再要求保留
+checkpoint。MDP 注释/格式变化以及旧 `xpoly_wall_atomtypes.itp` 到
+`crosspargen_wall_atomtypes.itp` 的等价迁移不会使 11 ns 结果失效；时间步、
+步数、温度、墙参数、盒子、原子顺序或分子 topology 的真实变化仍会失效。
+未完成退火只有在坐标/状态字节严格一致且 MDP/topology 字节或语义兼容时才续跑。
+
+装箱复用现在验证链数、DP、固定 packing candidate、随机种子、源链哈希、盒子、
+PBC、算法版本和输出哈希。post-crosslink 路径继续复用语义兼容的 LAMMPS 输出
+和重新 QC 后的 pre-EM 几何，从 L-BFGS/steep 继续；已经完整通过的 formal 11 ns
+在完整命令下也会复用，避免 adaptive 阶段恢复时重复正式退火。正常生产只需
+重复原始完整命令，`--skip-first-relaxation` 仅保留给调试和旧接口兼容。
+
+恢复计划接受后，selector 后的全原子 raw build 还会核对 selector plan 指纹、
+target fingerprint、chains/DP/crosslinks/candidate、geometry mode 以及 PDB/两个 CSV
+产物哈希；pdb2gmx topology gate 则核对 raw PDB、坐标、topology 的字节或展开语义
+哈希、PBC 和零缺参结论。两者有效时，即使完整命令仍含 `--execute-topology` 也不
+重复执行。已有 run-dir 的 chemistry staging 与 runtime audit 写入也延后到
+`resume_plan.json` 被接受之后；target 不兼容时只写独立 blocked audit，不覆盖
+原 completion audit。

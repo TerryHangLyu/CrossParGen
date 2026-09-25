@@ -67,6 +67,120 @@ def test_cleanup_stage_label_isolated_and_source_hashed(
     assert boundary["fixed_z_input"]["per_atom_z_wrapping"] is False
 
 
+def test_full_execute_command_reuses_accepted_cleanup_profile(
+    monkeypatch, tmp_path: Path
+) -> None:
+    source_gro = tmp_path / "source.gro"
+    source_top = tmp_path / "source.top"
+    source_gro.write_text("source\n0\n1 1 1\n", encoding="ascii")
+    source_top.write_text("[ system ]\nsource\n", encoding="ascii")
+    calls = 0
+
+    def fake_cleanup(audit_dir: Path, **_kwargs):
+        nonlocal calls
+        calls += 1
+        workdir = audit_dir / "workdir"
+        final = workdir / "final.gro"
+        final.write_text("final\n0\n1 1 1\n", encoding="ascii")
+        cleanup_engine.write_json(
+            audit_dir / "final_qc.json", {"final_structure": str(final)}
+        )
+        return {"accepted": True}
+
+    monkeypatch.setattr(cleanup_engine, "run_copolymer_cleanup", fake_cleanup)
+    monkeypatch.setattr(
+        cleanup_engine,
+        "audit_network_connectivity",
+        lambda *_args, **_kwargs: {"accepted": True},
+    )
+    contract = CleanupContract(
+        profile=CleanupProfile.PRE_CROSSLINK_SOURCE,
+        expected_component_count=5,
+    )
+    package = tmp_path / "package"
+    first = run_cleanup_profile(
+        package,
+        source_gro=source_gro,
+        source_topology=source_top,
+        system="PVP",
+        contract=contract,
+        request_gpu=False,
+    )
+    second = run_cleanup_profile(
+        package,
+        source_gro=source_gro,
+        source_topology=source_top,
+        system="PVP",
+        contract=contract,
+        request_gpu=False,
+    )
+
+    assert first["accepted"] is True
+    assert second["accepted"] is True
+    assert second["reused_existing_completed_stage"] is True
+    assert second["resume_status"] == "valid"
+    assert calls == 1
+
+
+def test_legacy_cleanup_audit_migrates_from_staged_topology_semantics(
+    monkeypatch, tmp_path: Path
+) -> None:
+    source_gro = tmp_path / "source.gro"
+    source_top = tmp_path / "source.top"
+    source_gro.write_text("source\n0\n1 1 1\n", encoding="ascii")
+    source_top.write_text("[ system ]\nsource\n", encoding="ascii")
+    calls = 0
+
+    def fake_cleanup(audit_dir: Path, **_kwargs):
+        nonlocal calls
+        calls += 1
+        final = audit_dir / "workdir" / "final.gro"
+        final.write_text("final\n0\n1 1 1\n", encoding="ascii")
+        cleanup_engine.write_json(
+            audit_dir / "final_qc.json", {"final_structure": str(final)}
+        )
+        return {"accepted": True}
+
+    monkeypatch.setattr(cleanup_engine, "run_copolymer_cleanup", fake_cleanup)
+    monkeypatch.setattr(
+        cleanup_engine,
+        "audit_network_connectivity",
+        lambda *_args, **_kwargs: {"accepted": True},
+    )
+    contract = CleanupContract(
+        profile=CleanupProfile.PRE_CROSSLINK_SOURCE,
+        expected_component_count=5,
+    )
+    package = tmp_path / "package"
+    first = run_cleanup_profile(
+        package,
+        source_gro=source_gro,
+        source_topology=source_top,
+        system="PVP",
+        contract=contract,
+        request_gpu=False,
+    )
+    audit_path = Path(first["audit_dir"]) / "cleanup_profile_audit.json"
+    legacy = cleanup_engine.read_json(audit_path)
+    legacy.pop("source_topology_semantic_sha256", None)
+    legacy.pop("resume_semantics_version", None)
+    cleanup_engine.write_json(audit_path, legacy)
+
+    second = run_cleanup_profile(
+        package,
+        source_gro=source_gro,
+        source_topology=source_top,
+        system="PVP",
+        contract=contract,
+        request_gpu=False,
+    )
+
+    assert second["accepted"] is True
+    assert second["resume_status"] == "migrated_valid"
+    assert second["reused_existing_completed_stage"] is True
+    assert calls == 1
+
+
 def test_cleanup_stage_label_rejects_path_syntax(tmp_path: Path) -> None:
     source_gro = tmp_path / "source.gro"
     source_top = tmp_path / "source.top"

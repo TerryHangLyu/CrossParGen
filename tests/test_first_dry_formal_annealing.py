@@ -102,6 +102,74 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
     assert audit["gromacs_ntomp"] == 12
 
 
+def test_full_execute_command_reuses_completed_formal_annealing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "package"
+    source = package / "clean"
+    formal = package / "formal_annealing"
+    source.mkdir(parents=True)
+    formal.mkdir(parents=True)
+    source_gro = source / "clean.gro"
+    source_top = source / "topol.top"
+    source_gro.write_text("clean\n0\n1 1 1\n", encoding="utf-8")
+    source_top.write_text("[ system ]\nclean\n", encoding="utf-8")
+    final_gro = formal / "formal_post_em_xy_wrapped.gro"
+    final_top = formal / "topol.top"
+    scores = formal / "post_annealing_candidate_scores.tsv"
+    final_gro.write_text("final\n0\n1 1 1\n", encoding="utf-8")
+    final_top.write_text("[ system ]\nfinal\n", encoding="utf-8")
+    scores.write_text("accepted\ntrue\n", encoding="utf-8")
+    (package / "final_qc.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "final_structure": str(source_gro),
+                "final_topology": str(source_top),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (package / "formal_annealing_audit.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "executed": True,
+                "input_structure": str(source_gro),
+                "input_topology": str(source_top),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (package / "post_annealing_dry_qc.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "final_structure": str(final_gro),
+                "final_topology": str(final_top),
+                "dry_qc_scores": str(scores),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        dry2d,
+        "_run_gmx_grompp_mdrun",
+        lambda *_, **__: (_ for _ in ()).throw(
+            AssertionError("completed formal annealing must be reused")
+        ),
+    )
+
+    audit, post_qc = dry2d.run_formal_post_crosslink_annealing(
+        package, system="TEST", execute=True
+    )
+
+    assert audit["accepted"] is True
+    assert audit["reused_existing_completed_stage"] is True
+    assert audit["resume_status"] == "migrated_valid"
+    assert post_qc["reused_existing_completed_stage"] is True
+
+
 def test_first_dry_plan_uses_validated_11ns_schedule(tmp_path: Path) -> None:
     audit = write_first_relaxation_plan(tmp_path, execute=False)
 
@@ -131,11 +199,30 @@ def test_first_dry_plan_records_requested_z_wall_planes(tmp_path: Path) -> None:
 
 
 def test_first_dry_plan_reuses_completed_accepted_stage(tmp_path: Path) -> None:
-    relaxed = tmp_path / "first_dry_relaxation" / "first_dry_post_em.gro"
-    topology = tmp_path / "first_dry_relaxation" / "topol.top"
-    relaxed.parent.mkdir(parents=True)
+    workdir = tmp_path / "first_dry_relaxation"
+    relaxed = workdir / "first_dry_post_em.gro"
+    topology = workdir / "topol.top"
+    input_pdb = tmp_path / "uncrosslinked.pdb"
+    workdir.mkdir(parents=True)
+    input_pdb.write_text("END\n", encoding="utf-8")
     relaxed.write_text("relaxed\n0\n1 1 1\n", encoding="utf-8")
-    topology.write_text("[ system ]\ntest\n", encoding="utf-8")
+    legacy_overlay = workdir / "xpoly_wall_atomtypes.itp"
+    legacy_overlay.write_text(
+        "[ atomtypes ]\nW W 0.0 0.0 A 0.3190 0.6500\n",
+        encoding="utf-8",
+    )
+    topology.write_text(
+        '#include "xpoly_wall_atomtypes.itp"\n[ system ]\ntest\n',
+        encoding="utf-8",
+    )
+    for source, target in (
+        (dry2d.MAINLINE_ROOT / "configs" / "first_dry_opt.mdp", workdir / "first_dry_em.mdp"),
+        (
+            dry2d.MAINLINE_ROOT / "configs" / "first_dry_annealing_11ns.mdp",
+            workdir / "first_dry_annealing_11ns.mdp",
+        ),
+    ):
+        target.write_bytes(source.read_bytes())
     existing = {
         "phase": "dry2d_first_dry_relaxation",
         "executed": True,
@@ -143,16 +230,33 @@ def test_first_dry_plan_reuses_completed_accepted_stage(tmp_path: Path) -> None:
         "relaxation_level": "gromacs_uncrosslinked_em_formal_11ns_anneal_post_em",
         "relaxed_structure": str(relaxed),
         "relaxed_topology": str(topology),
+        "uncrosslinked_input_pdb_sha256": hashlib.sha256(
+            input_pdb.read_bytes()
+        ).hexdigest(),
+        "boundary_contract": {"pbc": "xy", "box_height_nm": 1.0},
+        "post_em": {"success": True},
     }
     audit_path = tmp_path / "first_dry_relaxation_audit.json"
     audit_path.write_text(json.dumps(existing), encoding="utf-8")
 
-    audit = write_first_relaxation_plan(tmp_path, execute=False)
+    audit = write_first_relaxation_plan(
+        tmp_path,
+        unlinked_audit={
+            "accepted": True,
+            "pdb": str(input_pdb),
+            "box_A": [10.0, 10.0, 10.0],
+        },
+        execute=True,
+        target_box_height_nm=1.0,
+    )
 
     assert audit["accepted"] is True
     assert audit["executed"] is True
     assert audit["reused_existing_completed_stage"] is True
-    assert json.loads(audit_path.read_text(encoding="utf-8")) == existing
+    assert audit["resume_status"] == "migrated_valid"
+    assert not (workdir / "first_dry_annealing_11ns.cpt").exists()
+    assert 'crosspargen_wall_atomtypes.itp' in topology.read_text(encoding="utf-8")
+    assert 'xpoly_wall_atomtypes.itp' not in topology.read_text(encoding="utf-8")
 
 
 def test_shared_first_dry_reuse_stages_hash_identical_inputs(tmp_path: Path) -> None:

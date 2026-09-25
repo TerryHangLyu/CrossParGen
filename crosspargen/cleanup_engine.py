@@ -22,6 +22,7 @@ from .gromacs_wall import (
     GROMACS_DRY2D_WALL_POLICY_VERSION,
     provision_gromacs_wall_contract,
 )
+from .dry2d_resume import RESUME_SEMANTICS_VERSION, topology_semantic_sha256
 from .topology import audit_network_connectivity
 
 
@@ -126,6 +127,104 @@ def run_cleanup_profile(
     if pbc_dimensions == "xyz" and target_box_height_nm is not None:
         raise ValueError("target_box_height_nm applies only to xy-periodic cleanup")
     workdir = audit_dir / "workdir"
+    stage_audit_path = audit_dir / "cleanup_profile_audit.json"
+    existing = read_json(stage_audit_path) if stage_audit_path.is_file() else {}
+    existing_contract = existing.get("contract", {})
+    existing_final_structure_value = existing.get("final_structure")
+    existing_final_topology_value = existing.get("final_topology")
+    existing_final_structure = (
+        Path(str(existing_final_structure_value)).resolve()
+        if existing_final_structure_value
+        else None
+    )
+    existing_final_topology = (
+        Path(str(existing_final_topology_value)).resolve()
+        if existing_final_topology_value
+        else None
+    )
+    current_source_topology_semantic = topology_semantic_sha256(source_topology)
+    recorded_source_semantic = existing.get("source_topology_semantic_sha256")
+    staged_topology = workdir / "topol.top"
+    staged_topology_semantic = (
+        topology_semantic_sha256(staged_topology)
+        if staged_topology.is_file()
+        else None
+    )
+    topology_compatible = bool(
+        existing.get("source_topology_sha256") == _sha256(source_topology)
+        or (
+            recorded_source_semantic
+            and recorded_source_semantic == current_source_topology_semantic
+        )
+        or (
+            not recorded_source_semantic
+            and staged_topology_semantic
+            and staged_topology_semantic == current_source_topology_semantic
+        )
+    )
+    contract_compatible = bool(
+        existing_contract.get("profile") == contract.profile.value
+        and int(existing_contract.get("expected_component_count", -1))
+        == contract.expected_component_count
+        and tuple(existing_contract.get("excluded_resnames", ()))
+        == tuple(contract.excluded_resnames)
+        and existing_contract.get("crosslinker_resname") == contract.crosslinker_resname
+        and int(existing_contract.get("expected_crosslinker_external_bonds", -1))
+        == contract.expected_crosslinker_external_bonds
+    )
+    boundary = existing.get("boundary_contract", {})
+    boundary_compatible = bool(
+        boundary.get("pbc") == pbc_dimensions
+        and boundary.get("box_height_nm") == target_box_height_nm
+    )
+    if (
+        existing.get("accepted")
+        and existing.get("source_gro_sha256") == _sha256(source_gro)
+        and topology_compatible
+        and contract_compatible
+        and boundary_compatible
+        and existing_final_structure is not None
+        and existing_final_structure.is_file()
+        and existing_final_topology is not None
+        and existing_final_topology.is_file()
+    ):
+        resumed_connectivity = audit_network_connectivity(
+            existing_final_topology,
+            existing_final_structure,
+            excluded_resnames=contract.excluded_resnames,
+            crosslinker_resname=contract.crosslinker_resname,
+            expected_crosslinker_external_bonds=(
+                contract.expected_crosslinker_external_bonds
+            ),
+            expected_component_count=contract.expected_component_count,
+        )
+        resumed_box_nm = _gro_box_nm(existing_final_structure)
+        resumed_height_ok = bool(
+            target_box_height_nm is None
+            or abs(resumed_box_nm[2] - target_box_height_nm) <= 1.0e-5
+        )
+        if resumed_connectivity.get("accepted") and resumed_height_ok:
+            reused = {
+                **existing,
+                "source_topology_semantic_sha256": current_source_topology_semantic,
+                "resume_semantics_version": RESUME_SEMANTICS_VERSION,
+                "resume_status": (
+                    "valid" if recorded_source_semantic else "migrated_valid"
+                ),
+                "reused_existing_completed_stage": True,
+                "reused_existing_audit": str(stage_audit_path),
+                "resume_validation": {
+                    "source_gro_byte_identical": True,
+                    "source_topology_compatible": topology_compatible,
+                    "contract_compatible": contract_compatible,
+                    "boundary_compatible": boundary_compatible,
+                    "fresh_connectivity": resumed_connectivity,
+                    "final_box_nm": list(resumed_box_nm),
+                    "fixed_height_preserved": resumed_height_ok,
+                },
+            }
+            write_json(stage_audit_path, reused)
+            return reused
     stage_topology_workspace(source_gro, source_topology, workdir)
     gromacs_wall_contract: dict[str, Any] | None = None
     if pbc_dimensions == "xy":
@@ -228,6 +327,10 @@ def run_cleanup_profile(
         "source_gro_sha256": _sha256(source_gro),
         "source_topology": str(source_topology),
         "source_topology_sha256": _sha256(source_topology),
+        "source_topology_semantic_sha256": topology_semantic_sha256(
+            source_topology
+        ),
+        "resume_semantics_version": RESUME_SEMANTICS_VERSION,
         "runtime_resources": {
             "gromacs_ntmpi": 1,
             "gromacs_ntomp": ntomp,

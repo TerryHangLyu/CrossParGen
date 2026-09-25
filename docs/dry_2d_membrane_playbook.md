@@ -379,3 +379,42 @@ For checkpointed GROMACS annealing, command provenance must come from the
 stdout that actually wrote the final coordinates. An earlier attempt's command
 can remain in an append-mode `annealing.log`; selecting it would produce a
 contradictory CPU/GPU audit even though the structure is valid.
+
+## Automatic restart planning
+
+Normal production recovery repeats the original complete `dry2d-build`
+command. Execution flags describe the stages that must eventually be complete;
+they do not select a manual restart boundary. Before topology, coordinate, or
+checkpoint files are moved or overwritten, CrossParGen scans the run directory
+and writes `resume_plan.json`.
+
+The plan treats the workflow as an ordered dependency graph: packing,
+pre-anneal cleanup, first-dry EM/11 ns/post-EM, pre-crosslink cleanup, selector,
+all-atom reaction, topology, counterions, post-crosslink LAMMPS, pre-EM repair,
+final GROMACS EM/QC, formal annealing, post-annealing QC, and adaptive energy
+search. Each stage is classified as `valid`, `migrated_valid`, `resumable`,
+`stale`, `missing`, or `not_requested`. The first non-reusable stage is the
+automatic restart boundary, and invalidation propagates to dependent stages.
+
+A completed first-dry 11 ns run is validated from its input PDB hash, terminal
+post-EM GRO, atom ordering, box/PBC contract, accepted audit, expanded topology
+semantics, MDP semantics, and GROMACS wall contract. It does not need a live
+checkpoint. An interrupted run needs an exact coordinate/state provenance
+match; MDP and topology may use semantic hashes so comment/format changes and
+the `xpoly_wall_atomtypes.itp` to `crosspargen_wall_atomtypes.itp` migration do
+not force a restart. Physical parameter changes remain incompatible.
+
+For the post-crosslink cleanup, a compatible completed LAMMPS result and its
+freshly revalidated pre-EM geometry are reused, after which the workflow starts
+at L-BFGS/steep and final QC. A completed formal annealing stage is likewise
+reused when its input and terminal evidence remain compatible. If the target
+contract is incompatible or semantic compatibility cannot be established, the
+workflow fails before expensive execution rather than guessing. Manual
+`--skip-first-relaxation` is reserved for debugging and legacy control.
+
+The all-atom reaction product and pdb2gmx topology gate are also resumable.
+Their reuse contracts bind the validated selector-plan fingerprint and target
+fingerprint to the raw PDB/inventory/insertion-map hashes and to the coordinate
+and expanded-topology hashes. Therefore `--execute-topology` means that a valid
+topology must exist at completion; it does not force regeneration of one that
+has already passed the same contract.

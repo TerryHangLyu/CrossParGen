@@ -1,0 +1,582 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+import crosspargen.dry2d_integrated as dry2d
+from crosspargen.dry2d_resume import (
+    build_dry2d_resume_plan,
+    evaluate_completed_first_dry,
+    evaluate_first_dry_checkpoint,
+    mdp_semantic_sha256,
+    topology_semantic_sha256,
+)
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_mdp_semantics_ignore_format_and_comments_but_not_physics(
+    tmp_path: Path,
+) -> None:
+    left = tmp_path / "left.mdp"
+    right = tmp_path / "right.mdp"
+    changed = tmp_path / "changed.mdp"
+    left.write_text(
+        "dt = 0.001 ; ps\nnsteps = 11000000\nref-t = 300 1500\n",
+        encoding="utf-8",
+    )
+    right.write_text(
+        "; reformatted\nREF-T=3.0e2 1.500e3\nNSTEPS=11000000\nDT=1e-3\n",
+        encoding="utf-8",
+    )
+    changed.write_text(
+        "dt = 0.002\nnsteps = 11000000\nref-t = 300 1500\n",
+        encoding="utf-8",
+    )
+
+    assert mdp_semantic_sha256(left) == mdp_semantic_sha256(right)
+    assert mdp_semantic_sha256(left) != mdp_semantic_sha256(changed)
+
+
+def test_topology_semantics_migrate_legacy_wall_overlay_name(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy"
+    current = tmp_path / "current"
+    legacy.mkdir()
+    current.mkdir()
+    wall = "[ atomtypes ]\nW W 0.0 0.0 A 0.3190 0.6500\n"
+    (legacy / "xpoly_wall_atomtypes.itp").write_text(wall, encoding="utf-8")
+    (current / "crosspargen_wall_atomtypes.itp").write_text(
+        "; renamed only\n" + wall, encoding="utf-8"
+    )
+    (legacy / "topol.top").write_text(
+        '#include "xpoly_wall_atomtypes.itp"\n[ system ]\nprobe\n',
+        encoding="utf-8",
+    )
+    (current / "topol.top").write_text(
+        '#include "crosspargen_wall_atomtypes.itp"\n[ system ]\nprobe\n',
+        encoding="utf-8",
+    )
+
+    assert topology_semantic_sha256(legacy / "topol.top") == (
+        topology_semantic_sha256(current / "topol.top")
+    )
+
+
+def test_interrupted_checkpoint_accepts_semantic_mdp_and_topology_migration(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    workdir = package / "first_dry_relaxation"
+    workdir.mkdir(parents=True)
+    mdp = workdir / "first_dry_annealing_11ns.mdp"
+    coordinates = workdir / "first_dry_em.gro"
+    topology = workdir / "topol.top"
+    mdp.write_text("dt=0.001\nnsteps=11000000\n", encoding="utf-8")
+    coordinates.write_text("probe\n0\n1 1 1\n", encoding="utf-8")
+    topology.write_text("[ system ]\nprobe\n", encoding="utf-8")
+    (workdir / "first_dry_annealing_11ns.cpt").write_text(
+        "checkpoint", encoding="utf-8"
+    )
+    (workdir / "first_dry_annealing_11ns_restart_provenance.json").write_text(
+        json.dumps(
+            {
+                "mdp_sha256": "old-byte-hash",
+                "mdp_semantic_sha256": mdp_semantic_sha256(mdp),
+                "coordinates_sha256": _sha256(coordinates),
+                "topology_sha256": "old-byte-hash",
+                "topology_semantic_sha256": topology_semantic_sha256(topology),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = evaluate_first_dry_checkpoint(package)
+
+    assert result["status"] == "resumable"
+    assert result["checks"]["coordinates_byte_identical"] is True
+    assert result["checks"]["mdp_compatible"] is True
+    assert result["checks"]["topology_compatible"] is True
+
+
+def test_completed_first_dry_rejects_physical_mdp_change_without_mutation(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    workdir = package / "first_dry_relaxation"
+    workdir.mkdir(parents=True)
+    input_pdb = package / "packed.pdb"
+    terminal = workdir / "first_dry_post_em.gro"
+    topology = workdir / "topol.top"
+    wall = workdir / "crosspargen_wall_atomtypes.itp"
+    staged_em = workdir / "first_dry_em.mdp"
+    staged_anneal = workdir / "first_dry_annealing_11ns.mdp"
+    expected_em = tmp_path / "expected_em.mdp"
+    expected_anneal = tmp_path / "expected_anneal.mdp"
+    input_pdb.write_text("END\n", encoding="utf-8")
+    terminal.write_text("relaxed\n0\n1 1 1\n", encoding="utf-8")
+    wall.write_text(
+        "[ atomtypes ]\nW W 0.0 0.0 A 0.3190 0.6500\n",
+        encoding="utf-8",
+    )
+    topology.write_text(
+        '#include "crosspargen_wall_atomtypes.itp"\n[ system ]\nprobe\n',
+        encoding="utf-8",
+    )
+    common_em = "integrator=steep\nnwall=2\nwall-atomtype=W W\n"
+    staged_em.write_text(common_em, encoding="utf-8")
+    expected_em.write_text(common_em, encoding="utf-8")
+    staged_anneal.write_text(
+        "integrator=md\ndt=0.001\nnsteps=11000000\nnwall=2\nwall-atomtype=W W\n",
+        encoding="utf-8",
+    )
+    expected_anneal.write_text(
+        "integrator=md\ndt=0.002\nnsteps=11000000\nnwall=2\nwall-atomtype=W W\n",
+        encoding="utf-8",
+    )
+    audit_path = package / "first_dry_relaxation_audit.json"
+    audit_path.write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "uncrosslinked_input_pdb_sha256": _sha256(input_pdb),
+                "boundary_contract": {"pbc": "xy", "box_height_nm": 1.0},
+                "post_em": {"success": True},
+                "relaxed_structure": str(terminal),
+                "relaxed_topology": str(topology),
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = {path: _sha256(path) for path in (audit_path, terminal, topology)}
+
+    result = evaluate_completed_first_dry(
+        package,
+        input_pdb=input_pdb,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=1.0,
+    )
+
+    assert result["status"] == "stale"
+    assert result["checks"]["mdp_semantics_compatible"] is False
+    assert {path: _sha256(path) for path in before} == before
+    assert not list(package.rglob("*.stale_provenance_*"))
+
+
+@pytest.mark.parametrize("system", ["091", "181", "271", "361"])
+def test_resume_plan_is_idempotent_and_blocks_target_mismatch_without_archiving(
+    tmp_path: Path, system: str
+) -> None:
+    package = tmp_path / system / "package"
+    package.mkdir(parents=True)
+    marker = package / "valuable_completed_stage.cpt"
+    marker.write_text("do not mutate", encoding="utf-8")
+    (package / "target_system.json").write_text(
+        json.dumps(
+            {
+                "target_fingerprint": "different-target",
+                "chains": 10,
+                "cus_per_chain": 150,
+                "crosslinks": 120,
+                "geometry_mode": "dry_2d_membrane",
+            }
+        ),
+        encoding="utf-8",
+    )
+    expected_em = tmp_path / "em.mdp"
+    expected_anneal = tmp_path / "anneal.mdp"
+    expected_em.write_text("integrator=steep\n", encoding="utf-8")
+    expected_anneal.write_text("integrator=md\n", encoding="utf-8")
+    before = _sha256(marker)
+
+    kwargs = dict(
+        expected_target_fingerprint="expected-target",
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+    )
+    first = build_dry2d_resume_plan(package, **kwargs)
+    second = build_dry2d_resume_plan(package, **kwargs)
+
+    assert first["accepted"] is False
+    assert first["blocker"] == "target_system_fingerprint_mismatch"
+    assert first["decision_fingerprint"] == second["decision_fingerprint"]
+    assert _sha256(marker) == before
+    assert not list(package.rglob("*.stale_provenance_*"))
+
+
+def test_completed_packing_is_reused_without_calling_packer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "package"
+    output_dir = package / "uncrosslinked_dry_membrane"
+    output_dir.mkdir(parents=True)
+    chain = tmp_path / "chain.pdb"
+    chain.write_text("ATOM      1  C1  RES A   1       0.000   0.000   0.000\n", encoding="ascii")
+    output_pdb = output_dir / "uncrosslinked_dry_membrane.pdb"
+    output_gro = output_dir / "uncrosslinked_dry_membrane.gro"
+    output_pdb.write_text("packed\n", encoding="utf-8")
+    output_gro.write_text("packed\n0\n10 10 10\n", encoding="utf-8")
+    source = {
+        "system": "TEST",
+        "chain_pdb_path": str(chain),
+        "chain_audit_path": str(tmp_path / "chain.audit.json"),
+        "chain_audit_payload": {"residue_count": 150},
+        "chain_pdb_sha256": _sha256(chain),
+        "contract": {},
+        "legacy_box_nm": None,
+        "box_provenance": {},
+    }
+    preflight = {
+        "accepted": True,
+        "packing_policy_version": dry2d.INITIAL_PACKING_POLICY_VERSION,
+        "box_nm": [20.0, 20.0, 10.0],
+        "box_provenance": {"source": "calculated_initial_packing"},
+        "failures": [],
+    }
+    audit = {
+        "accepted": True,
+        "chain_count": 10,
+        "cus_per_chain": 150,
+        "candidate_index": 0,
+        "geometry_mode": "dry_2d_membrane",
+        "pbc_dimensions": "xy",
+        "random_seed": dry2d.DEFAULT_PACKING_RANDOM_SEED,
+        "chain_source_pdb_sha256": _sha256(chain),
+        "box_nm": [20.0, 20.0, 10.0],
+        "box_A": [200.0, 200.0, 100.0],
+        "initial_packing_box_preflight": preflight,
+        "pdb": str(output_pdb),
+        "gro": str(output_gro),
+    }
+    (package / "uncrosslinked_dry_build_audit.json").write_text(
+        json.dumps(audit), encoding="utf-8"
+    )
+    monkeypatch.setattr(dry2d, "load_uncrosslinked_chain_source", lambda _: source)
+    monkeypatch.setattr(dry2d, "initial_packing_box_preflight", lambda **_: preflight)
+    monkeypatch.setattr(
+        dry2d,
+        "pack_uncrosslinked_chains",
+        lambda **_: (_ for _ in ()).throw(AssertionError("packing must be reused")),
+    )
+
+    result = dry2d.build_uncrosslinked_dry_membrane(
+        package,
+        chains=10,
+        cus_per_chain=150,
+        box_height_nm=10.0,
+        candidate_index=0,
+        box_nm=(20.0, 20.0, 10.0),
+        target_system_fingerprint="target",
+    )
+
+    assert result["accepted"] is True
+    assert result["reused_existing_completed_stage"] is True
+    assert result["resume_status"] == "migrated_valid"
+
+
+def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    raw_dir = package / "crosslinked_full_2d_raw"
+    probe_dir = raw_dir / "pdb2gmx_probe_current_resp"
+    probe_dir.mkdir(parents=True)
+    raw_pdb = raw_dir / "crosslinked_full_2d_raw.pdb"
+    inventory = raw_dir / "full_residue_inventory.csv"
+    insertion_map = raw_dir / "full_crosslink_insertion_map.csv"
+    topology_path = probe_dir / "system091_topol.top"
+    coordinates_path = probe_dir / "system091_pdb2gmx.gro"
+    raw_pdb.write_text("END\n", encoding="utf-8")
+    inventory.write_text("residue\n", encoding="utf-8")
+    insertion_map.write_text("link_id\n", encoding="utf-8")
+    topology_path.write_text("[ system ]\nprobe\n", encoding="utf-8")
+    coordinates_path.write_text("probe\n0\n30 30 10\n", encoding="utf-8")
+    selector = {
+        "selector_reused": True,
+        "plan_provenance": {
+            "version": "selector-v1",
+            "selector_config": {"chains": 10, "crosslinks": 120},
+            "source_gro": "/source.gro",
+            "source_gro_sha256": "source-hash",
+            "selector_implementation_sha256": "implementation-hash",
+            "selector_reference_sha256": "reference-hash",
+            "output_sha256": {"selection": "selection-hash"},
+        },
+    }
+    raw = dry2d._record_raw_build_resume_provenance(
+        package,
+        {
+            "success": True,
+            "full_all_atom_membrane_built": True,
+            "raw_pdb": str(raw_pdb),
+            "residue_inventory": str(inventory),
+            "crosslink_insertion_map": str(insertion_map),
+            "chains": 10,
+            "cus_per_chain": 150,
+            "crosslinks": 120,
+            "candidate_index": 0,
+            "geometry_mode": "dry_2d_membrane",
+            "crosslinker_z_bounds_passed": True,
+        },
+        selector,
+        target_system_fingerprint="target",
+    )
+    reused_raw = dry2d._reuse_all_atom_raw_build(
+        package,
+        selector=selector,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_system_fingerprint="target",
+    )
+
+    assert reused_raw is not None
+    assert reused_raw["reused_existing_completed_stage"] is True
+
+    dry2d._record_topology_gate_resume_provenance(
+        package,
+        {
+            "success": True,
+            "system": "091",
+            "expected_counterions_cl": 240,
+            "missing_params": 0,
+            "raw_pdb": str(raw_pdb),
+            "topology": str(topology_path),
+            "coordinates": str(coordinates_path),
+        },
+        raw=raw,
+        pbc_dimensions="xy",
+        target_system_fingerprint="target",
+    )
+    reused_topology = dry2d._reuse_topology_gate(
+        package,
+        raw=reused_raw,
+        system="091",
+        expected_counterions=240,
+        pbc_dimensions="xy",
+        target_system_fingerprint="target",
+    )
+
+    assert reused_topology is not None
+    assert reused_topology["reused_existing_completed_stage"] is True
+
+    inventory.write_text("changed\n", encoding="utf-8")
+    assert (
+        dry2d._reuse_all_atom_raw_build(
+            package,
+            selector=selector,
+            chains=10,
+            cus_per_chain=150,
+            crosslinks=120,
+            candidate_index=0,
+            geometry_mode="dry_2d_membrane",
+            target_system_fingerprint="target",
+        )
+        is None
+    )
+
+
+def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "system091" / "package"
+    packing_dir = package / "uncrosslinked_dry_membrane"
+    first_dir = package / "first_dry_relaxation"
+    post_dir = package / "cleanup_profiles" / "post_crosslink_product"
+    workdir = post_dir / "workdir"
+    for path in (packing_dir, first_dir, workdir):
+        path.mkdir(parents=True, exist_ok=True)
+    target_fingerprint = "system091-target"
+    (package / "target_system.json").write_text(
+        json.dumps(
+            {
+                "target_fingerprint": target_fingerprint,
+                "chains": 10,
+                "cus_per_chain": 150,
+                "crosslinks": 120,
+                "geometry_mode": "dry_2d_membrane",
+            }
+        ),
+        encoding="utf-8",
+    )
+    packed_pdb = packing_dir / "uncrosslinked_dry_membrane.pdb"
+    packed_gro = packing_dir / "uncrosslinked_dry_membrane.gro"
+    packed_pdb.write_text("END\n", encoding="utf-8")
+    packed_gro.write_text("packed\n0\n30 30 10\n", encoding="utf-8")
+    (package / "uncrosslinked_dry_build_audit.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "pdb": str(packed_pdb),
+                "gro": str(packed_gro),
+                "chain_count": 10,
+                "cus_per_chain": 150,
+                "candidate_index": 0,
+                "geometry_mode": "dry_2d_membrane",
+                "target_system_fingerprint": target_fingerprint,
+            }
+        ),
+        encoding="utf-8",
+    )
+    expected_em = tmp_path / "expected_em.mdp"
+    expected_anneal = tmp_path / "expected_anneal.mdp"
+    expected_em.write_text("integrator=steep\nnwall=2\nwall-atomtype=W W\n", encoding="utf-8")
+    expected_anneal.write_text("integrator=md\nnwall=2\nwall-atomtype=W W\n", encoding="utf-8")
+    (first_dir / "first_dry_em.mdp").write_bytes(expected_em.read_bytes())
+    (first_dir / "first_dry_annealing_11ns.mdp").write_bytes(
+        expected_anneal.read_bytes()
+    )
+    (first_dir / "crosspargen_wall_atomtypes.itp").write_text(
+        "[ atomtypes ]\nW W 0.0 0.0 A 0.3190 0.6500\n",
+        encoding="utf-8",
+    )
+    topology = first_dir / "topol.top"
+    topology.write_text(
+        '#include "crosspargen_wall_atomtypes.itp"\n[ system ]\nprobe\n',
+        encoding="utf-8",
+    )
+    terminal = first_dir / "first_dry_post_em.gro"
+    terminal.write_text("relaxed\n0\n30 30 10\n", encoding="utf-8")
+    (package / "first_dry_relaxation_audit.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "executed": True,
+                "uncrosslinked_input_pdb_sha256": _sha256(packed_pdb),
+                "target_system_fingerprint": target_fingerprint,
+                "boundary_contract": {"pbc": "xy", "box_height_nm": 10.0},
+                "post_em": {"success": True},
+                "relaxed_structure": str(terminal),
+                "relaxed_topology": str(topology),
+            }
+        ),
+        encoding="utf-8",
+    )
+    pre_crosslink = (
+        package
+        / "cleanup_profiles"
+        / "pre_crosslink_source"
+        / "cleanup_profile_audit.json"
+    )
+    pre_crosslink.parent.mkdir(parents=True)
+    pre_crosslink.write_text(json.dumps({"accepted": True}), encoding="utf-8")
+    (package / "candidate_selection_report.csv").write_text(
+        "link_id\n1\n", encoding="utf-8"
+    )
+    (package / "membrane_plan_resolution_audit.json").write_text(
+        json.dumps({"accepted": True}), encoding="utf-8"
+    )
+    raw_dir = package / "crosslinked_full_2d_raw"
+    raw_dir.mkdir()
+    raw_pdb = raw_dir / "crosslinked_full_2d_raw.pdb"
+    inventory = raw_dir / "full_residue_inventory.csv"
+    insertion_map = raw_dir / "full_crosslink_insertion_map.csv"
+    probe_dir = raw_dir / "pdb2gmx_probe_current_resp"
+    probe_dir.mkdir()
+    probe_topology = probe_dir / "system091_topol.top"
+    probe_coordinates = probe_dir / "system091_pdb2gmx.gro"
+    raw_conf = raw_dir / "conf.gro"
+    raw_topology = raw_dir / "topol.top"
+    for path, text in (
+        (raw_pdb, "END\n"),
+        (inventory, "residue\n"),
+        (insertion_map, "link_id\n"),
+        (probe_topology, "[ system ]\nprobe\n"),
+        (probe_coordinates, "probe\n0\n30 30 10\n"),
+        (raw_conf, "neutral\n0\n30 30 10\n"),
+        (raw_topology, "[ system ]\nneutral\n"),
+    ):
+        path.write_text(text, encoding="utf-8")
+    (package / "full_raw_build_audit.json").write_text(
+        json.dumps(
+            {
+                "success": True,
+                "raw_pdb": str(raw_pdb),
+                "residue_inventory": str(inventory),
+                "crosslink_insertion_map": str(insertion_map),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        json.dumps(
+            {
+                "success": True,
+                "topology": str(probe_topology),
+                "coordinates": str(probe_coordinates),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (package / "system091_counterion_insertion_audit.json").write_text(
+        json.dumps(
+            {
+                "passed": True,
+                "output_gro": str(raw_conf),
+                "output_topology": str(raw_topology),
+            }
+        ),
+        encoding="utf-8",
+    )
+    post_lammps = post_dir / "soft_min_z_centered.gro"
+    post_lammps.write_text("soft\n0\n30 30 10\n", encoding="utf-8")
+    (post_dir / "make_dry_precleanup_audit.json").write_text(
+        json.dumps({"success": True, "output_gro": str(post_lammps)}),
+        encoding="utf-8",
+    )
+    pre_em = workdir / "cleanup_pre_em_box_restored.gro"
+    pre_em.write_text("repaired\n0\n30 30 10\n", encoding="utf-8")
+    (post_dir / "cleanup_loop_audit.json").write_text(
+        json.dumps(
+            {
+                "pre_em_gro": pre_em.name,
+                "pre_em_qc": {
+                    "bond": {"fail_count": 0},
+                    "angle": {"fail_count": 0},
+                    "detect": {"piercing_count": 0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    plan = build_dry2d_resume_plan(
+        package,
+        expected_target_fingerprint=target_fingerprint,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+    )
+
+    assert plan["accepted"] is True
+    assert plan["selected_resume_boundary"] == "final_gromacs_em_and_qc"
+    assert "first_dry_11ns_annealing" in plan["reuse_stages"]
+    assert "post_crosslink_lammps_cleanup" in plan["reuse_stages"]
+    assert "pre_em_geometry_repair" in plan["reuse_stages"]

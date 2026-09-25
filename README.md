@@ -685,6 +685,21 @@ Legacy `xpoly_wall_atomtypes.itp` inputs are recognized and migrated, but are
 not emitted by new runs. Adding this non-molecular overlay does not invalidate
 an otherwise identical completed LAMMPS cleanup, so an old run directory can
 resume at the final GROMACS EM boundary.
+
+Rerun the same complete `dry2d-build` command to resume an interrupted build.
+Before mutating scientific outputs or launching MD, CrossParGen writes
+`resume_plan.json` and validates the target fingerprint, stage dependency
+graph, artifacts, byte hashes, semantic MDP/topology hashes, QC results, and
+available checkpoints. Completed first-dry and formal 11 ns stages are reused
+from their validated terminal coordinates and do not require a checkpoint.
+Incomplete compatible trajectories resume from their checkpoint. Formatting,
+comments, and the legacy wall-overlay filename may be migrated when the
+expanded physical model is unchanged; changes to the time step, schedule,
+wall parameters, box, atom order, molecular topology, or target contract
+invalidate the affected stage and its dependents. `--skip-first-relaxation`
+remains a debugging/compatibility control and is not required for normal
+production recovery.
+
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.
