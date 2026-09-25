@@ -124,15 +124,31 @@ For each selected pair:
 9. run `grompp` and parameter-completeness gates.
 
 For dry2d, chloride z coordinates are sampled only in
-`[DRY2D_WALL_CUTOFF_NM, box_z - DRY2D_WALL_CUTOFF_NM]`; the current shared
-wall cutoff is 0.25 nm. Bulk3d remains fully periodic and samples the complete
-box. Counterion reuse requires matching source/configuration/output hashes and
-wall-clearance provenance. The covalent network is centered before chloride
-placement, and its z frame is frozen after insertion. Immediately before an
-`xy` LAMMPS wall stage, a hard preflight reports mobile-counterion and
-covalent-network violations separately. The 0.25 nm value is the wall
-interaction cutoff, not an excluded layer; the hard 0.10 nm singularity guard
-rejects only coordinates close enough to produce pathological wall forces.
+`[DRY2D_COUNTERION_PLACEMENT_MARGIN_NM, box_z -
+DRY2D_COUNTERION_PLACEMENT_MARGIN_NM]`, currently `[0.25 nm, box_z-0.25 nm]`.
+This placement margin is not the LAMMPS wall cutoff. The temporary
+`wall/lj126` uses `epsilon=1.0 kcal/mol`, `sigma=1.0 A`, and
+`cutoff=2^(1/6)*sigma=1.122462 A`, retaining only its repulsive-force interval.
+Bulk3d remains fully periodic and samples the complete box. Counterion reuse
+requires matching source/configuration/output hashes and wall-clearance
+provenance. A stale dry2d ion population with exact GRO/topology counts is
+removed and deterministically reinserted under the current policy; it is never
+silently reused. The covalent network is centered before chloride placement,
+and its z frame is frozen after insertion. Immediately before an `xy` LAMMPS wall
+stage, a hard preflight reports mobile-counterion and covalent-network
+violations separately. The independent 0.10 nm singularity guard rejects only
+coordinates close enough to produce pathological wall forces.
+
+Each dry2d XLK is first fitted to its two selected endpoints, then rigidly
+rotated around the fixed endpoint-to-endpoint axis. Endpoint-target direction
+feasibility is first evaluated for every selector candidate edge using the two
+attachment distances and a shared direction-component interval. Impossible
+edges are excluded before local search or MILP. Endpoint-target direction
+selection then prioritizes the 1.5 A XLK placement margin before collision clearance;
+the axial scan then minimizes z overflow and severe overlap without changing
+the endpoints or internal distances. A placement with no feasible axial angle
+fails the raw-build gate. After `pdb2gmx` reconstructs hydrogens, all final XLK
+atoms must pass the same 1.5 A margin before counterions can be inserted.
 
 System181 contains 120 `XLK`, 240 `B01`, 240 special bonds, and 240 chloride
 ions. Decimal charge summation gives polymer charge `+240.000 e` and complete

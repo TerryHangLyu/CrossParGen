@@ -18,7 +18,7 @@ from .academic_opls_parameterization import (
 )
 from .audit import read_json, utc_timestamp, write_csv_rows, write_json
 from .cu_state_forcefield import state_to_gromacs_residue
-from .fixed_z_box import enforce_fixed_z_gro
+from .fixed_z_box import DRY2D_XLINK_PLACEMENT_MARGIN_A, enforce_fixed_z_gro
 from .selector_runtime import require_selector_runtime
 from .v5_balanced_selector import (
     ReactionSiteDefinition,
@@ -35,6 +35,9 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
 
 
 SELECTOR_PLAN_PROVENANCE_VERSION = "selector_plan_single_invocation_v1"
+CROSSLINKER_AXIS_ORIENTATION_POLICY_VERSION = (
+    "crosslinker_endpoint_axis_wall_orientation_v2"
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -1037,6 +1040,7 @@ def _select_links_with_pinned_v5(
         if relaxed_source is not None
         else package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
     )
+    endpoint_contract = _crosslinker_endpoint_contract(package_dir)
     v5_path = require_selector_runtime()
     selector_audit = run_v5_selector(
         gro_path=source_gro,
@@ -1055,6 +1059,13 @@ def _select_links_with_pinned_v5(
         ),
         config=V5SelectorConfig(
             crosslinks=crosslinks,
+            endpoint_wall_margin_A=DRY2D_XLINK_PLACEMENT_MARGIN_A,
+            endpoint_attachment_distance_a_A=float(
+                endpoint_contract["A"]["target_distance_A"]
+            ),
+            endpoint_attachment_distance_b_A=float(
+                endpoint_contract["B"]["target_distance_A"]
+            ),
             seed=1009179 + 104729 * int(candidate_index),
         ),
     )
@@ -1838,7 +1849,7 @@ def _orient_crosslinker_about_endpoint_axis(
     *,
     box_z_A: float | None,
     existing_points_A: np.ndarray | None = None,
-    z_margin_A: float = 1.5,
+    z_margin_A: float = DRY2D_XLINK_PLACEMENT_MARGIN_A,
     coarse_step_deg: int = 10,
     fine_step_deg: int = 1,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
@@ -1951,6 +1962,7 @@ def _orient_crosslinker_about_endpoint_axis(
     )
     metrics.update(
         {
+            "policy_version": CROSSLINKER_AXIS_ORIENTATION_POLICY_VERSION,
             "method": "rigid_endpoint_axis_rotation_coarse_then_fine",
             "coarse_step_deg": coarse_step_deg,
             "fine_step_deg": fine_step_deg,
@@ -2727,20 +2739,53 @@ def build_all_atom_membrane(
             distance = float(np.linalg.norm(vector))
         base_unit = vector / distance
         unit = base_unit
-        best_clearance = -1.0
+        best_target_score: tuple[Any, ...] | None = None
         best_targets = None
+        best_target_audit: dict[str, Any] | None = None
         for candidate_unit in endpoint_unit_candidates(base_unit):
             candidate_a = point_a + target_distance_a_A * candidate_unit
             candidate_b = point_b_for_linker - target_distance_b_A * candidate_unit
             clearance = endpoint_clearance(candidate_a, candidate_b, key_a, key_b)
-            if clearance > best_clearance:
-                best_clearance = clearance
+            wall_overflows = np.zeros(2, dtype=float)
+            if relaxed_box is not None and geometry_mode != "periodic_3d_bulk":
+                lower = DRY2D_XLINK_PLACEMENT_MARGIN_A
+                upper = float(relaxed_box[2]) - DRY2D_XLINK_PLACEMENT_MARGIN_A
+                target_z = np.array([candidate_a[2], candidate_b[2]], dtype=float)
+                wall_overflows = np.maximum(lower - target_z, 0.0) + np.maximum(
+                    target_z - upper, 0.0
+                )
+            target_score = (
+                int(np.count_nonzero(wall_overflows > 1.0e-9)),
+                round(float(wall_overflows.max(initial=0.0)), 12),
+                -clearance,
+            )
+            if best_target_score is None or target_score < best_target_score:
+                best_target_score = target_score
                 unit = candidate_unit
                 best_targets = (candidate_a, candidate_b)
+                best_target_audit = {
+                    "wall_out_of_bounds_endpoint_count": target_score[0],
+                    "maximum_wall_overflow_A": target_score[1],
+                    "minimum_branch_site_clearance_A": (
+                        clearance if math.isfinite(clearance) else None
+                    ),
+                    "z_margin_A": (
+                        DRY2D_XLINK_PLACEMENT_MARGIN_A
+                        if relaxed_box is not None
+                        and geometry_mode != "periodic_3d_bulk"
+                        else None
+                    ),
+                }
         target_a = point_a + target_distance_a_A * unit
         target_b = point_b_for_linker - target_distance_b_A * unit
         if best_targets is not None:
             target_a, target_b = best_targets
+        best_clearance = (
+            float(best_target_audit["minimum_branch_site_clearance_A"])
+            if best_target_audit is not None
+            and best_target_audit["minimum_branch_site_clearance_A"] is not None
+            else float("inf")
+        )
         target_vector = target_b - target_a
         target_length = float(np.linalg.norm(target_vector))
         if target_length <= 1.0e-12:
@@ -2768,6 +2813,7 @@ def build_all_atom_membrane(
             )
         )
         fitted_linker_audit["endpoint_axis_orientation"] = axial_orientation_audit
+        fitted_linker_audit["endpoint_target_selection"] = best_target_audit
         linker_fit_audits.append({"link_id": link_id, **fitted_linker_audit})
         atom_start = serial
         endpoint_serial: dict[str, int] = {}
@@ -2892,6 +2938,11 @@ def build_all_atom_membrane(
 
     expected_polymer_residues = chains * cus_per_chain
     residue_counter = collections.Counter(row["residue_name"] for row in residue_inventory + linker_inventory)
+    crosslinker_z_bounds_failures = [
+        row
+        for row in linker_fit_audits
+        if not bool(row.get("endpoint_axis_orientation", {}).get("z_bounds_satisfied"))
+    ]
     audit = {
         "created_at": utc_timestamp(),
         "phase": (
@@ -2909,6 +2960,7 @@ def build_all_atom_membrane(
                 == round(float(endpoint_contract[row["side"]]["target_distance_A"]), 4)
                 for row in insertion_rows
             )
+            and not crosslinker_z_bounds_failures
         ),
         "full_all_atom_membrane_built": True,
         "raw_pdb": str(pdb_path),
@@ -2971,6 +3023,23 @@ def build_all_atom_membrane(
         "crosslinker_z_bounds_failure_count": sum(
             not bool(row.get("endpoint_axis_orientation", {}).get("z_bounds_satisfied"))
             for row in linker_fit_audits
+        ),
+        "crosslinker_z_bounds_passed": not crosslinker_z_bounds_failures,
+        "crosslinker_axis_orientation_policy_version": (
+            CROSSLINKER_AXIS_ORIENTATION_POLICY_VERSION
+        ),
+        "crosslinker_z_margin_A": DRY2D_XLINK_PLACEMENT_MARGIN_A,
+        "crosslinker_z_bounds_failures": [
+            {
+                "link_id": row.get("link_id"),
+                "orientation": row.get("endpoint_axis_orientation"),
+            }
+            for row in crosslinker_z_bounds_failures
+        ],
+        "blocker": (
+            "crosslinker_endpoint_axis_wall_orientation_infeasible"
+            if crosslinker_z_bounds_failures
+            else None
         ),
     }
     write_json(target_dir / "full_raw_build_audit.json", audit)

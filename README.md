@@ -661,12 +661,18 @@ The selector runs once per candidate; the all-atom builder reuses that plan only
 after source, configuration, implementation, and output hashes pass provenance
 validation. Stalled local topology refinement switches to hard-gate-validated
 MILP instead of exhausting the full local iteration budget. Dry2d chloride ions
-are sampled outside the shared 0.25 nm z-wall interaction layer after the
-covalent network receives its final z centering. No later preparation step
-translates the ion-containing structure. A final preflight rejects counterion or
-covalent-network atoms inside the 0.10 nm wall singularity guard; it reports,
-but does not reject, ordinary atoms in the 0.25 nm interaction layer. Bulk3d
-counterion sampling remains fully periodic.
+are sampled with a conservative 0.25 nm z-placement margin after the covalent
+network receives its final z centering. No later preparation step translates
+the ion-containing structure. The temporary LAMMPS `wall/lj126` uses
+`epsilon=1.0 kcal/mol`, `sigma=1.0 A`, and the purely repulsive cutoff
+`2^(1/6)*sigma=1.122462 A`; these wall parameters are deliberately independent
+of the ion-placement margin. A final preflight rejects counterion or
+covalent-network atoms inside the 0.10 nm wall singularity guard and audits the
+wall interaction layer without treating it as an excluded region. XLK placement
+first removes selector candidate edges whose two attachment endpoints cannot
+share any wall-safe direction, then performs a fixed-endpoint axial rotation
+with a 1.5 A margin. The post-`pdb2gmx` XLK envelope is checked again before
+chloride insertion. Bulk3d counterion sampling remains fully periodic.
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.

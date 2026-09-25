@@ -238,7 +238,7 @@ def test_counterion_retry_policy_uses_the_validated_second_clearance(
     assert calls[1][1] - calls[0][1] == 1000
 
 
-@pytest.mark.parametrize("system", ["091", "181", "271"])
+@pytest.mark.parametrize("system", ["091", "181", "271", "361"])
 def test_production_count_dry2d_counterions_stay_inside_wall_safe_interval(
     tmp_path: Path,
     system: str,
@@ -263,6 +263,12 @@ def test_production_count_dry2d_counterions_stay_inside_wall_safe_interval(
     assert result["counterion_wall_clearance_passed"] is True
     assert result["z_sampling_interval_nm"] == [0.25, 9.75]
     assert result["wall_clearance_audit"]["accepted"] is True
+    assert result["insertion_config"]["clearance_semantics"] == (
+        "counterion_placement_margin"
+    )
+    assert result["insertion_config"]["wall_model"]["cutoff_A"] == pytest.approx(
+        2.0 ** (1.0 / 6.0)
+    )
 
     # x/y are periodic and z is physical for dry2d, matching insertion logic.
     delta = chloride[:, None, :] - polymer[None, :, :]
@@ -291,10 +297,11 @@ def test_bulk3d_counterion_sampling_keeps_full_periodic_z_interval(
 
     assert result["required_wall_clearance_nm"] == 0.0
     assert result["z_sampling_interval_nm"] == [0.0, 10.0]
+    assert result["insertion_config"]["wall_model"] is None
     assert result["placement_distance_index"] == "scipy_ckdtree_periodic_xyz"
 
 
-def test_legacy_counterion_audit_without_wall_provenance_is_not_reused(
+def test_legacy_counterion_audit_is_not_reused_and_is_reinserted_deterministically(
     tmp_path: Path,
 ) -> None:
     package, topology, raw_dir = _write_case(tmp_path)
@@ -319,16 +326,15 @@ def test_legacy_counterion_audit_without_wall_provenance_is_not_reused(
         old_audit.pop(key, None)
     audit_path.write_text(json.dumps(old_audit), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="stale_counterion_audit"):
-        add_chloride_counterions(
-            package,
-            topology,
-            system="probe",
-            count=2,
-            source_gro_override=raw_dir / "conf.gro",
-            min_distance_nm=0.1,
-            pbc_dimensions="xy",
-        )
+    recovered = add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        source_gro_override=raw_dir / "conf.gro",
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+    )
     stale = json.loads(
         (package / "systemprobe_stale_counterion_audit.json").read_text(
             encoding="utf-8"
@@ -336,3 +342,9 @@ def test_legacy_counterion_audit_without_wall_provenance_is_not_reused(
     )
     assert stale["passed"] is False
     assert "policy_version" in stale["failures"]
+    assert stale["deterministic_reinsertion_allowed"] is True
+    assert stale["recovery"]["gro"]["removed_atom_count"] == 2
+    assert stale["recovery"]["topology"]["removed_molecule_count"] == 2
+    assert recovered["stale_counterion_audit_recovered"] is True
+    assert recovered["counterion_count"] == 2
+    assert dry2d._count_gro_resname(raw_dir / "conf.gro", "CL") == 2

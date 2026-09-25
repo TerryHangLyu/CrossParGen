@@ -17,6 +17,7 @@ from crosspargen.reaction_application import (
 from crosspargen.v5_balanced_selector import (
     ReactionSiteDefinition,
     V5SelectorConfig,
+    _candidate_endpoint_wall_feasible,
     _refine_topology_uniformity,
     _selection_uniformity_metrics,
     _topology_uniformity_targets,
@@ -130,6 +131,37 @@ def _legacy_atom(chain: int, sequence: int) -> dict[str, object]:
         "y": float(chain),
         "z": 0.0,
     }
+
+
+def test_candidate_endpoint_wall_filter_requires_one_shared_feasible_direction() -> None:
+    def candidate(z_a: float, z_b: float) -> dict[str, object]:
+        atom_a = _legacy_atom(0, 0)
+        atom_b = _legacy_atom(1, 0)
+        atom_a["z"] = z_a
+        atom_b["z"] = z_b
+        return {"a": atom_a, "b": atom_b, "dist": 10.0}
+
+    assert _candidate_endpoint_wall_feasible(
+        candidate(1.0, 9.0),
+        box_z_A=10.0,
+        margin_A=1.5,
+        attachment_distance_a_A=1.0,
+        attachment_distance_b_A=1.0,
+    )
+    assert not _candidate_endpoint_wall_feasible(
+        candidate(1.0, 1.0),
+        box_z_A=10.0,
+        margin_A=1.5,
+        attachment_distance_a_A=1.0,
+        attachment_distance_b_A=1.0,
+    )
+    assert not _candidate_endpoint_wall_feasible(
+        candidate(0.0, 5.0),
+        box_z_A=10.0,
+        margin_A=1.5,
+        attachment_distance_a_A=1.0,
+        attachment_distance_b_A=1.0,
+    )
 
 
 def test_topology_targets_scale_only_when_chain_count_makes_defaults_impossible() -> None:

@@ -73,6 +73,9 @@ class V5SelectorConfig:
     topology_milp_relative_gap: float = 1.0
     z_lower_quantile: float = 0.02
     z_upper_quantile: float = 0.98
+    endpoint_wall_margin_A: float = 0.0
+    endpoint_attachment_distance_a_A: float = 0.0
+    endpoint_attachment_distance_b_A: float = 0.0
     seed: int = 1009179
     v5_environment: dict[str, str] = field(
         default_factory=lambda: {
@@ -306,6 +309,44 @@ def _candidate_hash(candidates: list[dict[str, Any]]) -> str:
             ).encode("ascii")
         )
     return digest.hexdigest()
+
+
+def _candidate_endpoint_wall_feasible(
+    candidate: dict[str, Any],
+    *,
+    box_z_A: float,
+    margin_A: float,
+    attachment_distance_a_A: float,
+    attachment_distance_b_A: float,
+) -> bool:
+    """Return whether one endpoint direction can keep both linker ends in bounds."""
+
+    if margin_A <= 0.0:
+        return True
+    lower = float(margin_A)
+    upper = float(box_z_A) - float(margin_A)
+    if upper < lower:
+        return False
+    atom_a = candidate["a"]
+    atom_b = candidate["b"]
+    z_a = float(atom_a["z"])
+    z_b = float(atom_b["z"])
+    lower_u = -1.0
+    upper_u = 1.0
+
+    if attachment_distance_a_A > 0.0:
+        lower_u = max(lower_u, (lower - z_a) / attachment_distance_a_A)
+        upper_u = min(upper_u, (upper - z_a) / attachment_distance_a_A)
+    elif not lower <= z_a <= upper:
+        return False
+
+    if attachment_distance_b_A > 0.0:
+        lower_u = max(lower_u, (z_b - upper) / attachment_distance_b_A)
+        upper_u = min(upper_u, (z_b - lower) / attachment_distance_b_A)
+    elif not lower <= z_b <= upper:
+        return False
+
+    return lower_u <= upper_u + 1.0e-12
 
 
 def _integer_targets_by_capacity(
@@ -1586,7 +1627,7 @@ def run_selector(
 
     random.seed(config.seed)
     with _temporary_environment(config.v5_environment), _working_directory(output_dir):
-        candidates = module.build_candidate_pairs(
+        unfiltered_candidates = module.build_candidate_pairs(
             legacy_atoms,
             box_A,
             config.min_distance_A,
@@ -1594,6 +1635,26 @@ def run_selector(
             config.candidate_pool,
             config.pbc_dimensions,
         )
+        candidates = unfiltered_candidates
+        wall_filter_enabled = bool(
+            config.pbc_dimensions == "xy" and config.endpoint_wall_margin_A > 0.0
+        )
+        if wall_filter_enabled:
+            candidates = [
+                candidate
+                for candidate in unfiltered_candidates
+                if _candidate_endpoint_wall_feasible(
+                    candidate,
+                    box_z_A=float(box_A[2]),
+                    margin_A=config.endpoint_wall_margin_A,
+                    attachment_distance_a_A=(
+                        config.endpoint_attachment_distance_a_A
+                    ),
+                    attachment_distance_b_A=(
+                        config.endpoint_attachment_distance_b_A
+                    ),
+                )
+            ]
         z_frame = module.infer_membrane_z_frame(
             legacy_atoms,
             box_A,
@@ -1605,6 +1666,18 @@ def run_selector(
             "created_at": utc_timestamp(),
             "candidate_count": len(candidates),
             "candidate_sha256": candidate_sha256,
+            "candidate_count_before_endpoint_wall_filter": len(
+                unfiltered_candidates
+            ),
+            "endpoint_wall_infeasible_candidate_count": (
+                len(unfiltered_candidates) - len(candidates)
+            ),
+            "endpoint_wall_filter_enabled": wall_filter_enabled,
+            "endpoint_wall_margin_A": config.endpoint_wall_margin_A,
+            "endpoint_attachment_distances_A": [
+                config.endpoint_attachment_distance_a_A,
+                config.endpoint_attachment_distance_b_A,
+            ],
             "distance_window_A": [config.min_distance_A, config.max_distance_A],
             "pbc_dimensions": config.pbc_dimensions,
             "z_frame": z_frame,
@@ -1761,6 +1834,16 @@ def run_selector(
         "eligible_site_count": len(sites),
         "candidate_count": len(candidates),
         "candidate_sha256": candidate_sha256,
+        "candidate_count_before_endpoint_wall_filter": len(unfiltered_candidates),
+        "endpoint_wall_infeasible_candidate_count": (
+            len(unfiltered_candidates) - len(candidates)
+        ),
+        "endpoint_wall_filter_enabled": wall_filter_enabled,
+        "endpoint_wall_margin_A": config.endpoint_wall_margin_A,
+        "endpoint_attachment_distances_A": [
+            config.endpoint_attachment_distance_a_A,
+            config.endpoint_attachment_distance_b_A,
+        ],
         "selected_link_count": len(selected_rows),
         "selected_endpoint_count": len(used_site_ids),
         "duplicate_endpoint_count": 2 * len(selected_rows) - len(used_site_ids),

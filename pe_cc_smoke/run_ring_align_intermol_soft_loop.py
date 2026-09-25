@@ -27,6 +27,7 @@ from run_post_xlink_geometry_pipeline import (
     run_lbfgs,
 )
 from crosspargen.fixed_z_box import (
+    dry2d_lammps_wall_fix_block,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
@@ -368,12 +369,7 @@ def write_intermol_soft_input(
     force_walls = with_walls or profile.startswith("production_20260702")
     wall_block = ""
     if force_walls:
-        wall_block = """
-variable ztop equal zhi
-variable zbot equal zlo
-fix wall_lo all wall/lj126 zlo v_zbot 1.0 1.0 2.5 units box pbc yes
-fix wall_hi all wall/lj126 zhi v_ztop 1.0 1.0 2.5 units box pbc yes
-"""
+        wall_block = "\n" + dry2d_lammps_wall_fix_block()
     if profile in {
         "production_20260702",
         "production_20260702_min",

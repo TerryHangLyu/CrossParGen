@@ -11,7 +11,9 @@ from typing import Any
 from .audit import read_json, utc_timestamp, write_json
 from .copolymer_cleanup import run_copolymer_cleanup
 from .fixed_z_box import (
+    DRY2D_LAMMPS_WALL_MODEL_VERSION,
     FIXED_Z_BOX_POLICY_VERSION,
+    dry2d_lammps_wall_model,
     enforce_fixed_z_gro,
     gro_contains_resname,
     preserve_fixed_z_gro,
@@ -222,6 +224,16 @@ def run_cleanup_profile(
                 if target_box_height_nm is not None
                 else None
             ),
+            "lammps_wall_model_version": (
+                DRY2D_LAMMPS_WALL_MODEL_VERSION
+                if target_box_height_nm is not None
+                else None
+            ),
+            "lammps_wall_model": (
+                dry2d_lammps_wall_model()
+                if target_box_height_nm is not None
+                else None
+            ),
             "z_wall_planes_nm": (
                 [0.0, target_box_height_nm]
                 if target_box_height_nm is not None
@@ -259,6 +271,11 @@ def run_cleanup_profile(
             "target_box_height_nm": target_box_height_nm,
             "fixed_z_box_policy_version": (
                 FIXED_Z_BOX_POLICY_VERSION
+                if target_box_height_nm is not None
+                else None
+            ),
+            "lammps_wall_model_version": (
+                DRY2D_LAMMPS_WALL_MODEL_VERSION
                 if target_box_height_nm is not None
                 else None
             ),

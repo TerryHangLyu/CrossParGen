@@ -48,10 +48,15 @@ from .target_system import (
 )
 from .cleanup_engine import CleanupContract, CleanupProfile, run_cleanup_profile
 from .fixed_z_box import (
+    DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
+    DRY2D_INITIAL_PACKING_MARGIN_NM,
+    DRY2D_LAMMPS_WALL_MODEL_VERSION,
+    DRY2D_XLINK_PLACEMENT_MARGIN_A,
     DRY2D_WALL_CLEARANCE_POLICY_VERSION,
-    DRY2D_WALL_CUTOFF_NM,
     FIXED_Z_BOX_POLICY_VERSION,
     audit_gro_wall_clearance,
+    audit_gro_residue_wall_margin,
+    dry2d_lammps_wall_model,
     enforce_fixed_z_gro,
 )
 from .ordinary_dry2d import complete_ordinary_dry2d
@@ -528,7 +533,9 @@ def build_uncrosslinked_dry_membrane(
             "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
         )
         z_wall_clearance_nm = (
-            0.0 if geometry_mode == "periodic_3d_bulk" else DRY2D_WALL_CUTOFF_NM
+            0.0
+            if geometry_mode == "periodic_3d_bulk"
+            else DRY2D_INITIAL_PACKING_MARGIN_NM
         )
         packing_preflight = initial_packing_box_preflight(
             chain_pdb=Path(source["chain_pdb_path"]),
@@ -3544,6 +3551,71 @@ def _count_topology_molecules(path: Path, molecule_name: str) -> int:
     return count
 
 
+def _remove_gro_resname_in_place(path: Path, resname: str) -> dict[str, Any]:
+    """Remove one free-residue population while preserving all other coordinates."""
+
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 3:
+        raise ValueError(f"Malformed GRO file: {path}")
+    atom_count = int(lines[1].strip())
+    atom_lines = lines[2 : 2 + atom_count]
+    if len(atom_lines) != atom_count:
+        raise ValueError(f"Truncated GRO file: {path}")
+    kept = [line for line in atom_lines if line[5:10].strip() != resname]
+    removed = atom_count - len(kept)
+    renumbered = [
+        f"{line[:15]}{index % 100000:5d}{line[20:]}"
+        for index, line in enumerate(kept, start=1)
+    ]
+    box_line = lines[2 + atom_count]
+    path.write_text(
+        "\n".join([lines[0], str(len(renumbered)), *renumbered, box_line]) + "\n",
+        encoding="utf-8",
+    )
+    return {
+        "path": str(path),
+        "resname": resname,
+        "original_atom_count": atom_count,
+        "removed_atom_count": removed,
+        "remaining_atom_count": len(renumbered),
+        "output_sha256": _sha256_file(path),
+    }
+
+
+def _remove_topology_molecule_in_place(
+    path: Path,
+    molecule_name: str,
+) -> dict[str, Any]:
+    """Remove molecule-count rows from [ molecules ] without changing includes."""
+
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    section = ""
+    removed_count = 0
+    kept: list[str] = []
+    for raw in lines:
+        logical = raw.split(";", 1)[0].strip()
+        if logical.startswith("[") and logical.endswith("]"):
+            section = logical.strip("[]").strip().lower()
+            kept.append(raw)
+            continue
+        parts = logical.split()
+        if (
+            section == "molecules"
+            and len(parts) >= 2
+            and parts[0] == molecule_name
+        ):
+            removed_count += int(parts[1])
+            continue
+        kept.append(raw)
+    path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    return {
+        "path": str(path),
+        "molecule_name": molecule_name,
+        "removed_molecule_count": removed_count,
+        "output_sha256": _sha256_file(path),
+    }
+
+
 def audit_existing_chloride_counterions(
     package_dir: Path,
     topology: dict[str, Any],
@@ -3593,7 +3665,7 @@ def audit_existing_chloride_counterions(
     return audit
 
 
-COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v2"
+COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v3"
 
 
 def _sha256_file(path: Path) -> str:
@@ -3614,11 +3686,17 @@ def _counterion_insertion_config(
     box_nm: list[float],
 ) -> dict[str, Any]:
     required_wall_clearance_nm = (
-        DRY2D_WALL_CUTOFF_NM if pbc_dimensions == "xy" else 0.0
+        DRY2D_COUNTERION_PLACEMENT_MARGIN_NM
+        if pbc_dimensions == "xy"
+        else 0.0
     )
     return {
         "policy_version": COUNTERION_INSERTION_POLICY_VERSION,
         "wall_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+        "wall_model": (
+            dry2d_lammps_wall_model() if pbc_dimensions == "xy" else None
+        ),
+        "clearance_semantics": "counterion_placement_margin",
         "system": system,
         "count": count,
         "placement_seed": placement_seed,
@@ -3700,6 +3778,33 @@ def add_chloride_counterions(
             pre_insertion_centering,
         )
         lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
+    xlink_wall_audit = (
+        audit_gro_residue_wall_margin(
+            source_gro,
+            residue_names=("XLK",),
+            required_margin_nm=DRY2D_XLINK_PLACEMENT_MARGIN_A / 10.0,
+            target_height_nm=float(box[2]),
+        )
+        if pbc_dimensions == "xy"
+        else {
+            "accepted": True,
+            "policy": "not_applicable_periodic_3d_bulk",
+            "pbc_dimensions": pbc_dimensions,
+            "residue_names": ["XLK"],
+            "required_margin_nm": 0.0,
+            "violation_count": 0,
+            "violations": [],
+        }
+    )
+    xlink_wall_audit_path = (
+        package_dir / f"system{system}_post_pdb2gmx_xlink_wall_audit.json"
+    )
+    write_json(xlink_wall_audit_path, xlink_wall_audit)
+    if not xlink_wall_audit["accepted"]:
+        raise RuntimeError(
+            "post_pdb2gmx_xlink_wall_margin_failed: final XLK atoms cannot "
+            "satisfy the endpoint-axis placement margin"
+        )
     placement_seed = (seed + _system_seed_offset(system)) % (2**32)
     insertion_config = _counterion_insertion_config(
         system=system,
@@ -3732,7 +3837,7 @@ def add_chloride_counterions(
         wall_clearance = (
             audit_gro_wall_clearance(
                 source_gro,
-                required_clearance_nm=DRY2D_WALL_CUTOFF_NM,
+                required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
                 target_height_nm=float(box[2]),
             )
             if pbc_dimensions == "xy"
@@ -3787,6 +3892,13 @@ def add_chloride_counterions(
             key for key, passed in provenance_checks.items() if not passed
         ]
         if stale_reasons:
+            deterministic_reinsertion_allowed = bool(
+                pbc_dimensions == "xy"
+                and existing_gro_count == count
+                and existing_top_count == count
+                and source_gro == raw_dir / "conf.gro"
+                and installed_top.is_file()
+            )
             stale_audit = {
                 "created_at": utc_timestamp(),
                 "phase": "stale_counterion_audit",
@@ -3801,11 +3913,55 @@ def add_chloride_counterions(
                 "wall_clearance": wall_clearance,
                 "requested_insertion_config": insertion_config,
                 "requested_insertion_config_sha256": insertion_config_sha256,
+                "deterministic_reinsertion_allowed": (
+                    deterministic_reinsertion_allowed
+                ),
             }
+            if deterministic_reinsertion_allowed:
+                stale_audit["recovery"] = {
+                    "gro": _remove_gro_resname_in_place(source_gro, "CL"),
+                    "topology": _remove_topology_molecule_in_place(
+                        installed_top, "CL"
+                    ),
+                    "policy": (
+                        "remove_stale_free_counterions_center_covalent_network_"
+                        "and_reinsert_deterministically"
+                    ),
+                }
+                if (
+                    source_top != installed_top
+                    and source_top.is_file()
+                    and _count_topology_molecules(source_top, "CL") > 0
+                ):
+                    stale_audit["recovery"]["source_topology"] = (
+                        _remove_topology_molecule_in_place(source_top, "CL")
+                    )
             write_json(
                 package_dir / f"system{system}_stale_counterion_audit.json",
                 stale_audit,
             )
+            if deterministic_reinsertion_allowed:
+                recovered = add_chloride_counterions(
+                    package_dir,
+                    topology,
+                    system=system,
+                    count=count,
+                    source_gro_override=source_gro,
+                    output_prefix=output_prefix,
+                    seed=seed,
+                    min_distance_nm=min_distance_nm,
+                    pbc_dimensions=pbc_dimensions,
+                )
+                recovered["stale_counterion_audit_recovered"] = True
+                recovered["stale_counterion_audit_path"] = str(
+                    package_dir / f"system{system}_stale_counterion_audit.json"
+                )
+                recovered["stale_counterion_recovery"] = stale_audit["recovery"]
+                write_json(
+                    package_dir / f"system{system}_counterion_insertion_audit.json",
+                    recovered,
+                )
+                return recovered
             raise ValueError(
                 "stale_counterion_audit: existing CL coordinates lack matching "
                 "wall-clearance/config/hash provenance: "
@@ -3839,6 +3995,8 @@ def add_chloride_counterions(
             "pre_insertion_centering": prior_audit.get(
                 "pre_insertion_centering"
             ),
+            "post_pdb2gmx_xlink_wall_audit": xlink_wall_audit,
+            "post_pdb2gmx_xlink_wall_audit_path": str(xlink_wall_audit_path),
             "insertion_config": insertion_config,
             "insertion_config_sha256": insertion_config_sha256,
             "output_gro_sha256": _sha256_file(source_gro),
@@ -3947,7 +4105,7 @@ def add_chloride_counterions(
     wall_clearance = (
         audit_gro_wall_clearance(
             raw_dir / "conf.gro",
-            required_clearance_nm=DRY2D_WALL_CUTOFF_NM,
+            required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
             target_height_nm=float(box[2]),
         )
         if pbc_dimensions == "xy"
@@ -4001,6 +4159,8 @@ def add_chloride_counterions(
         "z_sampling_interval_nm": insertion_config["z_sampling_interval_nm"],
         "wall_clearance_audit": wall_clearance,
         "pre_insertion_centering": pre_insertion_centering,
+        "post_pdb2gmx_xlink_wall_audit": xlink_wall_audit,
+        "post_pdb2gmx_xlink_wall_audit_path": str(xlink_wall_audit_path),
         "insertion_config": insertion_config,
         "insertion_config_sha256": insertion_config_sha256,
         "placement_trials": trials,
@@ -5979,6 +6139,8 @@ def _reuse_completed_candidate(
         and same_box
         and existing.get("initial_packing_policy_version")
         == INITIAL_PACKING_POLICY_VERSION
+        and existing.get("lammps_wall_model_version")
+        == DRY2D_LAMMPS_WALL_MODEL_VERSION
     )
     terminal = bool(existing.get("candidate_final_selection", {}).get("executed"))
     if not same_request or not terminal:
@@ -6990,6 +7152,9 @@ def run_one_system(
         "geometry_mode": geometry_mode,
         "pbc_dimensions": pbc_dimensions,
         "initial_packing_policy_version": INITIAL_PACKING_POLICY_VERSION,
+        "lammps_wall_model_version": (
+            DRY2D_LAMMPS_WALL_MODEL_VERSION if not bulk3d_mode else None
+        ),
         "system": system,
         "accepted": bool(
             reuse.get("accepted")

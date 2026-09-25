@@ -349,6 +349,7 @@ def test_generic_candidate_set_reuses_terminal_candidate_audit(
         "crosslinks": 120,
         "target_system": {"box_height_nm": 12.0},
         "initial_packing_policy_version": dry2d.INITIAL_PACKING_POLICY_VERSION,
+        "lammps_wall_model_version": dry2d.DRY2D_LAMMPS_WALL_MODEL_VERSION,
         "accepted": False,
         "first_dry_relaxation": {"accepted": True},
         "candidate_final_selection": {"executed": True, "accepted": False},
@@ -403,6 +404,7 @@ def test_single_candidate_entry_reuses_terminal_completion(tmp_path: Path) -> No
         "crosslinks": 72,
         "target_system": {"box_height_nm": 6.0},
         "initial_packing_policy_version": dry2d.INITIAL_PACKING_POLICY_VERSION,
+        "lammps_wall_model_version": dry2d.DRY2D_LAMMPS_WALL_MODEL_VERSION,
         "accepted": True,
         "candidate_final_selection": {
             "executed": True,
@@ -429,6 +431,43 @@ def test_single_candidate_entry_reuses_terminal_completion(tmp_path: Path) -> No
     )
 
     assert result == completed
+
+
+def test_terminal_completion_with_legacy_wall_model_is_not_reused(
+    tmp_path: Path,
+) -> None:
+    completion_path = tmp_path / "dry2d_completion_audit.json"
+    completion_path.write_text(
+        json.dumps(
+            {
+                "system": "TEST",
+                "candidate_index": 0,
+                "chains": 6,
+                "cus_per_chain": 150,
+                "crosslinks": 72,
+                "target_system": {"box_height_nm": 6.0},
+                "initial_packing_policy_version": (
+                    dry2d.INITIAL_PACKING_POLICY_VERSION
+                ),
+                "candidate_final_selection": {"executed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reused = dry2d._reuse_completed_candidate(
+        completion_path,
+        system="TEST",
+        candidate_index=0,
+        chains=6,
+        cus_per_chain=150,
+        crosslinks=72,
+        box_height_nm=6.0,
+        box_nm=None,
+        uniformity_report_only=False,
+    )
+
+    assert reused is None
 
 
 def test_ligpargen_full_staging_copies_resp_model_provenance(

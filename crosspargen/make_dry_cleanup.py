@@ -36,9 +36,11 @@ from run_ring_align_intermol_soft_loop import (  # noqa: E402
 from crosspargen.audit import utc_timestamp, write_json  # noqa: E402
 from crosspargen.copolymer_cleanup import _restore_box_floor  # noqa: E402
 from crosspargen.fixed_z_box import (  # noqa: E402
+    DRY2D_LAMMPS_WALL_MODEL_VERSION,
     DRY2D_WALL_SINGULARITY_GUARD_NM,
     FIXED_Z_BOX_POLICY_VERSION,
     audit_gro_wall_clearance,
+    dry2d_lammps_wall_model,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
@@ -669,6 +671,11 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             if args.fixed_box_height_nm is not None
             else None
         ),
+        "lammps_wall_model_version": (
+            DRY2D_LAMMPS_WALL_MODEL_VERSION
+            if args.fixed_box_height_nm is not None
+            else None
+        ),
         "target_box_height_nm": args.fixed_box_height_nm,
         "lammps_boundary_contract": lammps_boundary_contract,
         "lammps_data_qc": data_qc,
@@ -684,6 +691,11 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             "restart_files": ["soft_restart.1", "soft_restart.2"],
             "xy_coupled_npt": True,
             "z_walls": True,
+            "z_wall_model": (
+                dry2d_lammps_wall_model()
+                if args.fixed_box_height_nm is not None
+                else None
+            ),
             "comm_cutoff_A": 40.0,
         },
     }
@@ -834,6 +846,16 @@ def _collect_lammps_output(
         "target_box_height_nm": args.fixed_box_height_nm,
         "fixed_z_box_policy_version": (
             FIXED_Z_BOX_POLICY_VERSION
+            if args.fixed_box_height_nm is not None
+            else None
+        ),
+        "lammps_wall_model_version": (
+            DRY2D_LAMMPS_WALL_MODEL_VERSION
+            if args.fixed_box_height_nm is not None
+            else None
+        ),
+        "lammps_wall_model": (
+            dry2d_lammps_wall_model()
             if args.fixed_box_height_nm is not None
             else None
         ),

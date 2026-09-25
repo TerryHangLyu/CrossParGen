@@ -194,6 +194,9 @@ def test_endpoint_axis_rotation_preserves_endpoints_and_internal_distances() -> 
     )
 
     assert audit["z_bounds_satisfied"] is True
+    assert audit["policy_version"] == (
+        "crosslinker_endpoint_axis_wall_orientation_v2"
+    )
     assert audit["endpoint_max_displacement_A"] < 1.0e-12
     assert np.allclose(oriented["A"], fitted["A"])
     assert np.allclose(oriented["B"], fitted["B"])

@@ -7,14 +7,58 @@ from typing import Any
 
 
 FIXED_Z_BOX_POLICY_VERSION = "dry2d_fixed_physical_z_v1"
-# The validated LAMMPS wall/lj126 declaration uses sigma=1 A and a 2.5 A
-# interaction cutoff.  The cutoff is not an excluded-volume distance: atoms
-# may legitimately enter that interaction layer.  Counterions are sampled
-# outside it as a conservative placement policy, while the smaller singularity
-# guard is the hard pre-LAMMPS failure boundary.
-DRY2D_WALL_CUTOFF_NM = 0.25
+# Keep the temporary LAMMPS wall, placement margins, and hard failure boundary
+# as distinct physical policies.  The wall cutoff is at the LJ minimum, so the
+# retained part of wall/lj126 is purely repulsive.  Placement remains more
+# conservative, while the singularity guard is the only universal hard limit.
+DRY2D_LAMMPS_WALL_MODEL_VERSION = "dry2d_lammps_wall_wca_v1"
+DRY2D_LAMMPS_WALL_EPSILON_KCAL_MOL = 1.0
+DRY2D_LAMMPS_WALL_SIGMA_A = 1.0
+DRY2D_LAMMPS_WALL_CUTOFF_A = (
+    2.0 ** (1.0 / 6.0) * DRY2D_LAMMPS_WALL_SIGMA_A
+)
+DRY2D_LAMMPS_WALL_CUTOFF_NM = DRY2D_LAMMPS_WALL_CUTOFF_A / 10.0
+DRY2D_COUNTERION_PLACEMENT_MARGIN_NM = 0.25
+DRY2D_INITIAL_PACKING_MARGIN_NM = 0.25
+DRY2D_XLINK_PLACEMENT_MARGIN_A = 1.5
 DRY2D_WALL_SINGULARITY_GUARD_NM = 0.10
-DRY2D_WALL_CLEARANCE_POLICY_VERSION = "dry2d_wall_clearance_v2"
+DRY2D_WALL_CLEARANCE_POLICY_VERSION = "dry2d_wall_clearance_v3"
+
+# Compatibility name retained for callers that imported the old symbol.  It
+# now means the actual wall interaction cutoff, not a placement clearance.
+DRY2D_WALL_CUTOFF_NM = DRY2D_LAMMPS_WALL_CUTOFF_NM
+
+
+def dry2d_lammps_wall_model() -> dict[str, Any]:
+    """Return the canonical temporary dry2d LAMMPS wall definition."""
+
+    return {
+        "policy_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        "style": "wall/lj126",
+        "epsilon_kcal_mol": DRY2D_LAMMPS_WALL_EPSILON_KCAL_MOL,
+        "sigma_A": DRY2D_LAMMPS_WALL_SIGMA_A,
+        "cutoff_A": DRY2D_LAMMPS_WALL_CUTOFF_A,
+        "cutoff_nm": DRY2D_LAMMPS_WALL_CUTOFF_NM,
+        "cutoff_definition": "2^(1/6) * sigma",
+        "purely_repulsive_force_interval": True,
+        "temporary_cleanup_wall": True,
+    }
+
+
+def dry2d_lammps_wall_fix_block() -> str:
+    """Render the canonical lower and upper LAMMPS wall fixes."""
+
+    epsilon = DRY2D_LAMMPS_WALL_EPSILON_KCAL_MOL
+    sigma = DRY2D_LAMMPS_WALL_SIGMA_A
+    cutoff = DRY2D_LAMMPS_WALL_CUTOFF_A
+    return (
+        "variable ztop equal zhi\n"
+        "variable zbot equal zlo\n"
+        f"fix wall_lo all wall/lj126 zlo v_zbot {epsilon:.9g} "
+        f"{sigma:.9g} {cutoff:.9g} units box pbc yes\n"
+        f"fix wall_hi all wall/lj126 zhi v_ztop {epsilon:.9g} "
+        f"{sigma:.9g} {cutoff:.9g} units box pbc yes\n"
+    )
 
 
 class TargetBoxInfeasibleError(RuntimeError):
@@ -40,10 +84,92 @@ def gro_contains_resname(
     )
 
 
+def audit_gro_residue_wall_margin(
+    gro_path: Path,
+    *,
+    residue_names: tuple[str, ...],
+    required_margin_nm: float,
+    target_height_nm: float | None = None,
+    tolerance_nm: float = 5.0e-4,
+) -> dict[str, Any]:
+    """Audit a residue subset against a placement margin in a fixed-z box."""
+
+    if required_margin_nm < 0.0:
+        raise ValueError("required_margin_nm must not be negative")
+    lines = gro_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 3:
+        raise ValueError(f"Malformed GRO file: {gro_path}")
+    atom_count = int(lines[1].strip())
+    if len(lines) < atom_count + 3:
+        raise ValueError(f"Truncated GRO file: {gro_path}")
+    box = [float(value) for value in lines[2 + atom_count].split()]
+    if len(box) != 3:
+        raise ValueError("Fixed dry2d residue audits require an orthorhombic GRO box")
+    box_height_nm = float(target_height_nm if target_height_nm is not None else box[2])
+    if box_height_nm <= 2.0 * required_margin_nm:
+        raise TargetBoxInfeasibleError(
+            "target_box_infeasible: residue wall margins leave no valid interval"
+        )
+
+    wanted = {name.upper() for name in residue_names}
+    threshold = required_margin_nm - tolerance_nm
+    selected_count = 0
+    distances: list[float] = []
+    violations: list[dict[str, Any]] = []
+    for file_atom_index, line in enumerate(lines[2 : 2 + atom_count], start=1):
+        resname = line[5:10].strip()
+        if resname.upper() not in wanted:
+            continue
+        try:
+            atom_id = int(line[15:20])
+            atom_name = line[10:15].strip()
+            z_nm = float(line[36:44])
+        except ValueError as exc:
+            raise ValueError(
+                f"Cannot parse GRO atom line {file_atom_index}: {line!r}"
+            ) from exc
+        selected_count += 1
+        lower_distance = z_nm
+        upper_distance = box_height_nm - z_nm
+        wall_distance = min(lower_distance, upper_distance)
+        distances.append(wall_distance)
+        if wall_distance < threshold:
+            violations.append(
+                {
+                    "file_atom_index": file_atom_index,
+                    "atom_id": atom_id,
+                    "resname": resname,
+                    "atom_name": atom_name,
+                    "z_nm": z_nm,
+                    "lower_wall_distance_nm": lower_distance,
+                    "upper_wall_distance_nm": upper_distance,
+                    "minimum_wall_distance_nm": wall_distance,
+                }
+            )
+
+    return {
+        "accepted": not violations,
+        "policy": "dry2d_residue_wall_placement_margin_v1",
+        "coordinates": str(gro_path.resolve()),
+        "coordinates_sha256": hashlib.sha256(gro_path.read_bytes()).hexdigest(),
+        "pbc_dimensions": "xy",
+        "residue_names": sorted(wanted),
+        "selected_atom_count": selected_count,
+        "box_height_nm": box_height_nm,
+        "required_margin_nm": required_margin_nm,
+        "tolerance_nm": tolerance_nm,
+        "minimum_selected_atom_wall_distance_nm": (
+            min(distances) if distances else None
+        ),
+        "violation_count": len(violations),
+        "violations": violations,
+    }
+
+
 def audit_gro_wall_clearance(
     gro_path: Path,
     *,
-    required_clearance_nm: float = DRY2D_WALL_CUTOFF_NM,
+    required_clearance_nm: float = DRY2D_WALL_SINGULARITY_GUARD_NM,
     target_height_nm: float | None = None,
     tolerance_nm: float = 5.0e-4,
     counterion_resnames: tuple[str, ...] = ("CL",),
@@ -123,7 +249,8 @@ def audit_gro_wall_clearance(
         "atom_count": atom_count,
         "box_height_nm": box_height_nm,
         "required_wall_clearance_nm": required_clearance_nm,
-        "wall_interaction_cutoff_nm": DRY2D_WALL_CUTOFF_NM,
+        "wall_model": dry2d_lammps_wall_model(),
+        "wall_interaction_cutoff_nm": DRY2D_LAMMPS_WALL_CUTOFF_NM,
         "hard_failure_boundary": (
             "wall_singularity_guard"
             if required_clearance_nm <= DRY2D_WALL_SINGULARITY_GUARD_NM
@@ -142,10 +269,12 @@ def audit_gro_wall_clearance(
             min(network_distances) if network_distances else None
         ),
         "counterion_within_wall_interaction_cutoff_count": sum(
-            distance < DRY2D_WALL_CUTOFF_NM for distance in counterion_distances
+            distance < DRY2D_LAMMPS_WALL_CUTOFF_NM
+            for distance in counterion_distances
         ),
         "covalent_network_within_wall_interaction_cutoff_count": sum(
-            distance < DRY2D_WALL_CUTOFF_NM for distance in network_distances
+            distance < DRY2D_LAMMPS_WALL_CUTOFF_NM
+            for distance in network_distances
         ),
         "counterion_wall_clearance_passed": not counterion_violations,
         "covalent_network_wall_clearance_passed": not network_violations,

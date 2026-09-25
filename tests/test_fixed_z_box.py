@@ -5,10 +5,17 @@ from pathlib import Path
 import pytest
 
 from crosspargen.fixed_z_box import (
+    DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
+    DRY2D_LAMMPS_WALL_CUTOFF_A,
+    DRY2D_LAMMPS_WALL_CUTOFF_NM,
+    DRY2D_LAMMPS_WALL_SIGMA_A,
     DRY2D_WALL_CUTOFF_NM,
     DRY2D_WALL_SINGULARITY_GUARD_NM,
     TargetBoxInfeasibleError,
+    audit_gro_residue_wall_margin,
     audit_gro_wall_clearance,
+    dry2d_lammps_wall_fix_block,
+    dry2d_lammps_wall_model,
     enforce_fixed_z_gro,
     enforce_fixed_z_lammps_data,
     enforce_nonperiodic_z_lammps_input,
@@ -92,10 +99,13 @@ def test_wall_clearance_audit_separates_counterion_and_network_violations(
         encoding="ascii",
     )
 
-    audit = audit_gro_wall_clearance(gro)
+    audit = audit_gro_wall_clearance(
+        gro,
+        required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
+    )
 
     assert audit["accepted"] is False
-    assert audit["required_wall_clearance_nm"] == DRY2D_WALL_CUTOFF_NM
+    assert audit["required_wall_clearance_nm"] == 0.25
     assert audit["mobile_counterion_violation_count"] == 1
     assert audit["covalent_network_violation_count"] == 1
     assert {row["classification"] for row in audit["violations"]} == {
@@ -108,7 +118,7 @@ def test_wall_singularity_guard_allows_normal_wall_interaction_layer(
     tmp_path: Path,
 ) -> None:
     gro = tmp_path / "wall_interaction.gro"
-    _write_gro(gro, [0.151, 5.0, 9.764], 10.0)
+    _write_gro(gro, [0.105, 5.0, 9.895], 10.0)
 
     audit = audit_gro_wall_clearance(
         gro,
@@ -117,9 +127,48 @@ def test_wall_singularity_guard_allows_normal_wall_interaction_layer(
 
     assert audit["accepted"] is True
     assert audit["required_wall_clearance_nm"] == 0.10
-    assert audit["wall_interaction_cutoff_nm"] == 0.25
+    assert audit["wall_interaction_cutoff_nm"] == pytest.approx(
+        2.0 ** (1.0 / 6.0) / 10.0
+    )
     assert audit["covalent_network_within_wall_interaction_cutoff_count"] == 2
     assert audit["hard_failure_boundary"] == "wall_singularity_guard"
+
+
+def test_lammps_wall_is_wca_cutoff_and_not_counterion_margin() -> None:
+    model = dry2d_lammps_wall_model()
+    block = dry2d_lammps_wall_fix_block()
+
+    assert DRY2D_WALL_CUTOFF_NM == DRY2D_LAMMPS_WALL_CUTOFF_NM
+    assert DRY2D_LAMMPS_WALL_SIGMA_A == 1.0
+    assert DRY2D_LAMMPS_WALL_CUTOFF_A == pytest.approx(2.0 ** (1.0 / 6.0))
+    assert DRY2D_COUNTERION_PLACEMENT_MARGIN_NM == 0.25
+    assert model["purely_repulsive_force_interval"] is True
+    assert f"{DRY2D_LAMMPS_WALL_CUTOFF_A:.9g}" in block
+    assert " 1 1 2.5 " not in block
+
+
+def test_xlink_residue_margin_audits_only_requested_residue(tmp_path: Path) -> None:
+    gro = tmp_path / "xlink_margin.gro"
+    gro.write_text(
+        "wall check\n3\n"
+        f"{1:5d}{'POL':<5s}{'C1':>5s}{1:5d}{0.5:8.3f}{0.5:8.3f}{0.050:8.3f}\n"
+        f"{2:5d}{'XLK':<5s}{'H1':>5s}{2:5d}{0.5:8.3f}{0.5:8.3f}{0.149:8.3f}\n"
+        f"{2:5d}{'XLK':<5s}{'C2':>5s}{3:5d}{1.0:8.3f}{1.0:8.3f}{5.000:8.3f}\n"
+        "  2.00000  2.00000 10.00000\n",
+        encoding="ascii",
+    )
+
+    audit = audit_gro_residue_wall_margin(
+        gro,
+        residue_names=("XLK",),
+        required_margin_nm=0.15,
+        tolerance_nm=0.0,
+    )
+
+    assert audit["accepted"] is False
+    assert audit["selected_atom_count"] == 2
+    assert audit["violation_count"] == 1
+    assert audit["violations"][0]["resname"] == "XLK"
 
 
 def test_preserve_fixed_z_gro_does_not_recenter_final_coordinates(

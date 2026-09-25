@@ -2280,7 +2280,7 @@ def pack_uncrosslinked_chains(
         "direct_boundary_axis": "z" if pbc_dimensions == "xy" else None,
         "z_wall_clearance_nm": z_wall_clearance_nm,
         "z_wall_clearance_source": (
-            "LAMMPS wall/lj126 cutoff"
+            "dry2d initial rigid-chain packing margin"
             if pbc_dimensions == "xy" and z_wall_clearance_nm > 0.0
             else None
         ),

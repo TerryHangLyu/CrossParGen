@@ -14,6 +14,8 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from crosspargen.fixed_z_box import dry2d_lammps_wall_fix_block
+
 
 @dataclass
 class GroAtom:
@@ -509,13 +511,7 @@ read_data {data_file}
 pair_style soft {soft_cutoff_a:.6g}
 pair_coeff * * {soft_a:.6g}
 
-# define variables that reference current box edges
-variable ztop equal zhi
-variable zbot equal zlo
-
-# walls whose positions are variables -> will update each timestep (units box)
-fix wall_lo all wall/lj126 zlo v_zbot 1.0 1.0 2.5 units box pbc yes
-fix wall_hi all wall/lj126 zhi v_ztop 1.0 1.0 2.5 units box pbc yes
+{dry2d_lammps_wall_fix_block()}
 
 thermo 50
 thermo_style custom step time temp ebond eangle edihed eimp epair pe
@@ -540,15 +536,7 @@ write_data soft_min.lammps-data
     elif profile == "xy_min":
         wall_block = ""
         if with_walls:
-            wall_block = """
-# define variables that reference current box edges
-variable ztop equal zhi
-variable zbot equal zlo
-
-# walls whose positions are variables -> will update each timestep (units box)
-fix wall_lo all wall/lj126 zlo v_zbot 1.0 1.0 2.5 units box pbc yes
-fix wall_hi all wall/lj126 zhi v_ztop 1.0 1.0 2.5 units box pbc yes
-"""
+            wall_block = "\n" + dry2d_lammps_wall_fix_block()
         text = f"""units real
 comm_modify cutoff {comm_cutoff_a:.6g}
 atom_style full
@@ -590,15 +578,7 @@ write_data soft_min.lammps-data
     elif profile == "smoke":
         wall_block = ""
         if with_walls:
-            wall_block = """
-# define variables that reference current box edges
-variable ztop equal zhi
-variable zbot equal zlo
-
-# walls whose positions are variables -> will update each timestep (units box)
-fix wall_lo all wall/lj126 zlo v_zbot 1.0 1.0 2.5 units box pbc yes
-fix wall_hi all wall/lj126 zhi v_ztop 1.0 1.0 2.5 units box pbc yes
-"""
+            wall_block = "\n" + dry2d_lammps_wall_fix_block()
         text = f"""units real
 atom_style full
 boundary p p p

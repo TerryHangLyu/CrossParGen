@@ -10,7 +10,9 @@ from typing import Any
 
 from .audit import utc_timestamp, write_json
 from .fixed_z_box import (
+    DRY2D_LAMMPS_WALL_MODEL_VERSION,
     FIXED_Z_BOX_POLICY_VERSION,
+    dry2d_lammps_wall_model,
     enforce_fixed_z_gro,
     gro_contains_resname,
     preserve_fixed_z_gro,
@@ -93,6 +95,11 @@ def _run_formal_make_dry_precleanup(
             target_box_height_nm is None
             or existing.get("fixed_z_box_policy_version")
             == FIXED_Z_BOX_POLICY_VERSION
+        )
+        and (
+            target_box_height_nm is None
+            or existing.get("lammps_wall_model_version")
+            == DRY2D_LAMMPS_WALL_MODEL_VERSION
         )
         and centered.is_file()
         and centered.stat().st_size > 0
@@ -186,6 +193,16 @@ def _run_formal_make_dry_precleanup(
         "target_box_height_nm": target_box_height_nm,
         "fixed_z_box_policy_version": (
             FIXED_Z_BOX_POLICY_VERSION if target_box_height_nm is not None else None
+        ),
+        "lammps_wall_model_version": (
+            DRY2D_LAMMPS_WALL_MODEL_VERSION
+            if target_box_height_nm is not None
+            else None
+        ),
+        "lammps_wall_model": (
+            dry2d_lammps_wall_model()
+            if target_box_height_nm is not None
+            else None
         ),
         "prepare_audit": str(formal_dir / "prepare_audit.json"),
         "lammps_stage_audit": str(formal_dir / "lammps_stage_audit.json"),
@@ -964,6 +981,16 @@ def run_copolymer_cleanup(
         "target_box_height_nm": target_box_height_nm,
         "fixed_z_box_policy_version": (
             FIXED_Z_BOX_POLICY_VERSION if target_box_height_nm is not None else None
+        ),
+        "lammps_wall_model_version": (
+            DRY2D_LAMMPS_WALL_MODEL_VERSION
+            if target_box_height_nm is not None
+            else None
+        ),
+        "lammps_wall_model": (
+            dry2d_lammps_wall_model()
+            if target_box_height_nm is not None
+            else None
         ),
         "accepted": accepted,
         "algorithm": [

@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from crosspargen import lammps_mpi_affinity as AFFINITY
+from crosspargen.fixed_z_box import DRY2D_LAMMPS_WALL_CUTOFF_A
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_CLEANUP_DIR = ROOT / "pe_cc_smoke"
@@ -433,3 +434,33 @@ def test_bulk3d_soft_npt_is_xyz_periodic_wall_free_and_matches_bulk_pressure(
     assert "fix            bulk_npt all npt temp 1000.0 1000.0 100.0 iso 98.6923 98.6923 1000.0 drag 2.0" in text
     assert "run            100000" in text
     assert "write_data soft_min.lammps-data" in text
+
+
+def test_dry2d_soft_input_uses_shared_purely_repulsive_wall_cutoff(
+    tmp_path: Path,
+) -> None:
+    intermol_input = tmp_path / "intermol.input"
+    intermol_input.write_text(
+        "bond_style hybrid harmonic\n"
+        "angle_style hybrid harmonic\n"
+        "dihedral_style hybrid multi/harmonic\n",
+        encoding="ascii",
+    )
+    output = tmp_path / "dry2d_soft.input"
+
+    write_intermol_soft_input(
+        output,
+        "dry2d.lmp",
+        intermol_input,
+        "production_20260702",
+        100,
+        5.0,
+        1.0,
+        True,
+        40.0,
+    )
+
+    text = output.read_text(encoding="ascii")
+    cutoff = f"{DRY2D_LAMMPS_WALL_CUTOFF_A:.9g}"
+    assert text.count(f" 1 1 {cutoff} units box pbc yes") == 2
+    assert " 1.0 1.0 2.5 units box" not in text

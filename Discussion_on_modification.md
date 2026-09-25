@@ -12584,3 +12584,40 @@ margin 和 hard singularity guard 是独立策略；只改变 sigma 不会自动
 cutoff 按 WCA 关系联动；验收指标包括最大墙力、最小墙距、Lost atoms、时间步
 稳定性、墙附近密度和转入 GROMACS 后的初始最大力。最终 sigma 应由预期的有效
 排斥距离和数值稳定性共同确定，而不是按当前结构的最小 z 距离追随调整。
+
+## 2026-09-25: WCA 墙与交联剂轴向放置正式实现
+
+经讨论确认保持 `wall/lj126` 的 `sigma=1.0 A` 和
+`epsilon=1.0 kcal/mol`，但将临时 LAMMPS cleanup 墙的 cutoff 改为
+`2^(1/6)*sigma=1.122462 A`。该点是 LJ 力为零的位置，截断后只保留靠墙侧的
+排斥力，不再保留原 `1.122--2.5 A` 的吸引尾部。正式 GROMACS 长程退火和其
+边界设置本轮不修改。
+
+实现中将原来混用的距离拆分为四个独立策略：LAMMPS 墙 interaction cutoff
+为 `1.122462 A`；Cl- placement margin 与初始刚性链装箱 margin 继续为
+`2.5 A`；XLK endpoint-axis placement margin 为 `1.5 A`；LAMMPS 前的硬
+wall-singularity guard 为 `1.0 A`。旧的 `DRY2D_WALL_CUTOFF_NM` 只作为外部
+兼容别名保留，并明确指向真实 interaction cutoff，内部流程全部改用语义明确
+的常量。墙模型和版本写入 prepare、LAMMPS、cleanup 与 counterion provenance，
+旧的 2.5 A 墙缓存不能静默复用。
+
+交联剂几何预处理继续固定两个反应端点，以端点连线为轴作 10 degree 粗搜索和
+1 degree 精搜索。selector 在调用局部搜索/MILP 前，先按两端 attachment 距离
+求共同方向分量的可行区间，剔除数学上不可能让两个 XLK 端点同时满足 1.5 A
+margin 的候选边；这属于同一次 selector invocation。随后新增端点目标方向的
+wall-first 排序：先最小化两个 XLK 端点
+对 1.5 A margin 的越界，再优化与其他 branch 位点的碰撞距离；随后轴向旋转
+优化完整 XLK 包络。任何无法满足 margin 的 XLK 现在会使 raw all-atom build
+明确失败，不能进入 topology 或 LAMMPS。`pdb2gmx` 补氢并完成最终共价网络
+居中后，还会在插入 Cl- 前再次检查所有 XLK 原子的 1.5 A margin。
+
+“冻结 z 坐标基准”仅表示插入 Cl- 之后禁止 cleanup wrapper 再对整个体系施加
+额外的刚体 z 平移，以保证 counterion audit 与最终 InterMol/LAMMPS 消费坐标
+一致；它不冻结任何原子的 z 自由度。Cl-、聚合物和交联剂在 LAMMPS soft 与
+后续 GROMACS 动力学中仍可正常运动，只受非周期 z 边界和墙势约束。
+
+为保留旧 run-dir 中昂贵的 first-dry 退火、pre-crosslink cleanup 和 selector
+结果，恢复流程不会复用缺少当前 wall/config/hash provenance 的旧 Cl- 坐标；若
+GRO 与 topology 中旧 Cl- 数量严格一致，则先从二者剥离该自由离子群，重新居中
+未改变的共价网络，再用相同 seed 和新策略确定性重插。旧墙模型下已经 terminal
+完成的 candidate 也不会被当前 wall-model version 静默当作本轮完成结果。
