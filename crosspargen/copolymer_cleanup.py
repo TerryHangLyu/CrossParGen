@@ -17,6 +17,11 @@ from .fixed_z_box import (
     gro_contains_resname,
     preserve_fixed_z_gro,
 )
+from .gromacs_wall import (
+    GROMACS_DRY2D_WALL_POLICY_VERSION,
+    GROMACS_WALL_OVERLAY_FILENAME,
+    LEGACY_GROMACS_WALL_OVERLAY_FILENAMES,
+)
 from .pe_aromatic_cleanup import (
     PROJECT_ROOT,
     REFERENCE_CLEANUP_DIR,
@@ -58,6 +63,27 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _lammps_topology_semantic_sha256(path: Path) -> str:
+    """Hash molecular topology while ignoring the GROMACS-only wall include."""
+
+    ignored = {
+        GROMACS_WALL_OVERLAY_FILENAME,
+        *LEGACY_GROMACS_WALL_OVERLAY_FILENAMES,
+    }
+    retained: list[str] = []
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("#include") and any(
+            f'"{name}"' in stripped or f"<{name}>" in stripped for name in ignored
+        ):
+            continue
+        if not stripped or stripped.startswith(";"):
+            continue
+        retained.append(stripped)
+    normalized = "\n".join(retained) + "\n"
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 def _run_formal_make_dry_precleanup(
     package_dir: Path,
     workdir: Path,
@@ -77,15 +103,30 @@ def _run_formal_make_dry_precleanup(
     source_hashes = {
         "gro_sha256": _sha256(source_gro),
         "top_sha256": _sha256(source_top),
+        "lammps_semantic_top_sha256": _lammps_topology_semantic_sha256(source_top),
     }
     formal_dir = package_dir / "make_dry_style_cleanup"
     formal_dir.mkdir(parents=True, exist_ok=True)
     wrapper_audit_path = package_dir / "make_dry_precleanup_audit.json"
     centered = formal_dir / "soft_min_z_centered.gro"
     existing = _read_json(wrapper_audit_path) if wrapper_audit_path.is_file() else {}
+    existing_formal_top = formal_dir / "topol.top"
+    existing_topology_compatible = bool(
+        existing.get("source_hashes", {}).get("top_sha256")
+        == source_hashes["top_sha256"]
+        or existing.get("source_hashes", {}).get("lammps_semantic_top_sha256")
+        == source_hashes["lammps_semantic_top_sha256"]
+        or (
+            existing_formal_top.is_file()
+            and _lammps_topology_semantic_sha256(existing_formal_top)
+            == source_hashes["lammps_semantic_top_sha256"]
+        )
+    )
     reusable = bool(
         existing.get("success")
-        and existing.get("source_hashes") == source_hashes
+        and existing.get("source_hashes", {}).get("gro_sha256")
+        == source_hashes["gro_sha256"]
+        and existing_topology_compatible
         and int(existing.get("lammps_ranks", -1)) == ranks
         and int(existing.get("run_steps", -1)) == run_steps
         and existing.get("lammps_acceleration_requested") == lammps_acceleration
@@ -175,6 +216,12 @@ def _run_formal_make_dry_precleanup(
         "source_gro": str(source_gro),
         "source_top": str(source_top),
         "source_hashes": source_hashes,
+        "gromacs_wall_policy_version": (
+            GROMACS_DRY2D_WALL_POLICY_VERSION
+            if target_box_height_nm is not None
+            else None
+        ),
+        "lammps_cache_topology_compatible": existing_topology_compatible,
         "formal_workdir": str(formal_dir),
         "output_gro": str(workdir / output_name),
         "prepare_command": prepare_command,
@@ -751,20 +798,58 @@ def run_copolymer_cleanup(
     pre_em_gro = formal_start_gro
     pre_em_qc = initial_qc
     repair_attempts: list[dict[str, Any]] = []
+    pre_em_resume: dict[str, Any] = {
+        "reused": False,
+        "reason": "formal_start_geometry_already_clean",
+    }
     if not _core_geometry_accepted(initial_qc):
-        pre_em_gro, pre_em_qc, repair_attempts = _repair_to_pre_em_clean(
-            workdir,
-            formal_start_gro,
-            initial_qc,
-            "cleanup_repair",
-            jobs,
-            ntomp,
-            lammps_command,
-            mpiexec_command,
-            pbc_dimensions,
-            target_box_height_nm,
-            lammps_ranks=lammps_ranks,
+        prior_cleanup_path = package_dir / "cleanup_loop_audit.json"
+        prior_cleanup = _read_json(prior_cleanup_path) if prior_cleanup_path.is_file() else {}
+        prior_pre_em_name = str(prior_cleanup.get("pre_em_gro") or "")
+        prior_pre_em_path = (
+            (workdir / prior_pre_em_name).resolve() if prior_pre_em_name else None
         )
+        if (
+            formal_make_dry.get("reused_existing_output")
+            and prior_pre_em_path is not None
+            and prior_pre_em_path.is_relative_to(workdir.resolve())
+            and prior_pre_em_path.is_file()
+        ):
+            audited_prior_qc = _qc(
+                workdir,
+                prior_pre_em_name,
+                "cleanup_resumed_pre_em_qc",
+                jobs,
+            )
+            if _core_geometry_accepted(audited_prior_qc):
+                pre_em_gro = prior_pre_em_name
+                pre_em_qc = audited_prior_qc
+                pre_em_resume = {
+                    "reused": True,
+                    "source_audit": str(prior_cleanup_path),
+                    "source_gro": str(prior_pre_em_path),
+                    "source_gro_sha256": _sha256(prior_pre_em_path),
+                    "fresh_qc": audited_prior_qc,
+                    "reason": "revalidated_pre_em_geometry_after_reused_lammps_stage",
+                }
+        if not pre_em_resume["reused"]:
+            pre_em_resume = {
+                "reused": False,
+                "reason": "no_revalidated_pre_em_geometry_available",
+            }
+            pre_em_gro, pre_em_qc, repair_attempts = _repair_to_pre_em_clean(
+                workdir,
+                formal_start_gro,
+                initial_qc,
+                "cleanup_repair",
+                jobs,
+                ntomp,
+                lammps_command,
+                mpiexec_command,
+                pbc_dimensions,
+                target_box_height_nm,
+                lammps_ranks=lammps_ranks,
+            )
     if pbc_dimensions == "xyz":
         box_restore_audit = {
             "changed": False,
@@ -1035,6 +1120,7 @@ def run_copolymer_cleanup(
         "repair_attempts": repair_attempts,
         "pre_em_gro": pre_em_gro,
         "pre_em_qc": pre_em_qc,
+        "pre_em_resume": pre_em_resume,
         "pre_em_box_restore": box_restore_audit,
         "em_attempts": em_attempts,
         "final_em_gro": final_em_gro,

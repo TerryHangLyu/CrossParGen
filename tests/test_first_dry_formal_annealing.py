@@ -14,6 +14,12 @@ def test_wall_atomtype_overlay_is_runtime_only_and_idempotent(tmp_path: Path) ->
     (forcefield / "ffnonbonded.itp").write_text(
         "[ atomtypes ]\nC C 12.0 0.0 A 0.35 0.28\n", encoding="ascii"
     )
+    (forcefield / "forcefield.itp").write_text(
+        '#include "ffnonbonded.itp"\n', encoding="ascii"
+    )
+    (tmp_path / "chain.itp").write_text(
+        "[ moleculetype ]\nCHAIN 3\n", encoding="ascii"
+    )
     topology = tmp_path / "topol.top"
     topology.write_text(
         '#include "TEST.ff/forcefield.itp"\n#include "chain.itp"\n',
@@ -26,8 +32,8 @@ def test_wall_atomtype_overlay_is_runtime_only_and_idempotent(tmp_path: Path) ->
     assert first["accepted"] is True
     assert first["molecular_atom_assignment_count"] == 0
     assert second["accepted"] is True
-    assert topology.read_text(encoding="ascii").count("xpoly_wall_atomtypes.itp") == 1
-    assert "W       W" in (tmp_path / "xpoly_wall_atomtypes.itp").read_text(
+    assert topology.read_text(encoding="ascii").count("crosspargen_wall_atomtypes.itp") == 1
+    assert "W       W" in (tmp_path / "crosspargen_wall_atomtypes.itp").read_text(
         encoding="ascii"
     )
 
@@ -43,6 +49,9 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
     (forcefield / "ffnonbonded.itp").write_text(
         "[ atomtypes ]\nC C 12.0 0.0 A 0.35 0.28\n", encoding="ascii"
     )
+    (forcefield / "forcefield.itp").write_text(
+        '#include "ffnonbonded.itp"\n', encoding="ascii"
+    )
     source_gro = source / "clean.gro"
     source_gro.write_text(
         "clean\n1\n"
@@ -52,7 +61,7 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
     )
     source_top = source / "topol.top"
     source_top.write_text(
-        '#include "TEST.ff/forcefield.itp"\n[ system ]\ntest\n',
+        '#include "10Q5.ff/forcefield.itp"\n[ system ]\ntest\n',
         encoding="ascii",
     )
     (package / "final_qc.json").write_text(
@@ -70,11 +79,11 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
 
     def fake_grompp(workdir: Path, **kwargs: object) -> dict[str, object]:
         observed["include"] = (
-            '#include "xpoly_wall_atomtypes.itp"'
+            '#include "crosspargen_wall_atomtypes.itp"'
             in (workdir / "topol.top").read_text(encoding="ascii")
         )
         observed["definition"] = "W       W" in (
-            workdir / "xpoly_wall_atomtypes.itp"
+            workdir / "crosspargen_wall_atomtypes.itp"
         ).read_text(encoding="ascii")
         observed["ntomp"] = kwargs["ntomp"]
         return {"success": False}
@@ -88,6 +97,7 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
 
     assert observed == {"include": True, "definition": True, "ntomp": 12}
     assert audit["wall_atomtype_overlay"]["accepted"] is True
+    assert (package / "formal_annealing" / "10Q5.ff").exists()
     assert audit["gromacs_ntmpi"] == 1
     assert audit["gromacs_ntomp"] == 12
 

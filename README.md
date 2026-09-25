@@ -673,6 +673,18 @@ first removes selector candidate edges whose two attachment endpoints cannot
 share any wall-safe direction, then performs a fixed-endpoint axial rotation
 with a 1.5 A margin. The post-`pdb2gmx` XLK envelope is checked again before
 chloride insertion. Bulk3d counterion sampling remains fully periodic.
+
+Every dry2d GROMACS stage now uses the versioned
+`crosspargen_gromacs_dry2d_wall_v1` contract. CrossParGen provisions
+`crosspargen_wall_atomtypes.itp` after the force-field include and before the
+first molecule type, then recursively verifies that `W` is defined exactly
+once before both `grompp` and any expensive post-crosslink LAMMPS stage. The
+GROMACS wall retains the established `W` parameters (`sigma=0.3190 nm`,
+`epsilon=0.6500 kJ/mol`) and is distinct from the temporary LAMMPS WCA wall.
+Legacy `xpoly_wall_atomtypes.itp` inputs are recognized and migrated, but are
+not emitted by new runs. Adding this non-molecular overlay does not invalidate
+an otherwise identical completed LAMMPS cleanup, so an old run directory can
+resume at the final GROMACS EM boundary.
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.

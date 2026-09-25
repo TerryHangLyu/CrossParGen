@@ -14,6 +14,7 @@ from typing import Any
 
 from .audit import utc_timestamp, write_json
 from .cleanup_runtime import PACKAGE_ROOT, require_cleanup_runtime
+from .gromacs_wall import preflight_gromacs_wall_contract
 from .planarity_qc import run_planarity_qc
 from .topology import write_expanded_qc_topology
 
@@ -497,6 +498,12 @@ def _run_lbfgs(
     mdp = workdir / f"{prefix}.mdp"
     effective_mdp = mdp_text or LBFGS_MDP
     mdp.write_text(effective_mdp, encoding="utf-8")
+    wall_contract = preflight_gromacs_wall_contract(
+        workdir / "topol.top",
+        mdp,
+        audit_path=workdir / f"{prefix}_gromacs_wall_preflight.json",
+        stage=prefix,
+    )
     vdw_match = re.search(r"^\s*vdwtype\s*=\s*(\S+)", effective_mdp, re.MULTILINE | re.IGNORECASE)
     coulomb_match = re.search(
         r"^\s*coulombtype\s*=\s*(\S+)", effective_mdp, re.MULTILINE | re.IGNORECASE
@@ -541,6 +548,7 @@ def _run_lbfgs(
             "gpu_used": False,
             "nonbonded_method": nonbonded_method,
             "optimization_target": optimization_target,
+            "gromacs_wall_contract": wall_contract,
         }
 
     mdrun_command = [
@@ -598,6 +606,7 @@ def _run_lbfgs(
         "ntomp": ntomp,
         "constraints": "none",
         "pbc": pbc_match.group(1) if pbc_match else None,
+        "gromacs_wall_contract": wall_contract,
     }
 
 
@@ -613,6 +622,12 @@ def _run_steep(
     mdp = workdir / f"{prefix}.mdp"
     effective_mdp = mdp_text or STEEP_MDP
     mdp.write_text(effective_mdp, encoding="utf-8")
+    wall_contract = preflight_gromacs_wall_contract(
+        workdir / "topol.top",
+        mdp,
+        audit_path=workdir / f"{prefix}_gromacs_wall_preflight.json",
+        stage=prefix,
+    )
     pbc_match = re.search(
         r"^\s*pbc\s*=\s*(\S+)", effective_mdp, re.MULTILINE | re.IGNORECASE
     )
@@ -643,6 +658,7 @@ def _run_steep(
             "grompp_log": str(grompp_log),
             "gpu_requested": request_gpu,
             "gpu_used": False,
+            "gromacs_wall_contract": wall_contract,
         }
 
     mdrun_command = [
@@ -695,6 +711,7 @@ def _run_steep(
         "ntomp": ntomp,
         "constraints": "none",
         "pbc": pbc_match.group(1) if pbc_match else None,
+        "gromacs_wall_contract": wall_contract,
     }
 
 

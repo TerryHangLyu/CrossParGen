@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from crosspargen import copolymer_cleanup, make_dry_cleanup
+from crosspargen.gromacs_wall import provision_gromacs_wall_contract
 
 
 def test_formal_make_dry_precleanup_uses_eight_ranks_and_reuses_audit(
@@ -69,6 +70,9 @@ def test_formal_make_dry_precleanup_uses_eight_ranks_and_reuses_audit(
     assert commands[1][commands[1].index("--lammps-ranks") + 1] == "8"
     assert (workdir / output).read_text(encoding="utf-8") == "formal output\n"
 
+    # Adding the GROMACS-only wall overlay must not invalidate an already
+    # successful LAMMPS stage because no molecular atom uses W.
+    provision_gromacs_wall_contract(workdir / "topol.top")
     commands.clear()
     output2, audit2 = copolymer_cleanup._run_formal_make_dry_precleanup(
         package_dir,
@@ -91,6 +95,82 @@ def test_core_geometry_keeps_local_improper_deviations_as_warnings() -> None:
     }
 
     assert copolymer_cleanup._core_geometry_accepted(qc) is True
+
+
+def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "cleanup_profile"
+    workdir = package / "workdir"
+    workdir.mkdir(parents=True)
+    (workdir / "conf.gro").write_text("conf\n0\n1 1 10\n", encoding="ascii")
+    (workdir / "topol.top").write_text("[ system ]\ntest\n", encoding="ascii")
+    (workdir / "prior_pre_em.gro").write_text(
+        "prior\n0\n1 1 10\n", encoding="ascii"
+    )
+    (package / "packing_audit.json").write_text(
+        json.dumps({"target_dir": str(workdir), "target_label": "post_crosslink"}),
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        json.dumps({"success": True, "system": "TEST"}), encoding="utf-8"
+    )
+    (package / "cleanup_loop_audit.json").write_text(
+        json.dumps({"pre_em_gro": "prior_pre_em.gro"}), encoding="utf-8"
+    )
+
+    clean = {
+        "bond": {"missing_param_count": 0, "fail_count": 0},
+        "angle": {"missing_params": 0, "fail_count": 0},
+        "detect": {"piercing_count": 0},
+        "planarity": {"failure_count": 0},
+    }
+    unclean = {
+        **clean,
+        "bond": {"missing_param_count": 0, "fail_count": 1},
+    }
+
+    def fake_formal(*_args, **_kwargs):
+        (workdir / "formal.gro").write_text("formal\n0\n1 1 10\n", encoding="ascii")
+        return "formal.gro", {"success": True, "reused_existing_output": True}
+
+    def fake_qc(_workdir, gro, *_args, **_kwargs):
+        return unclean if gro == "formal.gro" else clean
+
+    def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
+        assert gro == "prior_pre_em.gro"
+        (workdir / "final.gro").write_text("final\n0\n1 1 10\n", encoding="ascii")
+        return "final.gro", {
+            "lbfgs_ok": True,
+            "maximum_force": 10.0,
+            "grompp_returncode": 0,
+        }
+
+    monkeypatch.setattr(copolymer_cleanup, "_run_formal_make_dry_precleanup", fake_formal)
+    monkeypatch.setattr(copolymer_cleanup, "_qc", fake_qc)
+    monkeypatch.setattr(copolymer_cleanup, "_run_lbfgs", fake_lbfgs)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_restore_box_floor",
+        lambda _workdir, gro, *_args, **_kwargs: (gro, {"changed": False}),
+    )
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_repair_to_pre_em_clean",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("validated pre-EM geometry should be reused")
+        ),
+    )
+
+    audit = copolymer_cleanup.run_copolymer_cleanup(
+        package,
+        request_gpu=False,
+        target_box_height_nm=10.0,
+    )
+
+    assert audit["accepted"] is True
+    assert audit["pre_em_resume"]["reused"] is True
+    assert audit["pre_em_gro"] == "prior_pre_em.gro"
 
 
 def test_formal_make_dry_accepts_twelve_lammps_ranks(

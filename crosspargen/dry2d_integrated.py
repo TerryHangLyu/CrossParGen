@@ -59,6 +59,11 @@ from .fixed_z_box import (
     dry2d_lammps_wall_model,
     enforce_fixed_z_gro,
 )
+from .gromacs_wall import (
+    GROMACS_DRY2D_WALL_POLICY_VERSION,
+    preflight_gromacs_wall_contract,
+    provision_gromacs_wall_contract,
+)
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import ensure_boss51_chloride_forcefield
 from .academic_opls_parameterization import (
@@ -1593,57 +1598,14 @@ def _ensure_workdir_forcefield_alias(workdir: Path, ff_dir: Path) -> None:
 
 
 def _ensure_wall_atomtype_overlay(topology: Path, ff_dir: Path) -> dict[str, Any]:
-    """Provide the non-chemical wall type required by dry 2D MDP files."""
-    topology = topology.resolve()
-    ffnonbonded = ff_dir / "ffnonbonded.itp"
-    section = ""
-    forcefield_has_wall = False
-    if ffnonbonded.is_file():
-        for raw in ffnonbonded.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.split(";", 1)[0].strip()
-            if line.startswith("[") and line.endswith("]"):
-                section = line.strip("[]").strip().lower()
-                continue
-            if section == "atomtypes" and line.split()[:1] == ["W"]:
-                forcefield_has_wall = True
-                break
-    if forcefield_has_wall:
-        return {
-            "accepted": True,
-            "applied": False,
-            "reason": "forcefield_already_defines_wall_atomtype",
-            "parameter_source": str(ffnonbonded),
-        }
-
-    overlay = topology.parent / "xpoly_wall_atomtypes.itp"
-    overlay.write_text(
-        "; CrossParGen dry-2D boundary pseudo atom type; not assigned to molecular atoms\n"
-        "[ atomtypes ]\n"
-        "; name  bond_type  mass  charge  ptype  sigma(nm)  epsilon(kJ/mol)\n"
-        "W       W          0.0   0.0     A      0.3190     0.6500\n",
-        encoding="utf-8",
+    """Compatibility wrapper around the shared GROMACS wall contract."""
+    del ff_dir
+    return provision_gromacs_wall_contract(
+        topology,
+        require_wall=True,
+        audit_path=topology.parent / "gromacs_wall_contract_audit.json",
+        stage="dry2d_integrated",
     )
-    include = '#include "xpoly_wall_atomtypes.itp"'
-    text = topology.read_text(encoding="utf-8", errors="ignore")
-    if include not in text:
-        lines = text.splitlines()
-        forcefield_indices = [
-            index
-            for index, line in enumerate(lines)
-            if line.lstrip().startswith("#include") and "forcefield.itp" in line
-        ]
-        insertion = forcefield_indices[-1] + 1 if forcefield_indices else 0
-        lines[insertion:insertion] = ["", "; Include CrossParGen dry-2D wall type", include]
-        topology.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {
-        "accepted": True,
-        "applied": True,
-        "overlay": str(overlay),
-        "parameter_source": "validated make_dry_membrane wall type",
-        "sigma_nm": 0.319,
-        "epsilon_kJ_mol": 0.65,
-        "molecular_atom_assignment_count": 0,
-    }
 
 
 def _write_probe_mdp(path: Path) -> None:
@@ -2008,6 +1970,12 @@ def _run_formal_annealing_segmented(
     """Run long formal annealing as restartable checkpoint-driven segments."""
 
     env = os.environ.copy()
+    wall_contract = preflight_gromacs_wall_contract(
+        workdir / topology,
+        workdir / mdp,
+        audit_path=workdir / f"{deffnm}_gromacs_wall_preflight.json",
+        stage=deffnm,
+    )
     grompp_cmd = [
         gmx_executable,
         "grompp",
@@ -2358,6 +2326,7 @@ def _run_formal_annealing_segmented(
         "restart_provenance": current_provenance,
         "restart_provenance_matches_existing": provenance_matches,
         "maxh_per_segment": maxh_per_segment,
+        "gromacs_wall_contract": wall_contract,
     }
 
 
@@ -2374,6 +2343,12 @@ def _run_gmx_grompp_mdrun(
     maxwarn: int = 1,
 ) -> dict[str, Any]:
     env = os.environ.copy()
+    wall_contract = preflight_gromacs_wall_contract(
+        workdir / topology,
+        workdir / mdp,
+        audit_path=workdir / f"{deffnm}_gromacs_wall_preflight.json",
+        stage=deffnm,
+    )
     grompp_cmd = [
         gmx_executable,
         "grompp",
@@ -2479,6 +2454,7 @@ def _run_gmx_grompp_mdrun(
         "bad_text_detected": bad_text,
         "gpu_requested": request_gpu,
         "gpu_used": bool(re.search(r"GPU|CUDA|device #?0", combined_text, re.IGNORECASE)),
+        "gromacs_wall_contract": wall_contract,
         "success": success,
     }
 
@@ -4626,16 +4602,17 @@ def run_formal_post_crosslink_annealing(
         raise FileNotFoundError(f"Formal annealing input missing: {source_gro} {source_top}")
     _center_gro_z(source_gro, workdir / "input_centered.gro")
     shutil.copy2(source_top, workdir / "topol.top")
+    forcefield_dir = _single_forcefield_dir(package_dir)
+    try:
+        _ensure_workdir_forcefield_alias(workdir, forcefield_dir)
+    except FileExistsError:
+        pass
     wall_atomtype_overlay = _ensure_wall_atomtype_overlay(
-        workdir / "topol.top", _single_forcefield_dir(package_dir)
+        workdir / "topol.top", forcefield_dir
     )
     xlink_summary = package_dir / "xlink_balance_summary.csv"
     if xlink_summary.is_file():
         shutil.copy2(xlink_summary, workdir / "xlink_balance_summary.csv")
-    try:
-        _ensure_workdir_forcefield_alias(workdir, _single_forcefield_dir(package_dir))
-    except FileExistsError:
-        pass
 
     pre_em = _run_gmx_grompp_mdrun(
         workdir,
@@ -5793,6 +5770,89 @@ def _float_or_inf(value: Any) -> float:
         return float(value)
     except Exception:
         return float("inf")
+
+
+def _primary_failure_from_stages(
+    *,
+    topology: dict[str, Any],
+    counterions: dict[str, Any],
+    cleanup: dict[str, Any],
+    formal_annealing: dict[str, Any],
+    post_annealing_qc: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the earliest actionable failure instead of the final cascade."""
+
+    if not topology.get("success"):
+        return {
+            "primary_failure_phase": "post_crosslink_topology",
+            "primary_failure_code": "post_crosslink_topology_failed",
+            "primary_failure_message": str(topology.get("blocker") or "Topology gate failed."),
+        }
+    if not counterions.get("passed"):
+        return {
+            "primary_failure_phase": "counterion_insertion",
+            "primary_failure_code": "counterion_gate_failed",
+            "primary_failure_message": str(counterions.get("blocker") or "Counterion gate failed."),
+        }
+    if not cleanup.get("accepted"):
+        engine = cleanup.get("cleanup", {}) if isinstance(cleanup.get("cleanup"), dict) else {}
+        final_em = engine.get("final_em", {}) if isinstance(engine.get("final_em"), dict) else {}
+        grompp_command = final_em.get("grompp_command", [])
+        failed_mdp = None
+        if isinstance(grompp_command, list) and "-f" in grompp_command:
+            mdp_index = grompp_command.index("-f") + 1
+            if mdp_index < len(grompp_command):
+                failed_mdp = grompp_command[mdp_index]
+        grompp_log_value = final_em.get("grompp_log")
+        grompp_log = Path(str(grompp_log_value)) if grompp_log_value else None
+        missing_atomtypes: list[str] = []
+        if grompp_log is not None and grompp_log.is_file():
+            text = grompp_log.read_text(encoding="utf-8", errors="ignore")
+            missing_atomtypes.extend(
+                re.findall(r"Specified wall atom type\s+(\S+)\s+is not defined", text)
+            )
+            missing_atomtypes.extend(re.findall(r"Atomtype\s+(\S+)\s+not found", text))
+        missing_atomtypes = sorted(set(missing_atomtypes))
+        return {
+            "primary_failure_phase": "post_crosslink_cleanup_final_gromacs_em",
+            "primary_failure_code": (
+                "missing_gromacs_wall_atomtype"
+                if missing_atomtypes
+                else "post_crosslink_cleanup_failed"
+            ),
+            "primary_failure_message": (
+                "Post-crosslink final GROMACS EM is missing atomtype(s): "
+                + ", ".join(missing_atomtypes)
+                if missing_atomtypes
+                else "Post-crosslink cleanup or its final GROMACS EM did not pass."
+            ),
+            "grompp_returncode": final_em.get("grompp_returncode"),
+            "failed_mdp": failed_mdp,
+            "failed_topology": cleanup.get("final_topology"),
+            "grompp_log": str(grompp_log) if grompp_log is not None else None,
+            "missing_atomtypes": missing_atomtypes,
+        }
+    if not formal_annealing.get("accepted"):
+        return {
+            "primary_failure_phase": "formal_annealing",
+            "primary_failure_code": "formal_annealing_not_accepted",
+            "primary_failure_message": str(
+                formal_annealing.get("blocker")
+                or formal_annealing.get("reason_not_executed")
+                or "Formal annealing did not pass."
+            ),
+        }
+    if not post_annealing_qc.get("accepted"):
+        return {
+            "primary_failure_phase": "post_annealing_qc",
+            "primary_failure_code": "post_annealing_qc_failed",
+            "primary_failure_message": "Post-annealing hard QC did not pass.",
+        }
+    return {
+        "primary_failure_phase": None,
+        "primary_failure_code": None,
+        "primary_failure_message": None,
+    }
 
 
 def run_final_candidate_selection(
@@ -7122,7 +7182,7 @@ def run_one_system(
             and abs(float(counterions.get("expected_neutral_charge_e", 1.0))) < 1.0e-4
         ),
         "run_pre_relaxation_qc": bool(pre_qc.get("executed")),
-        "run_xpoly_cleanup_final_qc": bool(final_qc.get("accepted")),
+        "run_crosspargen_cleanup_final_qc": bool(final_qc.get("accepted")),
         "run_formal_11ns_post_crosslink_annealing": bool(
             formal_annealing.get("accepted")
         ),
@@ -7154,6 +7214,9 @@ def run_one_system(
         "initial_packing_policy_version": INITIAL_PACKING_POLICY_VERSION,
         "lammps_wall_model_version": (
             DRY2D_LAMMPS_WALL_MODEL_VERSION if not bulk3d_mode else None
+        ),
+        "gromacs_wall_policy_version": (
+            GROMACS_DRY2D_WALL_POLICY_VERSION if not bulk3d_mode else None
         ),
         "system": system,
         "accepted": bool(
@@ -7201,6 +7264,15 @@ def run_one_system(
             if not passed
         ],
     }
+    completion.update(
+        _primary_failure_from_stages(
+            topology=topology,
+            counterions=counterions,
+            cleanup=cleanup,
+            formal_annealing=formal_annealing,
+            post_annealing_qc=effective_post_qc,
+        )
+    )
     completion = _finalize_runtime_resource_audit(
         package_dir, runtime_resources, completion
     )
@@ -7294,6 +7366,19 @@ def run_candidate_set_selection(
         else (
             f"Only {len(accepted)} candidates passed all per-candidate gates; "
             f"need at least {min_successful_candidates}."
+        ),
+        "primary_candidate_failure": next(
+            (
+                {
+                    "candidate_index": result.get("candidate_index"),
+                    "primary_failure_phase": result.get("primary_failure_phase"),
+                    "primary_failure_code": result.get("primary_failure_code"),
+                    "primary_failure_message": result.get("primary_failure_message"),
+                }
+                for result in candidate_results
+                if result.get("primary_failure_code")
+            ),
+            None,
         ),
     }
     write_json(system_dir / "candidate_set_pareto_selection.json", audit)

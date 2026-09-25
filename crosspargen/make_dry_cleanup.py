@@ -62,6 +62,10 @@ from crosspargen.lammps_mpi_affinity import (  # noqa: E402
     run_rank_affinity_logged,
     runtime_rank_affinity_audit as _runtime_rank_affinity_audit,
 )
+from crosspargen.gromacs_wall import (  # noqa: E402
+    preflight_gromacs_wall_contract,
+    provision_gromacs_wall_contract,
+)
 from crosspargen.membrane_geometry_qc import (  # noqa: E402
     run_membrane_visual_geometry_qc,
     write_xy_unwrapped_gro_for_visualization,
@@ -526,6 +530,14 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     source_top = args.source_top.resolve()
     shutil.copy2(source_top, workdir / "topol.top")
     staged_topology_dependencies = stage_topology_companions(source_top, workdir)
+    gromacs_wall_contract = None
+    if args.fixed_box_height_nm is not None:
+        gromacs_wall_contract = provision_gromacs_wall_contract(
+            workdir / "topol.top",
+            require_wall=True,
+            audit_path=workdir / "gromacs_wall_contract_audit.json",
+            stage="make_dry_prepare",
+        )
     geometry_topology = workdir / "topol_qc_expanded.top"
     geometry_topology_audit = prepare_bonded_geometry_topology(
         workdir / "topol.top",
@@ -652,6 +664,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             (workdir / "topol.top").read_bytes()
         ).hexdigest(),
         "staged_topology_dependencies": staged_topology_dependencies,
+        "gromacs_wall_contract": gromacs_wall_contract,
         "geometry_topology": str(geometry_topology),
         "geometry_topology_audit": geometry_topology_audit,
         "bonded_z_unwrap": bonded_z_unwrap,
@@ -1000,6 +1013,12 @@ def run_gromacs(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
     mdp = workdir / "opt_2D.mdp"
     mdp.write_text(OPT_2D_MDP, encoding="utf-8")
+    wall_contract = preflight_gromacs_wall_contract(
+        workdir / "topol.top",
+        mdp,
+        audit_path=workdir / "opt_2D_gromacs_wall_preflight.json",
+        stage="make_dry_gromacs_em",
+    )
     grompp = [
         args.gmx, "grompp", "-f", mdp.name, "-c", "soft_min_z_centered.gro",
         "-p", "topol.top", "-o", "opt.tpr", "-maxwarn", "1",
@@ -1029,6 +1048,7 @@ def run_gromacs(args: argparse.Namespace) -> dict[str, Any]:
         "maximum_force_kj_mol_nm": force,
         "final_gro": str(workdir / "opt.gro"),
         "final_qc": qc,
+        "gromacs_wall_contract": wall_contract,
         "acceptance": {
             "Fmax_lt_500": force is not None and force < 500.0,
             "bond_fail_count": qc.get("bond", {}).get("fail_count"),
@@ -1134,7 +1154,7 @@ def run_repair(args: argparse.Namespace) -> dict[str, Any]:
     }
     audit = {
         "created_at": utc_timestamp(),
-        "phase": "post_make_dry_xpoly_geometry_repair",
+        "phase": "post_make_dry_crosspargen_geometry_repair",
         "success": accepted,
         "start_gro": "opt.gro",
         "final_gro": str(workdir / final_gro),

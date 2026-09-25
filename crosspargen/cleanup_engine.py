@@ -18,6 +18,10 @@ from .fixed_z_box import (
     gro_contains_resname,
     preserve_fixed_z_gro,
 )
+from .gromacs_wall import (
+    GROMACS_DRY2D_WALL_POLICY_VERSION,
+    provision_gromacs_wall_contract,
+)
 from .topology import audit_network_connectivity
 
 
@@ -55,6 +59,15 @@ def stage_topology_workspace(
         ):
             continue
         target = workdir / ("topol.top" if source == source_topology else source.name)
+        if source == source_topology:
+            # The top-level topology is a stage-local mutable contract.  It may
+            # need a dry2d wall include.  Refresh it from the current source on
+            # every staging pass, and never mutate the chemistry package or a
+            # prior workflow stage through a symlink.
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            shutil.copy2(source, target)
+            continue
         if target.exists() or target.is_symlink():
             continue
         target.symlink_to(source.resolve(), target_is_directory=source.is_dir())
@@ -114,6 +127,15 @@ def run_cleanup_profile(
         raise ValueError("target_box_height_nm applies only to xy-periodic cleanup")
     workdir = audit_dir / "workdir"
     stage_topology_workspace(source_gro, source_topology, workdir)
+    gromacs_wall_contract: dict[str, Any] | None = None
+    if pbc_dimensions == "xy":
+        gromacs_wall_contract = provision_gromacs_wall_contract(
+            workdir / "topol.top",
+            mdp_paths=[Path(__file__).resolve().parents[1] / "configs" / "first_dry_opt.mdp"],
+            require_wall=True,
+            audit_path=audit_dir / "gromacs_wall_contract_audit.json",
+            stage=stage_label,
+        )
     fixed_z_input: dict[str, Any] | None = None
     if target_box_height_nm is not None:
         fixed_z_stage = (
@@ -212,6 +234,7 @@ def run_cleanup_profile(
             "lammps_ranks": lammps_ranks,
             "lammps_threads_per_rank": 1,
         },
+        "gromacs_wall_contract": gromacs_wall_contract,
         "boundary_contract": {
             "pbc": pbc_dimensions,
             "box_nm": list(source_box_nm),
@@ -241,6 +264,11 @@ def run_cleanup_profile(
             ),
             "gromacs_wall_source": (
                 "GRO z box boundaries" if pbc_dimensions == "xy" else None
+            ),
+            "gromacs_wall_policy_version": (
+                GROMACS_DRY2D_WALL_POLICY_VERSION
+                if pbc_dimensions == "xy"
+                else None
             ),
             "lammps_wall_source": (
                 "TargetSystem immutable physical z wall separation"
@@ -276,6 +304,11 @@ def run_cleanup_profile(
             ),
             "lammps_wall_model_version": (
                 DRY2D_LAMMPS_WALL_MODEL_VERSION
+                if target_box_height_nm is not None
+                else None
+            ),
+            "gromacs_wall_policy_version": (
+                GROMACS_DRY2D_WALL_POLICY_VERSION
                 if target_box_height_nm is not None
                 else None
             ),

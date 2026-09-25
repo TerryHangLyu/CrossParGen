@@ -16,6 +16,7 @@ from .dry2d_integrated import (
     _write_formal_em_mdp,
 )
 from .external_tools import resolve_executable
+from .gromacs_wall import provision_gromacs_wall_contract
 
 
 def _sha256(path: Path) -> str:
@@ -591,6 +592,16 @@ def run_annealing_energy_search(
             initialize_velocities=current_seed_cpt is None,
         )
         _write_formal_em_mdp(cycle_dir / "quench_em.mdp")
+        provision_gromacs_wall_contract(
+            local_top,
+            mdp_paths=[
+                *(Path(str(row["mdp"])) for row in phase_plan),
+                cycle_dir / "quench_em.mdp",
+            ],
+            require_wall=True,
+            audit_path=cycle_dir / "gromacs_wall_contract_audit.json",
+            stage=f"adaptive_annealing_cycle_{cycle}",
+        )
         phase_audits: list[dict[str, Any]] = []
         phase_coordinates = "input.gro"
         phase_checkpoint = "input.cpt" if current_seed_cpt is not None else None

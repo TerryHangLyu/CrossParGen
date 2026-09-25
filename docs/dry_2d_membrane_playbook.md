@@ -219,6 +219,15 @@ a membrane result:
 - confirm no direct z-crossing bond and no out-of-box atom;
 - run the final GROMACS EM with `pbc=xy` and z walls.
 
+All GROMACS stages with `nwall > 0` are guarded by the shared
+`crosspargen_gromacs_dry2d_wall_v1` contract. The runtime topology must include
+`crosspargen_wall_atomtypes.itp` after `forcefield.itp` and before the first
+`[ moleculetype ]`; recursive inspection must find exactly one matching
+`W W 0.0 0.0 A 0.3190 0.6500` definition. Missing, duplicate, or conflicting
+definitions fail before expensive LAMMPS work and are checked again immediately
+before `grompp`. This GROMACS 12-6 wall definition is not the LAMMPS WCA wall.
+Old `xpoly_wall_atomtypes.itp` staging is migrated deterministically.
+
 Skipping this step can produce a numerically valid xyz-periodic structure that
 is visually and physically wrong for a 2D membrane.
 

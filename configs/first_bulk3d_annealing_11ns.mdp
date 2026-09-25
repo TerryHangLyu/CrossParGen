@@ -1,4 +1,4 @@
-; Xpoly initial periodic-3D bulk 11 ns multi-cycle annealing.
+; CrossParGen initial periodic-3D bulk 11 ns multi-cycle annealing.
 integrator              = md
 dt                      = 0.001
 nsteps                  = 11000000

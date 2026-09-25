@@ -669,6 +669,8 @@ def test_openmpi_single_cpu_collapse_fails_fast(tmp_path: Path) -> None:
 def test_lbfgs_does_not_report_gpu_use_when_gpu_was_not_requested(
     tmp_path: Path, monkeypatch
 ) -> None:
+    (tmp_path / "topol.top").write_text("[ system ]\ntest\n", encoding="ascii")
+
     def fake_run(command, cwd, log_path, env=None):
         del env
         log_path.write_text("GROMACS has GPU support\n", encoding="utf-8")

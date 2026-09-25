@@ -1,4 +1,4 @@
-; Xpoly first dry-film energy minimization.
+; CrossParGen first dry-film energy minimization.
 integrator              = steep
 emtol                   = 500.0
 emstep                  = 0.05

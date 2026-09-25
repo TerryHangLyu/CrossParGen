@@ -12621,3 +12621,35 @@ wall-first 排序：先最小化两个 XLK 端点
 GRO 与 topology 中旧 Cl- 数量严格一致，则先从二者剥离该自由离子群，重新居中
 未改变的共价网络，再用相同 seed 和新策略确定性重插。旧墙模型下已经 terminal
 完成的 candidate 也不会被当前 wall-model version 静默当作本轮完成结果。
+
+## 2026-09-25: GROMACS 墙 atomtype 生命周期修复
+
+四套真实 dry2d 恢复运行证明上一轮 LAMMPS WCA 墙、Cl- 生命周期和 XLK 轴向
+放置修改有效：post-crosslink wall preflight 与 12-rank LAMMPS 均通过，且没有
+Lost atoms、Bond atoms missing 或非数值错误。新的共同失败发生在后续
+GROMACS L-BFGS/steep 的 `grompp`：MDP 指定 `wall-atomtype = W W`，但
+post-crosslink cleanup staging 丢失了运行期墙类型定义。
+
+精确根因是旧 `_ensure_wall_atomtype_overlay()` 只属于
+`dry2d_integrated.py` 的早期私有路径；通用 `stage_topology_workspace()` 对新建的
+交联后拓扑仅做文件 staging，没有重新 provision 墙类型。因此 first-dry 和
+pre-crosslink 拓扑有 `W`，post-crosslink 新拓扑却没有。
+
+现将该逻辑提升为独立的 `crosspargen.gromacs_wall` 合同。新运行文件统一命名为
+`crosspargen_wall_atomtypes.itp`；旧 `xpoly_wall_atomtypes.itp` 只作为恢复兼容
+输入识别并迁移。合同保证 include 位于 `forcefield.itp` 之后、第一个
+`[ moleculetype ]` 之前，递归解析 include，并要求 `W` 恰好定义一次。缺失、
+重复或参数冲突均 fail closed。cleanup staging 在昂贵 LAMMPS 前 provision 和
+预检；L-BFGS、steep、正式退火及 adaptive annealing 在每次 `grompp` 前复检
+实际 MDP 与 topology，并记录文件哈希、helper 哈希和解析结果。
+
+GROMACS 墙参数保持既有运行值 `sigma=0.3190 nm`、
+`epsilon=0.6500 kJ/mol`，语义是 `wall-type=12-6` 的非分子伪原子类型；没有把
+LAMMPS cleanup 的 `sigma=1.0 A`、`epsilon=1.0 kcal/mol` 或 WCA cutoff
+复制到 GROMACS。真实 GROMACS 2024.5 最小夹具中，steep 和 L-BFGS 两种带墙
+MDP 均成功通过 `grompp` 并生成 TPR。
+
+恢复时，GROMACS-only 墙 include 不参与 LAMMPS 分子拓扑语义哈希。若旧
+post-crosslink LAMMPS 的 GRO、运行参数和去除墙 include 后的拓扑语义均一致，
+可以复用其成功输出，仅重建 GROMACS topology staging 并从 final L-BFGS/steep
+继续；不需要重算 first-dry 11 ns、selector、交联构建或已通过的 LAMMPS。

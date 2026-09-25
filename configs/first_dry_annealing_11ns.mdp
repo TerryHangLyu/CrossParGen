@@ -1,4 +1,4 @@
-; Xpoly first dry-film 11 ns multi-cycle simulated annealing.
+; CrossParGen first dry-film 11 ns multi-cycle simulated annealing.
 integrator              = md
 dt                      = 0.001
 nsteps                  = 11000000
