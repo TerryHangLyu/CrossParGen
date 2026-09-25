@@ -12689,3 +12689,30 @@ target fingerprint、chains/DP/crosslinks/candidate、geometry mode 以及 PDB/�
 重复执行。已有 run-dir 的 chemistry staging 与 runtime audit 写入也延后到
 `resume_plan.json` 被接受之后；target 不兼容时只写独立 blocked audit，不覆盖
 原 completion audit。
+
+## 2026-09-26: pdb2gmx topology bundle 完整发布与旧目录迁移
+
+四套 dry2d 原目录在自动恢复到 `pre_em_geometry_repair` 后共同被 GROMACS wall
+contract 拦截。墙类型 `W` 已存在且唯一；真实缺失项是顶层 `topol.top` 在
+`#ifdef POSRES` 中引用的 `posre.itp`。该文件仍留在
+`pdb2gmx_probe_current_resp`，但旧 topology gate 只把 `topol.top` 和
+`conf.gro` 复制到 `crosslinked_full_2d_raw`。后续 cleanup staging 又只扫描源目录
+顶层的 `*.itp` 与 `*.ff`，所以无法恢复已经在上游发布时丢失的依赖。递归 wall
+预检正确地暴露了这个不完整 bundle，不能通过忽略未启用宏分支来绕过。
+
+本轮增加版本化的 `crosspargen_gromacs_topology_bundle_v1` 合同。topology gate
+成功后递归解析本地 include closure，将顶层 topology、`posre.itp` 及其嵌套依赖
+按原相对路径发布为普通文件，并记录逐文件 SHA256、来源、目标和 aggregate bundle
+hash。cleanup 工作区不再使用顶层通配与指向上游的符号链接，而是根据实际闭包
+重新物化独立副本。相对路径穿越被拒绝；逃出 bundle 根目录的符号链接只有在真实
+目标位于显式受管理的 force-field resolver root 时才允许，且目标内容仍被复制为
+普通文件，后续 wall 注入不会修改上游产物。bulk3d 使用相同的完整性合同，但不会
+因此注入 dry2d 墙类型。
+
+旧 run-dir 的 `resume_plan.json` 只做非破坏性评估。若发布 topology 缺少依赖，
+只有 topology-gate audit 指向的 probe 顶层 topology 仍存在、其 SHA256 与既有
+provenance 完全一致、且 probe 自身闭包完整时，阶段才标记为 `migrated_valid`。
+计划被接受后，正式 topology reuse 才从该受信任 probe 恢复完整本地闭包并写出
+`topology_bundle_resume_migration_audit.json`。来源缺失、哈希变化、闭包不完整或
+路径不安全时，topology gate 标记为 stale，由阶段依赖图自动从该边界重建；不会
+搜索任意同名 `posre.itp`，也不会要求用户增加 `--skip-*`/`--resume-from-*`。

@@ -71,7 +71,12 @@ def run_non_crosslinked_final_annealing(
     best = Path(str(search.get("best_observed_minimum", ""))).resolve()
     qc_dir = run_dir / "best_observed_final_qc"
     if best.is_file():
-        stage_topology_workspace(best, source_topology, qc_dir)
+        stage_topology_workspace(
+            best,
+            source_topology,
+            qc_dir,
+            resolver_roots=[package_dir / "generated_forcefield"],
+        )
         geometry_qc = _qc(
             qc_dir,
             "conf.gro",

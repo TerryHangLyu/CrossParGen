@@ -700,6 +700,17 @@ invalidate the affected stage and its dependents. `--skip-first-relaxation`
 remains a debugging/compatibility control and is not required for normal
 production recovery.
 
+The post-`pdb2gmx` topology is published as a complete, versioned bundle rather
+than as a lone `topol.top`. CrossParGen recursively materializes local include
+dependencies such as `posre.itp`, preserves nested relative paths, records each
+file hash and the aggregate bundle hash, and repeats the closure check when a
+cleanup workspace is staged. Includes inside conditional preprocessor blocks
+remain part of the portable bundle. For a legacy run directory with a missing
+published dependency, automatic resume can restore the closure only from the
+probe topology named by the topology-gate audit and only when its recorded
+SHA256 still matches. Otherwise the topology stage is marked stale and rebuilt;
+the workflow never searches arbitrary directories for a same-named file.
+
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.

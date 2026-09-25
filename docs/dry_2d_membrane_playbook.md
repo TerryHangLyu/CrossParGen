@@ -418,3 +418,19 @@ fingerprint to the raw PDB/inventory/insertion-map hashes and to the coordinate
 and expanded-topology hashes. Therefore `--execute-topology` means that a valid
 topology must exist at completion; it does not force regeneration of one that
 has already passed the same contract.
+
+The topology reuse contract includes the complete local `#include` closure.
+After `pdb2gmx`, the top-level topology and generated dependencies such as
+`posre.itp` are published together as regular files, with nested relative paths
+preserved. Conditional includes are not discarded merely because the current
+MDP does not define their macro. Cleanup staging rebuilds the same closure in
+its work directory and records per-file and aggregate hashes.
+
+For legacy runs, `resume_plan.json` may classify an incomplete published bundle
+as `migrated_valid` only when the topology-gate audit identifies an existing
+probe topology whose SHA256 matches the recorded provenance and whose own
+include closure is complete. The planner itself does not alter files. Once the
+plan is accepted, topology reuse restores the trusted closure and writes
+`topology_bundle_resume_migration_audit.json`. A missing probe, changed hash,
+unsafe relative path, or untrusted symlink marks the topology stage stale and
+selects that stage as the automatic rebuild boundary.

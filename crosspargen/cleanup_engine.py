@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
-from typing import Any
+from typing import Any, Iterable
 
 from .audit import read_json, utc_timestamp, write_json
 from .copolymer_cleanup import run_copolymer_cleanup
@@ -22,6 +22,7 @@ from .gromacs_wall import (
     GROMACS_DRY2D_WALL_POLICY_VERSION,
     provision_gromacs_wall_contract,
 )
+from .gromacs_topology_bundle import materialize_topology_bundle
 from .dry2d_resume import RESUME_SEMANTICS_VERSION, topology_semantic_sha256
 from .topology import audit_network_connectivity
 
@@ -46,32 +47,18 @@ def stage_topology_workspace(
     source_gro: Path,
     source_topology: Path,
     workdir: Path,
-) -> None:
+    *,
+    resolver_roots: Iterable[Path] = (),
+) -> dict[str, Any]:
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_gro, workdir / "conf.gro")
-    source_dir = source_topology.parent.resolve()
-    for source in source_dir.iterdir():
-        if source == source_gro or source.name == "conf.gro":
-            continue
-        if not (
-            source == source_topology
-            or source.suffix == ".itp"
-            or source.name.endswith(".ff")
-        ):
-            continue
-        target = workdir / ("topol.top" if source == source_topology else source.name)
-        if source == source_topology:
-            # The top-level topology is a stage-local mutable contract.  It may
-            # need a dry2d wall include.  Refresh it from the current source on
-            # every staging pass, and never mutate the chemistry package or a
-            # prior workflow stage through a symlink.
-            if target.is_symlink() or target.exists():
-                target.unlink()
-            shutil.copy2(source, target)
-            continue
-        if target.exists() or target.is_symlink():
-            continue
-        target.symlink_to(source.resolve(), target_is_directory=source.is_dir())
+    return materialize_topology_bundle(
+        source_topology,
+        workdir / "topol.top",
+        resolver_roots=resolver_roots,
+        audit_path=workdir / "topology_bundle_staging_audit.json",
+        stage="cleanup_topology_workspace_staging",
+    )
 
 
 def _sha256(path: Path) -> str:
@@ -225,7 +212,12 @@ def run_cleanup_profile(
             }
             write_json(stage_audit_path, reused)
             return reused
-    stage_topology_workspace(source_gro, source_topology, workdir)
+    topology_bundle_staging = stage_topology_workspace(
+        source_gro,
+        source_topology,
+        workdir,
+        resolver_roots=[package_dir / "generated_forcefield"],
+    )
     gromacs_wall_contract: dict[str, Any] | None = None
     if pbc_dimensions == "xy":
         gromacs_wall_contract = provision_gromacs_wall_contract(
@@ -338,6 +330,7 @@ def run_cleanup_profile(
             "lammps_threads_per_rank": 1,
         },
         "gromacs_wall_contract": gromacs_wall_contract,
+        "topology_bundle_staging": topology_bundle_staging,
         "boundary_contract": {
             "pbc": pbc_dimensions,
             "box_nm": list(source_box_nm),

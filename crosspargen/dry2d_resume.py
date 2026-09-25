@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .audit import read_json, utc_timestamp, write_json
+from .gromacs_topology_bundle import (
+    TOPOLOGY_BUNDLE_POLICY_VERSION,
+    assess_topology_bundle_migration,
+    inspect_topology_bundle,
+)
 from .gromacs_wall import inspect_gromacs_wall_contract
 
 
@@ -562,6 +567,60 @@ def build_dry2d_resume_plan(
         accepted_keys=("success",),
         artifacts=topology_artifacts,
     )
+    raw_pdb_value = raw_payload.get("raw_pdb")
+    published_topology = (
+        Path(str(raw_pdb_value)).expanduser().resolve().parent / "topol.top"
+        if raw_pdb_value
+        else package_dir / "crosslinked_full_2d_raw" / "topol.top"
+    )
+    provenance_topology_value = topology_payload.get("topology")
+    provenance_topology = (
+        Path(str(provenance_topology_value)).expanduser().resolve()
+        if provenance_topology_value
+        else package_dir / ".missing_probe_topology"
+    )
+    trusted_topology_sha256 = topology_payload.get("resume_provenance", {}).get(
+        "topology_sha256"
+    )
+    topology_resolver_roots = []
+    generated_forcefield_root = package_dir / "generated_forcefield"
+    if generated_forcefield_root.is_dir():
+        topology_resolver_roots.append(generated_forcefield_root)
+    if topology["status"] == "valid":
+        published_bundle = inspect_topology_bundle(
+            published_topology, resolver_roots=topology_resolver_roots
+        )
+        topology["topology_bundle_policy_version"] = (
+            TOPOLOGY_BUNDLE_POLICY_VERSION
+        )
+        topology["published_topology"] = str(published_topology)
+        topology["published_topology_bundle"] = published_bundle
+        if published_bundle["accepted"]:
+            topology["topology_bundle_resume_action"] = "reuse_complete_bundle"
+        else:
+            migration = assess_topology_bundle_migration(
+                published_topology,
+                provenance_topology,
+                trusted_provenance_sha256=trusted_topology_sha256,
+                resolver_roots=topology_resolver_roots,
+            )
+            topology["topology_bundle_migration_assessment"] = migration
+            if migration["repairable"]:
+                topology["status"] = "migrated_valid"
+                topology["reusable"] = True
+                topology["topology_bundle_resume_action"] = (
+                    "restore_trusted_include_closure_before_reuse"
+                )
+                topology["migration_planned"] = True
+            else:
+                topology["status"] = "stale"
+                topology["reusable"] = False
+                topology["topology_bundle_resume_action"] = (
+                    "rerun_topology_gate"
+                )
+                topology.setdefault("reasons", []).append(
+                    "published_topology_include_closure_incomplete_or_untrusted"
+                )
     counterion_path = _find_counterion_audit(package_dir)
     counterion_payload = (
         read_json(counterion_path)

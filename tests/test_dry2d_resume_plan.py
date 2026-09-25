@@ -305,8 +305,25 @@ def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
     raw_pdb.write_text("END\n", encoding="utf-8")
     inventory.write_text("residue\n", encoding="utf-8")
     insertion_map.write_text("link_id\n", encoding="utf-8")
-    topology_path.write_text("[ system ]\nprobe\n", encoding="utf-8")
+    topology_path.write_text(
+        '#ifdef POSRES\n#include "posre.itp"\n#endif\n[ system ]\nprobe\n',
+        encoding="utf-8",
+    )
+    (probe_dir / "posre.itp").write_text(
+        "[ position_restraints ]\n1 1 1000 1000 1000\n",
+        encoding="utf-8",
+    )
     coordinates_path.write_text("probe\n0\n30 30 10\n", encoding="utf-8")
+    (raw_dir / "topol.top").write_text(
+        topology_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (raw_dir / "posre.itp").write_text(
+        (probe_dir / "posre.itp").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (raw_dir / "conf.gro").write_text(
+        coordinates_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
     selector = {
         "selector_reused": True,
         "plan_provenance": {
@@ -366,6 +383,7 @@ def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
         pbc_dimensions="xy",
         target_system_fingerprint="target",
     )
+    (raw_dir / "posre.itp").unlink()
     reused_topology = dry2d._reuse_topology_gate(
         package,
         raw=reused_raw,
@@ -377,6 +395,8 @@ def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
 
     assert reused_topology is not None
     assert reused_topology["reused_existing_completed_stage"] is True
+    assert (raw_dir / "posre.itp").is_file()
+    assert reused_topology["topology_bundle_resume_migration"]["applied"] is True
 
     inventory.write_text("changed\n", encoding="utf-8")
     assert (
@@ -499,12 +519,23 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
         (raw_pdb, "END\n"),
         (inventory, "residue\n"),
         (insertion_map, "link_id\n"),
-        (probe_topology, "[ system ]\nprobe\n"),
+        (
+            probe_topology,
+            '#ifdef POSRES\n#include "posre.itp"\n#endif\n[ system ]\nprobe\n',
+        ),
         (probe_coordinates, "probe\n0\n30 30 10\n"),
         (raw_conf, "neutral\n0\n30 30 10\n"),
-        (raw_topology, "[ system ]\nneutral\n"),
+        (
+            raw_topology,
+            '#ifdef POSRES\n#include "posre.itp"\n#endif\n[ system ]\nprobe\n',
+        ),
     ):
         path.write_text(text, encoding="utf-8")
+    probe_posre = probe_dir / "posre.itp"
+    probe_posre.write_text(
+        "[ position_restraints ]\n1 1 1000 1000 1000\n",
+        encoding="utf-8",
+    )
     (package / "full_raw_build_audit.json").write_text(
         json.dumps(
             {
@@ -522,6 +553,9 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
                 "success": True,
                 "topology": str(probe_topology),
                 "coordinates": str(probe_coordinates),
+                "resume_provenance": {
+                    "topology_sha256": _sha256(probe_topology),
+                },
             }
         ),
         encoding="utf-8",
@@ -577,6 +611,35 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
 
     assert plan["accepted"] is True
     assert plan["selected_resume_boundary"] == "final_gromacs_em_and_qc"
+    topology_stage = next(
+        row for row in plan["stages"] if row["stage"] == "pdb2gmx_topology_gate"
+    )
+    assert topology_stage["status"] == "migrated_valid"
+    assert topology_stage["migration_planned"] is True
+    assert not (raw_dir / "posre.itp").exists()
     assert "first_dry_11ns_annealing" in plan["reuse_stages"]
     assert "post_crosslink_lammps_cleanup" in plan["reuse_stages"]
     assert "pre_em_geometry_repair" in plan["reuse_stages"]
+
+    topology_audit_path = package / "copolymer_topology_audit.json"
+    topology_audit = json.loads(topology_audit_path.read_text(encoding="utf-8"))
+    topology_audit["resume_provenance"]["topology_sha256"] = "untrusted"
+    topology_audit_path.write_text(json.dumps(topology_audit), encoding="utf-8")
+    stale_plan = build_dry2d_resume_plan(
+        package,
+        expected_target_fingerprint=target_fingerprint,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+    )
+    assert stale_plan["selected_resume_boundary"] == "pdb2gmx_topology_gate"
+    assert not (raw_dir / "posre.itp").exists()

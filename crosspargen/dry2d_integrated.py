@@ -64,6 +64,13 @@ from .gromacs_wall import (
     preflight_gromacs_wall_contract,
     provision_gromacs_wall_contract,
 )
+from .gromacs_topology_bundle import (
+    TOPOLOGY_BUNDLE_POLICY_VERSION,
+    assess_topology_bundle_migration,
+    inspect_topology_bundle,
+    materialize_topology_bundle,
+    migrate_topology_bundle_from_provenance,
+)
 from .dry2d_resume import (
     RESUME_SEMANTICS_VERSION,
     build_dry2d_resume_plan,
@@ -3634,7 +3641,17 @@ def run_cu_state_topology_gate(
     if success:
         _ensure_workdir_forcefield_alias(raw_dir, ff_dir)
         shutil.copy2(gro_path, raw_dir / "conf.gro")
-        shutil.copy2(top_path, raw_dir / "topol.top")
+        topology_bundle_publication = materialize_topology_bundle(
+            top_path,
+            raw_dir / "topol.top",
+            resolver_roots=[ff_dir.parent],
+            audit_path=package_dir / "topology_bundle_publication_audit.json",
+            stage="pdb2gmx_topology_bundle_publication",
+        )
+        write_json(
+            raw_dir / "topology_bundle_publication_audit.json",
+            topology_bundle_publication,
+        )
         write_json(
             package_dir / "packing_audit.json",
             {
@@ -3649,6 +3666,15 @@ def run_cu_state_topology_gate(
             },
         )
 
+    topology_bundle_publication = (
+        read_json(package_dir / "topology_bundle_publication_audit.json")
+        if (package_dir / "topology_bundle_publication_audit.json").is_file()
+        else {
+            "accepted": False,
+            "applied": False,
+            "reason": "topology_gate_not_successful",
+        }
+    )
     audit = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_cu_state_topology_gate",
@@ -3669,6 +3695,10 @@ def run_cu_state_topology_gate(
         "pdb2gmx_reimage": reimage_audit,
         "topology": str(top_path),
         "coordinates": str(gro_path),
+        "published_topology": str(raw_dir / "topol.top"),
+        "published_coordinates": str(raw_dir / "conf.gro"),
+        "topology_bundle_publication": topology_bundle_publication,
+        "topology_bundle_policy_version": TOPOLOGY_BUNDLE_POLICY_VERSION,
         "em_probe_tpr": str(tpr_path),
         "specbond_check": specbond_summary,
         "cross_special_bond_improper_augmentation": improper_augmentation,
@@ -5647,7 +5677,12 @@ def run_formal_post_crosslink_bulk3d_annealing(
     final_qc = read_json(final_qc_path)
     source_gro = Path(str(final_qc["final_structure"])).resolve()
     source_top = Path(str(final_qc["final_topology"])).resolve()
-    stage_topology_workspace(source_gro, source_top, workdir)
+    stage_topology_workspace(
+        source_gro,
+        source_top,
+        workdir,
+        resolver_roots=[package_dir / "generated_forcefield"],
+    )
     try:
         _ensure_workdir_forcefield_alias(workdir, _single_forcefield_dir(package_dir))
     except FileExistsError:
@@ -6685,6 +6720,48 @@ def _reuse_topology_gate(
     topology = Path(str(topology_value)).resolve() if topology_value else None
     coordinates = Path(str(coordinates_value)).resolve() if coordinates_value else None
     provenance = existing.get("resume_provenance", {})
+    published_topology = raw_pdb.parent / "topol.top"
+    published_coordinates = raw_pdb.parent / "conf.gro"
+    trusted_topology_sha256 = provenance.get("topology_sha256")
+    resolver_roots = []
+    generated_forcefield_root = package_dir / "generated_forcefield"
+    if generated_forcefield_root.is_dir():
+        resolver_roots.append(generated_forcefield_root)
+    bundle_migration = {
+        "accepted": False,
+        "applied": False,
+        "reason": "probe_topology_or_published_topology_missing",
+    }
+    if topology is not None and topology.is_file() and published_topology.is_file():
+        bundle_assessment = assess_topology_bundle_migration(
+            published_topology,
+            topology,
+            trusted_provenance_sha256=trusted_topology_sha256,
+            resolver_roots=resolver_roots,
+        )
+        if bundle_assessment["already_complete"]:
+            bundle_migration = {
+                "accepted": True,
+                "applied": False,
+                "assessment": bundle_assessment,
+                "final_bundle": bundle_assessment["published_bundle"],
+            }
+        elif bundle_assessment["repairable"]:
+            bundle_migration = migrate_topology_bundle_from_provenance(
+                published_topology,
+                topology,
+                trusted_provenance_sha256=trusted_topology_sha256,
+                resolver_roots=resolver_roots,
+                audit_path=package_dir
+                / "topology_bundle_resume_migration_audit.json",
+            )
+    published_bundle = (
+        inspect_topology_bundle(
+            published_topology, resolver_roots=resolver_roots
+        )
+        if published_topology.is_file()
+        else {"accepted": False, "bundle_sha256": None, "files": []}
+    )
     current = {
         "raw_pdb_sha256": _sha256(raw_pdb) if raw_pdb.is_file() else None,
         "topology_sha256": _sha256(topology) if topology and topology.is_file() else None,
@@ -6698,6 +6775,11 @@ def _reuse_topology_gate(
             if coordinates and coordinates.is_file()
             else None
         ),
+        "published_topology_sha256": (
+            _sha256(published_topology) if published_topology.is_file() else None
+        ),
+        "published_topology_bundle_sha256": published_bundle.get("bundle_sha256"),
+        "published_topology_bundle_files": published_bundle.get("files", []),
     }
     provenance_compatible = bool(
         not provenance
@@ -6724,6 +6806,10 @@ def _reuse_topology_gate(
         and topology.is_file()
         and coordinates is not None
         and coordinates.is_file()
+        and published_topology.is_file()
+        and published_coordinates.is_file()
+        and published_bundle.get("accepted")
+        and bundle_migration.get("accepted")
         and int(existing.get("missing_params", -1)) == 0
         and provenance_compatible
     )
@@ -6738,6 +6824,10 @@ def _reuse_topology_gate(
         "reused_existing_completed_stage": True,
         "reused_existing_audit": str(audit_path),
         "resume_provenance": current,
+        "published_topology": str(published_topology),
+        "published_coordinates": str(published_coordinates),
+        "topology_bundle_policy_version": TOPOLOGY_BUNDLE_POLICY_VERSION,
+        "topology_bundle_resume_migration": bundle_migration,
     }
     write_json(audit_path, reused)
     return reused
@@ -6754,11 +6844,31 @@ def _record_topology_gate_resume_provenance(
     raw_pdb = Path(str(raw["raw_pdb"])).resolve()
     topology = Path(str(topology_gate["topology"])).resolve()
     coordinates = Path(str(topology_gate["coordinates"])).resolve()
+    published_topology = Path(
+        str(topology_gate.get("published_topology") or raw_pdb.parent / "topol.top")
+    ).resolve()
+    published_coordinates = Path(
+        str(
+            topology_gate.get("published_coordinates")
+            or raw_pdb.parent / "conf.gro"
+        )
+    ).resolve()
+    published_bundle = inspect_topology_bundle(published_topology)
+    if not published_bundle["accepted"]:
+        raise RuntimeError(
+            "published_gromacs_topology_bundle_incomplete: "
+            f"missing={len(published_bundle['missing_include_files'])} "
+            f"unsafe={len(published_bundle['unsafe_include_paths'])}"
+        )
     provenance = {
         "raw_pdb_sha256": _sha256(raw_pdb),
         "topology_sha256": _sha256(topology),
         "topology_semantic_sha256": topology_semantic_sha256(topology),
         "coordinates_sha256": _sha256(coordinates),
+        "published_topology_sha256": _sha256(published_topology),
+        "published_coordinates_sha256": _sha256(published_coordinates),
+        "published_topology_bundle_sha256": published_bundle["bundle_sha256"],
+        "published_topology_bundle_files": published_bundle["files"],
     }
     recorded = {
         **topology_gate,
@@ -6767,6 +6877,9 @@ def _record_topology_gate_resume_provenance(
         "resume_semantics_version": RESUME_SEMANTICS_VERSION,
         "resume_status": "valid",
         "resume_provenance": provenance,
+        "published_topology": str(published_topology),
+        "published_coordinates": str(published_coordinates),
+        "topology_bundle_policy_version": TOPOLOGY_BUNDLE_POLICY_VERSION,
     }
     write_json(package_dir / "copolymer_topology_audit.json", recorded)
     system = str(recorded.get("system", ""))
