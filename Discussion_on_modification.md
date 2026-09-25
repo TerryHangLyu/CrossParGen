@@ -12538,3 +12538,33 @@ CrossParGen 主仓库。后续凡涉及架构、物理模型、参数来源、�
 生产任务。旧 run-dir 可复用已通过的 11 ns first-dry annealing、pre-crosslink
 cleanup 和 selector plan；重新运行时保留 `--execute-topology`，由 v2 流程重建
 counterion 状态及后续失败阶段。
+
+## 2026-09-25: 考虑将临时 LAMMPS 墙改为纯排斥截断
+
+讨论确认，LAMMPS soft cleanup 只是进入正式 GROMACS 长程退火前的几何预处理：
+它负责消除原子重叠、缓释局部应力并维持固定 z 边界，不负责决定最终平衡膜的
+密度分布。因此当前 `wall/lj126` 在 `sigma=1.0 A`、`cutoff=2.5 A` 下包含的
+约 `1.122--2.5 A` 吸引尾部并非必需，而且可能在预处理阶段引入不希望的墙面
+富集倾向。
+
+候选修改是保持 `epsilon` 和 `sigma` 不变，将 cutoff 设为 LJ 势能最低点：
+
+```text
+rc = 2^(1/6) * sigma = 1.122462... A  (sigma = 1.0 A)
+```
+
+LAMMPS 会将 wall 势能在 cutoff 处平移到零；选择势能最低点作为 cutoff 时，
+截断处的解析力也为零，因此得到近似 WCA 的纯排斥墙。该修改不能与现有三个
+距离概念混用，正式实现前应拆分并分别命名：
+
+- LAMMPS wall interaction cutoff：候选值 `1.122462 A`；
+- Cl- placement margin：可暂时保留保守的 `2.5 A`，之后单独验证是否缩小；
+- hard wall-singularity guard：继续使用 `1.0 A`，除非力阈值验证支持调整；
+- XLK endpoint-axis placement margin：当前为 `1.5 A`。
+
+目前只记录为待验证设计，不立即替换生产参数。最小验收应包括：生成的 LAMMPS
+输入参数审计；在 cutoff 内外的势能/力连续性检查；四套 pyridine dry2d 固定
+坐标 preflight；短程 LAMMPS soft CPU 实测无 Lost atoms/NaN；与旧 2.5 A 墙的
+墙附近 z-density、最大力和 cleanup 后几何对照；以及后续 GROMACS fixed-z EM
+与退火入口兼容性。最终平衡结构仍由正式 GROMACS 长程、多轮退火和最终 QC
+决定，不能用 LAMMPS soft 阶段结果替代。
