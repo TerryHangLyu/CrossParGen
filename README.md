@@ -700,6 +700,17 @@ invalidate the affected stage and its dependents. `--skip-first-relaxation`
 remains a debugging/compatibility control and is not required for normal
 production recovery.
 
+The accepted resume plan is enforced by the executor. Legacy counterion
+records that lack only newer lineage fields may be migrated without changing
+coordinates when their output hashes, placement configuration, wall policy,
+counts, and LAMMPS topology semantics still match. A completed formal LAMMPS
+stage is not invalidated solely by a later change in MPI ranks, GPU id, or CPU
+affinity. Legacy pre-EM coordinates from an unsuccessful outer cleanup remain
+pending candidates until current bond, angle, piercing, wall, composition,
+counterion, box, and connectivity checks pass. Local repair rounds are stored
+under `geometry_repair/iteration_NNN`, allowing recovery from the last complete
+round rather than replaying the initial 200,000-step LAMMPS cleanup.
+
 The post-`pdb2gmx` topology is published as a complete, versioned bundle rather
 than as a lone `topol.top`. CrossParGen recursively materializes local include
 dependencies such as `posre.itp`, preserves nested relative paths, records each

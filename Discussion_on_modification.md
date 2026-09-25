@@ -12716,3 +12716,36 @@ provenance 完全一致、且 probe 自身闭包完整时，阶段才标记为 `
 `topology_bundle_resume_migration_audit.json`。来源缺失、哈希变化、闭包不完整或
 路径不安全时，topology gate 标记为 stale，由阶段依赖图自动从该边界重建；不会
 搜索任意同名 `posre.itp`，也不会要求用户增加 `--skip-*`/`--resume-from-*`。
+
+## 2026-09-26: 子阶段续跑合同与 pre-EM 候选重新验证
+
+真实旧 run-dir 表明 planner 与 executor 曾使用不同粒度：planner 根据
+`make_dry_precleanup_audit.json` 判定20万步 LAMMPS 已完成，executor 却因为外层
+`cleanup_profile_audit.json` 尚未 accepted 而重新进入整个 cleanup。与此同时，旧
+counterion audit 仅缺新 lineage 字段、且 topology 只发生 GROMACS-only 发布迁移，
+运行时仍剥离并重插 Cl-，改变 GRO 哈希并连锁使 LAMMPS 缓存失效。
+
+本轮将阶段状态映射为明确 action：`reuse`、`migrate_then_reuse`、
+`run_fresh_pre_em_qc`、`resume_next_iteration`、`rerun` 或 `blocked`。执行器消费已接受
+计划中的 action，并与 planner 共用 counterion/LAMMPS validator；若运行时结论与
+计划不一致则 fail closed，不再静默回退到昂贵上游阶段。已完成 LAMMPS 的物理身份
+由输入 GRO、去除 GROMACS wall/POSRES/ion staging 后的分子 topology 语义、步数、
+盒高和墙模型决定。MPI ranks、GPU id、CPU affinity 与 GPU/CPU fallback 路径仍完整
+记录，但不使成功结果失效。
+
+Counterion 迁移只允许在输出 GRO/TOP 哈希、数量、电中性、配置、seed、PBC、墙距和
+策略均通过，且当前共价 topology 与旧输出具有相同 LAMMPS 物理语义时补写 lineage。
+迁移不改动 GRO/TOP 字节。坐标、数量、seed、配置、墙策略或共价网络任一真实变化
+仍必须重建。
+
+旧 `cleanup_loop_audit.json` 中的 `cleanup_pre_em_box_restored.gro` 不直接升级为
+accepted checkpoint。它先被标记为 `migrated_pending_validation`，并要求路径受限于
+原 workdir、被旧 pre-EM/GROMACS 输入链明确引用。执行阶段用当前代码重新检查 bond、
+angle、piercing、wall、原子/拓扑组成、counterion、盒高和交联连通性；通过后才写
+`pre_em_geometry_repair_audit.json`。不通过时从该候选进入下一轮局部修复，而不是重跑
+最初20万步 LAMMPS。
+
+局部修复按轮写入 `geometry_repair/iteration_NNN/`。输入、输出、topology、物理语义、
+完整 QC、前序 checkpoint id 和运行资源分别记录，最后原子写入 `completed_audit.json`
+与 `latest_valid_checkpoint.json`。中断轮次没有 completed 标记，不会覆盖上一完整轮；
+恢复从最后完整且物理上下文兼容的输出继续。

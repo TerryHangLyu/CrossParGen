@@ -10,17 +10,21 @@ from typing import Any
 
 from .audit import utc_timestamp, write_json
 from .fixed_z_box import (
+    DRY2D_WALL_SINGULARITY_GUARD_NM,
     DRY2D_LAMMPS_WALL_MODEL_VERSION,
     FIXED_Z_BOX_POLICY_VERSION,
     dry2d_lammps_wall_model,
+    audit_gro_wall_clearance,
     enforce_fixed_z_gro,
     gro_contains_resname,
     preserve_fixed_z_gro,
 )
-from .gromacs_wall import (
-    GROMACS_DRY2D_WALL_POLICY_VERSION,
-    GROMACS_WALL_OVERLAY_FILENAME,
-    LEGACY_GROMACS_WALL_OVERLAY_FILENAMES,
+from .gromacs_wall import GROMACS_DRY2D_WALL_POLICY_VERSION
+from .dry2d_stage_resume import (
+    completed_geometry_checkpoints,
+    evaluate_lammps_cleanup_resume,
+    lammps_topology_semantic_sha256,
+    write_geometry_checkpoint,
 )
 from .pe_aromatic_cleanup import (
     PROJECT_ROOT,
@@ -34,7 +38,7 @@ from .pe_aromatic_cleanup import (
     _run_steep,
     _write_cleanup_csv,
 )
-from .topology import parse_gromacs_topology
+from .topology import audit_network_connectivity, parse_gromacs_topology
 
 
 MAKE_DRY_RUN_STEPS = 200_000
@@ -64,24 +68,12 @@ def _sha256(path: Path) -> str:
 
 
 def _lammps_topology_semantic_sha256(path: Path) -> str:
-    """Hash molecular topology while ignoring the GROMACS-only wall include."""
+    """Compatibility wrapper for the shared LAMMPS physical-topology hash."""
 
-    ignored = {
-        GROMACS_WALL_OVERLAY_FILENAME,
-        *LEGACY_GROMACS_WALL_OVERLAY_FILENAMES,
-    }
-    retained: list[str] = []
-    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        stripped = raw.strip()
-        if stripped.startswith("#include") and any(
-            f'"{name}"' in stripped or f"<{name}>" in stripped for name in ignored
-        ):
-            continue
-        if not stripped or stripped.startswith(";"):
-            continue
-        retained.append(stripped)
-    normalized = "\n".join(retained) + "\n"
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    value = lammps_topology_semantic_sha256(path)
+    if value is None:
+        raise FileNotFoundError(path)
+    return value
 
 
 def _run_formal_make_dry_precleanup(
@@ -96,6 +88,7 @@ def _run_formal_make_dry_precleanup(
     ranks: int = DEFAULT_MAKE_DRY_LAMMPS_RANKS,
     run_steps: int = MAKE_DRY_RUN_STEPS,
     target_box_height_nm: float | None = None,
+    required_resume_action: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Run or reuse the validated InterMol/make_dry soft-NPT pre-cleanup."""
     source_gro = workdir / "conf.gro"
@@ -110,41 +103,25 @@ def _run_formal_make_dry_precleanup(
     wrapper_audit_path = package_dir / "make_dry_precleanup_audit.json"
     centered = formal_dir / "soft_min_z_centered.gro"
     existing = _read_json(wrapper_audit_path) if wrapper_audit_path.is_file() else {}
-    existing_formal_top = formal_dir / "topol.top"
+    resume_assessment = evaluate_lammps_cleanup_resume(
+        package_dir,
+        source_gro=source_gro,
+        source_topology=source_top,
+        run_steps=run_steps,
+        target_box_height_nm=target_box_height_nm,
+    )
     existing_topology_compatible = bool(
-        existing.get("source_hashes", {}).get("top_sha256")
-        == source_hashes["top_sha256"]
-        or existing.get("source_hashes", {}).get("lammps_semantic_top_sha256")
-        == source_hashes["lammps_semantic_top_sha256"]
-        or (
-            existing_formal_top.is_file()
-            and _lammps_topology_semantic_sha256(existing_formal_top)
-            == source_hashes["lammps_semantic_top_sha256"]
+        resume_assessment.get("checks", {}).get(
+            "source_topology_lammps_semantics"
         )
     )
-    reusable = bool(
-        existing.get("success")
-        and existing.get("source_hashes", {}).get("gro_sha256")
-        == source_hashes["gro_sha256"]
-        and existing_topology_compatible
-        and int(existing.get("lammps_ranks", -1)) == ranks
-        and int(existing.get("run_steps", -1)) == run_steps
-        and existing.get("lammps_acceleration_requested") == lammps_acceleration
-        and int(existing.get("lammps_gpu_id", -1)) == lammps_gpu_id
-        and existing.get("target_box_height_nm") == target_box_height_nm
-        and (
-            target_box_height_nm is None
-            or existing.get("fixed_z_box_policy_version")
-            == FIXED_Z_BOX_POLICY_VERSION
+    reusable = bool(resume_assessment.get("reusable"))
+    if required_resume_action in {"reuse", "migrate_then_reuse"} and not reusable:
+        raise RuntimeError(
+            "accepted_resume_plan_runtime_mismatch: post-crosslink LAMMPS was "
+            "planned for reuse but runtime validation failed: "
+            + ", ".join(resume_assessment.get("failures", []))
         )
-        and (
-            target_box_height_nm is None
-            or existing.get("lammps_wall_model_version")
-            == DRY2D_LAMMPS_WALL_MODEL_VERSION
-        )
-        and centered.is_file()
-        and centered.stat().st_size > 0
-    )
 
     module_command = [sys.executable, "-m", "crosspargen.make_dry_cleanup"]
     common = [
@@ -199,8 +176,11 @@ def _run_formal_make_dry_precleanup(
         prepare_audit.get("success")
         and lammps_audit.get("success")
         and lammps_audit.get("lammps_acceleration", {}).get("accepted")
-        and lammps_audit.get("lammps_acceleration", {}).get("requested")
-        == lammps_acceleration
+        and (
+            reusable
+            or lammps_audit.get("lammps_acceleration", {}).get("requested")
+            == lammps_acceleration
+        )
     ):
         raise RuntimeError(
             "Formal make_dry audits did not pass the requested acceleration gate"
@@ -222,8 +202,28 @@ def _run_formal_make_dry_precleanup(
             else None
         ),
         "lammps_cache_topology_compatible": existing_topology_compatible,
+        "resume_assessment": resume_assessment,
+        "resume_action_consumed": required_resume_action,
+        "commands_executed_current_run": (
+            [] if reusable else [prepare_command, lammps_stage_command]
+        ),
+        "completed_stage_runtime_resources": {
+            "lammps_ranks": lammps_audit.get("ranks"),
+            "lammps_acceleration_requested": lammps_audit.get(
+                "lammps_acceleration", {}
+            ).get("requested"),
+            "lammps_acceleration_selected": lammps_audit.get(
+                "lammps_acceleration", {}
+            ).get("selected"),
+        },
+        "current_resume_request_resources": {
+            "lammps_ranks": ranks,
+            "lammps_acceleration": lammps_acceleration,
+            "lammps_gpu_id": lammps_gpu_id,
+        },
         "formal_workdir": str(formal_dir),
         "output_gro": str(workdir / output_name),
+        "output_gro_sha256": _sha256(workdir / output_name),
         "prepare_command": prepare_command,
         "prepare_returncode": prepare_rc,
         "lammps_command": lammps_stage_command,
@@ -432,6 +432,147 @@ def _core_geometry_accepted(qc: dict[str, Any] | None) -> bool:
         and int(angle.get("missing_params", -1)) == 0
         and int(angle.get("fail_count", -1)) == 0
     )
+
+
+def _count_gro_resname(path: Path, resname: str) -> int:
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    atom_count = int(lines[1].strip())
+    return sum(
+        1
+        for row in lines[2 : 2 + atom_count]
+        if row[5:10].strip() == resname
+    )
+
+
+def _count_topology_molecule(path: Path, molecule: str) -> int:
+    section = ""
+    count = 0
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        fields = line.split()
+        if section == "molecules" and len(fields) >= 2 and fields[0] == molecule:
+            count += int(fields[1])
+    return count
+
+
+def _expected_counterion_count(package_dir: Path) -> int | None:
+    run_package = package_dir.parents[1]
+    matches = sorted(run_package.glob("system*_counterion_insertion_audit.json"))
+    if len(matches) != 1:
+        return None
+    audit = _read_json(matches[0])
+    if not audit.get("passed"):
+        return None
+    value = audit.get("counterion_count")
+    return int(value) if value is not None else None
+
+
+def _counterion_provenance(package_dir: Path) -> dict[str, Any]:
+    run_package = package_dir.parents[1]
+    matches = sorted(run_package.glob("system*_counterion_insertion_audit.json"))
+    if len(matches) != 1:
+        return {"accepted": False, "reason": "unique_counterion_audit_not_found"}
+    audit = _read_json(matches[0])
+    return {
+        "accepted": bool(audit.get("passed")),
+        "audit": str(matches[0]),
+        "audit_sha256": _sha256(matches[0]),
+        "resume_status": audit.get("resume_status", "valid"),
+        "counterion_count": audit.get("counterion_count"),
+        "output_gro_sha256": audit.get("output_gro_sha256"),
+        "output_topology_sha256": audit.get("output_topology_sha256"),
+        "policy_version": audit.get("counterion_insertion_policy_version"),
+        "wall_policy_version": audit.get("wall_clearance_policy_version"),
+    }
+
+
+def _fresh_pre_em_validation(
+    package_dir: Path,
+    workdir: Path,
+    gro_name: str,
+    *,
+    jobs: int,
+    pbc_dimensions: str,
+    target_box_height_nm: float | None,
+    profile: str,
+) -> dict[str, Any]:
+    gro_path = workdir / gro_name
+    topology = workdir / "topol.top"
+    geometry = _qc(workdir, gro_name, "cleanup_resumed_pre_em_qc", jobs)
+    wall = (
+        audit_gro_wall_clearance(
+            gro_path,
+            required_clearance_nm=DRY2D_WALL_SINGULARITY_GUARD_NM,
+            target_height_nm=target_box_height_nm,
+        )
+        if pbc_dimensions == "xy"
+        else {"accepted": True, "policy": "not_applicable_periodic_3d_bulk"}
+    )
+    expected_counterions = _expected_counterion_count(package_dir)
+    actual_gro_counterions = _count_gro_resname(gro_path, "CL")
+    actual_top_counterions = _count_topology_molecule(topology, "CL")
+    counterions = {
+        "expected_count": expected_counterions,
+        "gro_count": actual_gro_counterions,
+        "topology_count": actual_top_counterions,
+        "accepted": bool(
+            (
+                expected_counterions is not None
+                and actual_gro_counterions == expected_counterions
+                and actual_top_counterions == expected_counterions
+            )
+            or (
+                expected_counterions is None
+                and actual_gro_counterions == 0
+                and actual_top_counterions == 0
+            )
+        ),
+    }
+    connectivity = (
+        audit_network_connectivity(
+            topology,
+            gro_path,
+            excluded_resnames=("CL",),
+            crosslinker_resname="XLK",
+            expected_crosslinker_external_bonds=2,
+            expected_component_count=1,
+        )
+        if profile == "post_crosslink_product"
+        else {"accepted": True, "reason": "validated_by_profile_contract_later"}
+    )
+    box_nm = [float(value) for value in gro_path.read_text(
+        encoding="utf-8", errors="ignore"
+    ).splitlines()[-1].split()[:3]]
+    box = {
+        "box_nm": box_nm,
+        "pbc_dimensions": pbc_dimensions,
+        "target_box_height_nm": target_box_height_nm,
+        "accepted": bool(
+            len(box_nm) == 3
+            and (
+                target_box_height_nm is None
+                or abs(box_nm[2] - target_box_height_nm) <= 1.0e-5
+            )
+        ),
+    }
+    accepted = bool(
+        _core_geometry_accepted(geometry)
+        and wall.get("accepted")
+        and counterions["accepted"]
+        and connectivity.get("accepted")
+        and box["accepted"]
+    )
+    return {
+        "accepted": accepted,
+        "geometry": geometry,
+        "wall": wall,
+        "counterions": counterions,
+        "connectivity": connectivity,
+        "box": box,
+    }
 
 
 def _push_piercing_bonds_outward(
@@ -759,6 +900,7 @@ def run_copolymer_cleanup(
     profile: str = "post_crosslink_product",
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
+    resume_stage_actions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     packing = json.loads((package_dir / "packing_audit.json").read_text(encoding="utf-8"))
@@ -793,63 +935,153 @@ def run_copolymer_cleanup(
             lammps_gpu_id=lammps_gpu_id,
             target_box_height_nm=target_box_height_nm,
             ranks=lammps_ranks,
+            required_resume_action=(resume_stage_actions or {}).get(
+                "post_crosslink_lammps_cleanup"
+            ),
         )
     initial_qc = _qc(workdir, formal_start_gro, "cleanup_initial", jobs)
     pre_em_gro = formal_start_gro
     pre_em_qc = initial_qc
     repair_attempts: list[dict[str, Any]] = []
+    geometry_root = package_dir / "geometry_repair"
+    current_checkpoint_context = {
+        "pbc_dimensions": pbc_dimensions,
+        "target_box_height_nm": target_box_height_nm,
+        "wall_model_version": (
+            DRY2D_LAMMPS_WALL_MODEL_VERSION if pbc_dimensions == "xy" else None
+        ),
+        "counterion_count": _expected_counterion_count(package_dir),
+        "counterion_source_gro_sha256": _sha256(workdir / "conf.gro"),
+        "topology_lammps_semantic_sha256": _lammps_topology_semantic_sha256(
+            workdir / "topol.top"
+        ),
+    }
+    completed_checkpoints = [
+        row
+        for row in completed_geometry_checkpoints(geometry_root)
+        if row.get("physical_context") == current_checkpoint_context
+    ]
+    previous_checkpoint_id = (
+        str(completed_checkpoints[-1]["checkpoint_id"])
+        if completed_checkpoints
+        else None
+    )
+    existing_iteration_indices = [
+        int(path.name.rsplit("_", 1)[1])
+        for path in geometry_root.glob("iteration_[0-9][0-9][0-9]")
+        if path.is_dir()
+    ]
+    next_checkpoint_iteration = (
+        max(existing_iteration_indices) + 1 if existing_iteration_indices else 0
+    )
     pre_em_resume: dict[str, Any] = {
         "reused": False,
         "reason": "formal_start_geometry_already_clean",
     }
-    if not _core_geometry_accepted(initial_qc):
-        prior_cleanup_path = package_dir / "cleanup_loop_audit.json"
-        prior_cleanup = _read_json(prior_cleanup_path) if prior_cleanup_path.is_file() else {}
-        prior_pre_em_name = str(prior_cleanup.get("pre_em_gro") or "")
-        prior_pre_em_path = (
-            (workdir / prior_pre_em_name).resolve() if prior_pre_em_name else None
+    prior_cleanup_path = package_dir / "cleanup_loop_audit.json"
+    prior_cleanup = _read_json(prior_cleanup_path) if prior_cleanup_path.is_file() else {}
+    prior_pre_em_name = str(prior_cleanup.get("pre_em_gro") or "")
+    prior_pre_em_path = (
+        (workdir / prior_pre_em_name).resolve() if prior_pre_em_name else None
+    )
+    prior_references = {
+        str(prior_cleanup.get("pre_em_qc", {}).get("gro") or ""),
+        *{
+            str(row.get("input_gro") or "")
+            for row in prior_cleanup.get("em_attempts", [])
+            if isinstance(row, dict)
+        },
+    }
+    legacy_candidate_trusted = bool(
+        formal_make_dry.get("reused_existing_output")
+        and prior_pre_em_path is not None
+        and prior_pre_em_path.is_relative_to(workdir.resolve())
+        and prior_pre_em_path.is_file()
+        and any(
+            value == prior_pre_em_name or Path(value).name == prior_pre_em_name
+            for value in prior_references
+            if value
         )
-        if (
-            formal_make_dry.get("reused_existing_output")
-            and prior_pre_em_path is not None
-            and prior_pre_em_path.is_relative_to(workdir.resolve())
-            and prior_pre_em_path.is_file()
-        ):
-            audited_prior_qc = _qc(
-                workdir,
-                prior_pre_em_name,
-                "cleanup_resumed_pre_em_qc",
-                jobs,
-            )
-            if _core_geometry_accepted(audited_prior_qc):
-                pre_em_gro = prior_pre_em_name
-                pre_em_qc = audited_prior_qc
-                pre_em_resume = {
-                    "reused": True,
-                    "source_audit": str(prior_cleanup_path),
-                    "source_gro": str(prior_pre_em_path),
-                    "source_gro_sha256": _sha256(prior_pre_em_path),
-                    "fresh_qc": audited_prior_qc,
-                    "reason": "revalidated_pre_em_geometry_after_reused_lammps_stage",
-                }
-        if not pre_em_resume["reused"]:
-            pre_em_resume = {
-                "reused": False,
-                "reason": "no_revalidated_pre_em_geometry_available",
-            }
-            pre_em_gro, pre_em_qc, repair_attempts = _repair_to_pre_em_clean(
-                workdir,
-                formal_start_gro,
-                initial_qc,
-                "cleanup_repair",
-                jobs,
-                ntomp,
-                lammps_command,
-                mpiexec_command,
-                pbc_dimensions,
-                target_box_height_nm,
-                lammps_ranks=lammps_ranks,
-            )
+        and (
+            prior_cleanup.get("pre_em_qc", {}).get("accepted_geometry") is True
+            or _core_geometry_accepted(prior_cleanup.get("pre_em_qc"))
+        )
+    )
+    resume_candidate_name: str | None = None
+    resume_candidate_source = None
+    if completed_checkpoints:
+        checkpoint_output = Path(str(completed_checkpoints[-1]["output_gro"]))
+        shutil.copy2(checkpoint_output, workdir / "resumed_geometry_checkpoint.gro")
+        resume_candidate_name = "resumed_geometry_checkpoint.gro"
+        resume_candidate_source = "transactional_geometry_checkpoint"
+    elif legacy_candidate_trusted:
+        resume_candidate_name = prior_pre_em_name
+        resume_candidate_source = "legacy_cleanup_loop_candidate"
+
+    candidate_validation: dict[str, Any] | None = None
+    if resume_candidate_name is not None:
+        candidate_validation = _fresh_pre_em_validation(
+            package_dir,
+            workdir,
+            resume_candidate_name,
+            jobs=jobs,
+            pbc_dimensions=pbc_dimensions,
+            target_box_height_nm=target_box_height_nm,
+            profile=profile,
+        )
+        pre_em_gro = resume_candidate_name
+        pre_em_qc = candidate_validation["geometry"]
+        pre_em_resume = {
+            "reused": bool(candidate_validation["accepted"]),
+            "source": resume_candidate_source,
+            "source_audit": str(prior_cleanup_path),
+            "source_gro": str(workdir / resume_candidate_name),
+            "source_gro_sha256": _sha256(workdir / resume_candidate_name),
+            "fresh_validation": candidate_validation,
+            "reason": (
+                "legacy_or_transactional_candidate_passed_current_full_qc"
+                if candidate_validation["accepted"]
+                else "candidate_failed_current_full_qc_continue_from_candidate"
+            ),
+        }
+    planned_pre_em_action = (resume_stage_actions or {}).get(
+        "pre_em_geometry_repair"
+    )
+    if planned_pre_em_action in {
+        "reuse",
+        "migrate_then_reuse",
+        "run_fresh_pre_em_qc",
+        "resume_next_iteration",
+    } and resume_candidate_name is None:
+        raise RuntimeError(
+            "accepted_resume_plan_runtime_mismatch: planned pre-EM candidate or "
+            "checkpoint cannot be proven at execution time"
+        )
+
+    repair_input = pre_em_gro
+    repair_input_qc = pre_em_qc
+    needs_repair = bool(
+        (candidate_validation is not None and not candidate_validation.get("accepted"))
+        or (
+            candidate_validation is None
+            and not _core_geometry_accepted(repair_input_qc)
+        )
+    )
+    if needs_repair:
+        pre_em_gro, pre_em_qc, repair_attempts = _repair_to_pre_em_clean(
+            workdir,
+            repair_input,
+            repair_input_qc,
+            f"cleanup_repair_iteration_{next_checkpoint_iteration:03d}",
+            jobs,
+            ntomp,
+            lammps_command,
+            mpiexec_command,
+            pbc_dimensions,
+            target_box_height_nm,
+            lammps_ranks=lammps_ranks,
+        )
+        pre_em_resume["repair_started_from"] = repair_input
     if pbc_dimensions == "xyz":
         box_restore_audit = {
             "changed": False,
@@ -863,6 +1095,81 @@ def run_copolymer_cleanup(
             "conf.gro",
             "cleanup_pre_em",
             fixed_z_nm=target_box_height_nm,
+        )
+
+    full_pre_em_validation = _fresh_pre_em_validation(
+        package_dir,
+        workdir,
+        pre_em_gro,
+        jobs=jobs,
+        pbc_dimensions=pbc_dimensions,
+        target_box_height_nm=target_box_height_nm,
+        profile=profile,
+    )
+    pre_em_qc = full_pre_em_validation["geometry"]
+    physical_context = current_checkpoint_context
+    if (
+        resume_candidate_source == "transactional_geometry_checkpoint"
+        and full_pre_em_validation["accepted"]
+        and completed_checkpoints
+        and not repair_attempts
+    ):
+        checkpoint = completed_checkpoints[-1]
+    else:
+        checkpoint = write_geometry_checkpoint(
+            geometry_root,
+            iteration=next_checkpoint_iteration,
+            input_gro=workdir / repair_input,
+            output_gro=workdir / pre_em_gro,
+            topology=workdir / "topol.top",
+            qc=full_pre_em_validation,
+            accepted=bool(full_pre_em_validation["accepted"]),
+            kind=(
+                "legacy_pre_em_candidate_revalidation"
+                if resume_candidate_source == "legacy_cleanup_loop_candidate"
+                and not repair_attempts
+                else "geometry_repair_round"
+            ),
+            physical_context=physical_context,
+            runtime_resources={
+                "lammps_ranks": lammps_ranks,
+                "lammps_gpu_id": lammps_gpu_id,
+                "lammps_acceleration": lammps_acceleration,
+                "gromacs_ntomp": ntomp,
+            },
+            previous_checkpoint_id=previous_checkpoint_id,
+        )
+        previous_checkpoint_id = str(checkpoint["checkpoint_id"])
+        next_checkpoint_iteration += 1
+    pre_em_audit = {
+        "created_at": utc_timestamp(),
+        "accepted": bool(full_pre_em_validation["accepted"]),
+        "status": (
+            "migrated_valid"
+            if resume_candidate_source == "legacy_cleanup_loop_candidate"
+            and full_pre_em_validation["accepted"]
+            else "valid"
+            if full_pre_em_validation["accepted"]
+            else "stale"
+        ),
+        "source": resume_candidate_source or "current_cleanup_execution",
+        "source_cleanup_loop_audit": str(prior_cleanup_path),
+        "source_gro": str(workdir / pre_em_gro),
+        "source_gro_sha256": _sha256(workdir / pre_em_gro),
+        "topology": str(workdir / "topol.top"),
+        "topology_semantic_sha256": physical_context[
+            "topology_lammps_semantic_sha256"
+        ],
+        "fresh_validation": full_pre_em_validation,
+        "counterion_provenance": _counterion_provenance(package_dir),
+        "target_box_height_nm": target_box_height_nm,
+        "checkpoint": checkpoint,
+    }
+    write_json(package_dir / "pre_em_geometry_repair_audit.json", pre_em_audit)
+    if not full_pre_em_validation["accepted"]:
+        raise RuntimeError(
+            "pre_em_geometry_repair_failed_current_full_qc: inspect "
+            f"{package_dir / 'pre_em_geometry_repair_audit.json'}"
         )
 
     em_attempts: list[dict[str, Any]] = []
@@ -1042,6 +1349,36 @@ def run_copolymer_cleanup(
                 fixed_z_nm=target_box_height_nm,
             )
         recovery.append({"box_restore": recovery_box_audit})
+        retry_validation = _fresh_pre_em_validation(
+            package_dir,
+            workdir,
+            current_gro,
+            jobs=jobs,
+            pbc_dimensions=pbc_dimensions,
+            target_box_height_nm=target_box_height_nm,
+            profile=profile,
+        )
+        retry_checkpoint = write_geometry_checkpoint(
+            geometry_root,
+            iteration=next_checkpoint_iteration,
+            input_gro=workdir / final_em_gro,
+            output_gro=workdir / current_gro,
+            topology=workdir / "topol.top",
+            qc=retry_validation,
+            accepted=bool(retry_validation["accepted"]),
+            kind="post_gromacs_geometry_repair_round",
+            physical_context=physical_context,
+            runtime_resources={
+                "lammps_ranks": lammps_ranks,
+                "lammps_gpu_id": lammps_gpu_id,
+                "lammps_acceleration": lammps_acceleration,
+                "gromacs_ntomp": ntomp,
+            },
+            previous_checkpoint_id=previous_checkpoint_id,
+        )
+        previous_checkpoint_id = str(retry_checkpoint["checkpoint_id"])
+        next_checkpoint_iteration += 1
+        recovery.append({"geometry_repair_checkpoint": retry_checkpoint})
         repair_attempts.extend(recovery)
 
     final_bond = final_qc.get("bond", {}) if final_qc else {}

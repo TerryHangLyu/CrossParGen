@@ -14,6 +14,16 @@ from crosspargen.dry2d_resume import (
     mdp_semantic_sha256,
     topology_semantic_sha256,
 )
+from crosspargen.dry2d_stage_resume import (
+    COUNTERION_INSERTION_POLICY_VERSION,
+    lammps_topology_semantic_sha256,
+    stable_sha256,
+)
+from crosspargen.fixed_z_box import (
+    DRY2D_LAMMPS_WALL_MODEL_VERSION,
+    DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+    FIXED_Z_BOX_POLICY_VERSION,
+)
 
 
 def _sha256(path: Path) -> str:
@@ -560,20 +570,67 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
         ),
         encoding="utf-8",
     )
+    insertion_config = {
+        "system": "091",
+        "count": 0,
+        "pbc_dimensions": "xy",
+        "placement_seed": 5912,
+        "minimum_requested_distance_nm": 0.35,
+    }
     (package / "system091_counterion_insertion_audit.json").write_text(
         json.dumps(
             {
                 "passed": True,
                 "output_gro": str(raw_conf),
                 "output_topology": str(raw_topology),
+                "counterion_count": 0,
+                "pbc_dimensions": "xy",
+                "counterion_insertion_policy_version": (
+                    COUNTERION_INSERTION_POLICY_VERSION
+                ),
+                "wall_clearance_policy_version": (
+                    DRY2D_WALL_CLEARANCE_POLICY_VERSION
+                ),
+                "required_wall_clearance_nm": 0.25,
+                "pre_insertion_centering": {"accepted": True},
+                "insertion_config": insertion_config,
+                "insertion_config_sha256": stable_sha256(insertion_config),
+                "source_gro_lineage": {"migration_verified": True},
+                "source_topology_sha256_before_insertion": _sha256(
+                    probe_topology
+                ),
+                "output_gro_sha256": _sha256(raw_conf),
+                "output_topology_sha256": _sha256(raw_topology),
             }
         ),
         encoding="utf-8",
     )
     post_lammps = post_dir / "soft_min_z_centered.gro"
     post_lammps.write_text("soft\n0\n30 30 10\n", encoding="utf-8")
+    formal_lammps_dir = post_dir / "make_dry_style_cleanup"
+    formal_lammps_dir.mkdir()
+    (formal_lammps_dir / "lammps_stage_audit.json").write_text(
+        json.dumps({"success": True, "engine_health": {"passed": True}}),
+        encoding="utf-8",
+    )
     (post_dir / "make_dry_precleanup_audit.json").write_text(
-        json.dumps({"success": True, "output_gro": str(post_lammps)}),
+        json.dumps(
+            {
+                "success": True,
+                "output_gro": str(post_lammps),
+                "source_hashes": {
+                    "gro_sha256": _sha256(raw_conf),
+                    "top_sha256": _sha256(raw_topology),
+                    "lammps_semantic_top_sha256": (
+                        lammps_topology_semantic_sha256(raw_topology)
+                    ),
+                },
+                "run_steps": 200000,
+                "target_box_height_nm": 10.0,
+                "fixed_z_box_policy_version": FIXED_Z_BOX_POLICY_VERSION,
+                "lammps_wall_model_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+            }
+        ),
         encoding="utf-8",
     )
     pre_em = workdir / "cleanup_pre_em_box_restored.gro"
@@ -583,10 +640,12 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
             {
                 "pre_em_gro": pre_em.name,
                 "pre_em_qc": {
+                    "gro": pre_em.name,
+                    "accepted_geometry": True,
                     "bond": {"fail_count": 0},
-                    "angle": {"fail_count": 0},
                     "detect": {"piercing_count": 0},
                 },
+                "em_attempts": [{"input_gro": pre_em.name}],
             }
         ),
         encoding="utf-8",
@@ -607,10 +666,11 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
         execute_cleanup=True,
         execute_formal_annealing=True,
         anneal_until_energy_saturated=True,
+        expected_counterions=0,
     )
 
     assert plan["accepted"] is True
-    assert plan["selected_resume_boundary"] == "final_gromacs_em_and_qc"
+    assert plan["selected_resume_boundary"] == "pre_em_geometry_repair"
     topology_stage = next(
         row for row in plan["stages"] if row["stage"] == "pdb2gmx_topology_gate"
     )
@@ -619,7 +679,11 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     assert not (raw_dir / "posre.itp").exists()
     assert "first_dry_11ns_annealing" in plan["reuse_stages"]
     assert "post_crosslink_lammps_cleanup" in plan["reuse_stages"]
-    assert "pre_em_geometry_repair" in plan["reuse_stages"]
+    pre_em_stage = next(
+        row for row in plan["stages"] if row["stage"] == "pre_em_geometry_repair"
+    )
+    assert pre_em_stage["status"] == "migrated_pending_validation"
+    assert pre_em_stage["action"] == "run_fresh_pre_em_qc"
 
     topology_audit_path = package / "copolymer_topology_audit.json"
     topology_audit = json.loads(topology_audit_path.read_text(encoding="utf-8"))
@@ -640,6 +704,7 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
         execute_cleanup=True,
         execute_formal_annealing=True,
         anneal_until_energy_saturated=True,
+        expected_counterions=0,
     )
     assert stale_plan["selected_resume_boundary"] == "pdb2gmx_topology_gate"
     assert not (raw_dir / "posre.itp").exists()

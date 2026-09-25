@@ -348,3 +348,104 @@ def test_legacy_counterion_audit_is_not_reused_and_is_reinserted_deterministical
     assert recovered["stale_counterion_audit_recovered"] is True
     assert recovered["counterion_count"] == 2
     assert dry2d._count_gro_resname(raw_dir / "conf.gro", "CL") == 2
+
+
+def test_missing_lineage_and_gromacs_only_topology_change_are_migrated(
+    tmp_path: Path,
+) -> None:
+    package, topology, raw_dir = _write_case(tmp_path)
+    first = add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        min_distance_nm=0.35,
+        pbc_dimensions="xy",
+    )
+    audit_path = package / "systemprobe_counterion_insertion_audit.json"
+    legacy = json.loads(audit_path.read_text(encoding="utf-8"))
+    legacy.pop("source_gro_sha256_before_insertion")
+    legacy["source_topology_sha256_before_insertion"] = "legacy-byte-hash"
+    audit_path.write_text(json.dumps(legacy), encoding="utf-8")
+    source_top = Path(str(topology["topology"]))
+    source_top.write_text(
+        '#ifdef POSRES\n#include "posre.itp"\n#endif\n'
+        + source_top.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    before_gro = dry2d._sha256_file(raw_dir / "conf.gro")
+    before_top = dry2d._sha256_file(raw_dir / "topol.top")
+
+    resumed = add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        source_gro_override=raw_dir / "conf.gro",
+        min_distance_nm=0.35,
+        pbc_dimensions="xy",
+        required_resume_action="migrate_then_reuse",
+    )
+
+    assert resumed["reused_existing_counterions"] is True
+    assert resumed["resume_status"] == "migrated_valid"
+    assert dry2d._sha256_file(raw_dir / "conf.gro") == before_gro
+    assert dry2d._sha256_file(raw_dir / "topol.top") == before_top
+    migration = package / "systemprobe_counterion_insertion_audit_migration_audit.json"
+    assert json.loads(migration.read_text(encoding="utf-8"))["accepted"] is True
+    assert first["output_gro_sha256"] == before_gro
+
+
+def test_planned_counterion_reuse_fails_closed_before_changed_seed_mutation(
+    tmp_path: Path,
+) -> None:
+    package, topology, raw_dir = _write_case(tmp_path)
+    add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+    )
+    before = (
+        dry2d._sha256_file(raw_dir / "conf.gro"),
+        dry2d._sha256_file(raw_dir / "topol.top"),
+    )
+
+    with pytest.raises(RuntimeError, match="accepted_resume_plan_runtime_mismatch"):
+        add_chloride_counterions(
+            package,
+            topology,
+            system="probe",
+            count=2,
+            source_gro_override=raw_dir / "conf.gro",
+            seed=999,
+            min_distance_nm=0.1,
+            pbc_dimensions="xy",
+            required_resume_action="reuse",
+        )
+
+    assert (
+        dry2d._sha256_file(raw_dir / "conf.gro"),
+        dry2d._sha256_file(raw_dir / "topol.top"),
+    ) == before
+
+
+def test_retry_wrapper_does_not_swallow_resume_contract_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mismatch(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("accepted_resume_plan_runtime_mismatch: test")
+
+    monkeypatch.setattr(dry2d, "add_chloride_counterions", mismatch)
+
+    with pytest.raises(RuntimeError, match="accepted_resume_plan_runtime_mismatch"):
+        add_chloride_counterions_with_retries(
+            tmp_path,
+            {"success": True},
+            system="091",
+            count=240,
+            pbc_dimensions="xy",
+            required_resume_action="reuse",
+        )

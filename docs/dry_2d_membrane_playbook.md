@@ -434,3 +434,19 @@ plan is accepted, topology reuse restores the trusted closure and writes
 `topology_bundle_resume_migration_audit.json`. A missing probe, changed hash,
 unsafe relative path, or untrusted symlink marks the topology stage stale and
 selects that stage as the automatic rebuild boundary.
+
+Resume decisions are executable contracts, not advisory text. Each stage also
+has an action (`reuse`, `migrate_then_reuse`, `run_fresh_pre_em_qc`,
+`resume_next_iteration`, `rerun`, or `blocked`). The executor uses the same
+counterion and LAMMPS validators as the planner and stops on a plan/runtime
+disagreement instead of silently rerunning an expensive upstream stage.
+
+Legacy pre-EM structures embedded in an unsuccessful cleanup audit are only
+candidates. CrossParGen verifies their recorded path lineage and reruns the
+current bond, angle, piercing, wall, composition, counterion, box, and network
+checks. Only a passing candidate receives a separate
+`pre_em_geometry_repair_audit.json`; a failing candidate becomes the input to
+the next local repair round without replaying the completed 200,000-step
+formal LAMMPS precleanup. Repair rounds are transactionally registered under
+`geometry_repair/iteration_NNN`, so an interrupted next round resumes from the
+last complete compatible checkpoint.

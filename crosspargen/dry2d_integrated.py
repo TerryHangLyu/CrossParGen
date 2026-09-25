@@ -78,6 +78,12 @@ from .dry2d_resume import (
     mdp_semantic_sha256,
     topology_semantic_sha256,
 )
+from .dry2d_stage_resume import (
+    COUNTERION_CLEARANCE_ATTEMPTS_NM,
+    COUNTERION_INSERTION_POLICY_VERSION,
+    evaluate_counterion_resume,
+    migrate_counterion_audit,
+)
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import ensure_boss51_chloride_forcefield
 from .academic_opls_parameterization import (
@@ -3890,9 +3896,6 @@ def audit_existing_chloride_counterions(
     return audit
 
 
-COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v3"
-
-
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -3954,6 +3957,7 @@ def add_chloride_counterions(
     seed: int = 5821,
     min_distance_nm: float = 0.35,
     pbc_dimensions: str = "xyz",
+    required_resume_action: str | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     top_success = bool(topology.get("success"))
@@ -4075,6 +4079,49 @@ def add_chloride_counterions(
                 "z_sampling_interval_nm": [0.0, float(box[2])],
             }
         )
+        accepted_config_sha256s = {insertion_config_sha256}
+        if min_distance_nm == COUNTERION_CLEARANCE_ATTEMPTS_NM[0]:
+            accepted_config_sha256s = {
+                _canonical_payload_sha256(
+                    _counterion_insertion_config(
+                        system=system,
+                        count=count,
+                        placement_seed=(
+                            seed
+                            + 1000 * retry_index
+                            + _system_seed_offset(system)
+                        )
+                        % (2**32),
+                        min_distance_nm=retry_distance,
+                        pbc_dimensions=pbc_dimensions,
+                        box_nm=[float(value) for value in box],
+                    )
+                )
+                for retry_index, retry_distance in enumerate(
+                    COUNTERION_CLEARANCE_ATTEMPTS_NM
+                )
+            }
+        resume_assessment = evaluate_counterion_resume(
+            prior_audit_path,
+            current_gro=source_gro,
+            current_topology=installed_top,
+            source_topology=source_top,
+            expected_count=count,
+            expected_pbc_dimensions=pbc_dimensions,
+            expected_policy_version=COUNTERION_INSERTION_POLICY_VERSION,
+            expected_wall_policy_version=DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+            required_wall_clearance_nm=insertion_config[
+                "required_wall_clearance_nm"
+            ],
+            fresh_wall_clearance_passed=bool(
+                wall_clearance["counterion_wall_clearance_passed"]
+            ),
+            accepted_config_sha256s=accepted_config_sha256s,
+        )
+        if resume_assessment["status"] == "migrated_valid":
+            prior_audit = migrate_counterion_audit(
+                prior_audit_path, resume_assessment
+            )
         provenance_checks = {
             "prior_audit_present": prior_audit_path.is_file(),
             "prior_audit_passed": bool(prior_audit.get("passed")),
@@ -4082,8 +4129,9 @@ def add_chloride_counterions(
             == COUNTERION_INSERTION_POLICY_VERSION,
             "wall_policy_version": prior_audit.get("wall_clearance_policy_version")
             == DRY2D_WALL_CLEARANCE_POLICY_VERSION,
-            "config_sha256": prior_audit.get("insertion_config_sha256")
-            == insertion_config_sha256,
+            "config_sha256": bool(
+                resume_assessment.get("checks", {}).get("config_sha256")
+            ),
             "source_or_output_gro_path": str(source_gro)
             in {
                 str(prior_audit.get("source_gro")),
@@ -4091,15 +4139,18 @@ def add_chloride_counterions(
             },
             "source_gro_lineage_present": bool(
                 prior_audit.get("source_gro_sha256_before_insertion")
+                or prior_audit.get("source_gro_lineage", {}).get(
+                    "migration_verified"
+                )
             ),
             "pre_insertion_centering": bool(
                 isinstance(prior_audit.get("pre_insertion_centering"), dict)
                 and prior_audit["pre_insertion_centering"].get("accepted")
             ),
-            "source_topology_sha256": prior_audit.get(
-                "source_topology_sha256_before_insertion"
-            )
-            == source_topology_sha256_before_insertion,
+            "source_topology_sha256": bool(
+                prior_audit.get("source_topology_sha256_before_insertion")
+                == source_topology_sha256_before_insertion
+            ),
             "output_gro_sha256": prior_audit.get("output_gro_sha256")
             == _sha256_file(source_gro),
             "output_topology_sha256": prior_audit.get("output_topology_sha256")
@@ -4117,6 +4168,12 @@ def add_chloride_counterions(
             key for key, passed in provenance_checks.items() if not passed
         ]
         if stale_reasons:
+            if required_resume_action in {"reuse", "migrate_then_reuse"}:
+                raise RuntimeError(
+                    "accepted_resume_plan_runtime_mismatch: counterion stage "
+                    "was planned for reuse but runtime validation failed: "
+                    + ", ".join(stale_reasons)
+                )
             deterministic_reinsertion_allowed = bool(
                 pbc_dimensions == "xy"
                 and existing_gro_count == count
@@ -4192,6 +4249,10 @@ def add_chloride_counterions(
                 "wall-clearance/config/hash provenance: "
                 + ", ".join(stale_reasons)
             )
+        effective_insertion_config = prior_audit.get("insertion_config") or insertion_config
+        effective_config_sha256 = prior_audit.get(
+            "insertion_config_sha256"
+        ) or insertion_config_sha256
         audit = {
             **existing,
             "phase": "dry2d_counterion_insertion",
@@ -4222,11 +4283,13 @@ def add_chloride_counterions(
             ),
             "post_pdb2gmx_xlink_wall_audit": xlink_wall_audit,
             "post_pdb2gmx_xlink_wall_audit_path": str(xlink_wall_audit_path),
-            "insertion_config": insertion_config,
-            "insertion_config_sha256": insertion_config_sha256,
+            "insertion_config": effective_insertion_config,
+            "insertion_config_sha256": effective_config_sha256,
             "output_gro_sha256": _sha256_file(source_gro),
             "output_topology_sha256": _sha256_file(installed_top),
             "reuse_provenance_validation": provenance_checks,
+            "resume_assessment": resume_assessment,
+            "resume_status": resume_assessment["status"],
         }
         for key in (
             "placement_seed",
@@ -4241,6 +4304,11 @@ def add_chloride_counterions(
                 audit[key] = prior_audit[key]
         write_json(package_dir / f"system{system}_counterion_insertion_audit.json", audit)
         return audit
+    if required_resume_action in {"reuse", "migrate_then_reuse"}:
+        raise RuntimeError(
+            "accepted_resume_plan_runtime_mismatch: counterion stage was planned "
+            "for reuse but no complete existing counterion population was found"
+        )
     rng = np.random.default_rng(placement_seed)
     placed: list[np.ndarray] = []
     trials = 0
@@ -4420,7 +4488,6 @@ def add_chloride_counterions(
     return audit
 
 
-COUNTERION_CLEARANCE_ATTEMPTS_NM = (0.35, 0.30, 0.10, 0.001)
 BULK3D_RING_PLANARITY_WARNING_A = 0.25
 BULK3D_RING_PLANARITY_FAILURE_A = 0.40
 
@@ -4444,6 +4511,7 @@ def add_chloride_counterions_with_retries(
     output_prefix: str | None = None,
     seed: int = 5821,
     pbc_dimensions: str = "xyz",
+    required_resume_action: str | None = None,
 ) -> dict[str, Any]:
     """Reuse the fixed-clearance retry policy validated by the v5 workflow."""
 
@@ -4463,6 +4531,7 @@ def add_chloride_counterions_with_retries(
                 seed=seed + 1000 * attempt_index,
                 min_distance_nm=minimum_distance_nm,
                 pbc_dimensions=pbc_dimensions,
+                required_resume_action=required_resume_action,
             )
             if counterions.get("reused_existing_counterions"):
                 attempts.append(
@@ -4486,6 +4555,8 @@ def add_chloride_counterions_with_retries(
                 )
             break
         except RuntimeError as exc:
+            if "accepted_resume_plan_runtime_mismatch" in str(exc):
+                raise
             attempts.append(
                 {
                     "attempt": attempt_index + 1,
@@ -7155,6 +7226,7 @@ def run_one_system(
         chains=target.chains,
         cus_per_chain=target.cus_per_chain,
         crosslinks=target.crosslinks,
+        expected_counterions=target.expected_counterions,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         target_box_height_nm=(None if bulk3d_mode else target.box_height_nm),
@@ -7192,6 +7264,10 @@ def run_one_system(
                 completion_path
             )
         return completion
+    resume_stage_actions = {
+        str(row["stage"]): str(row.get("action") or "rerun")
+        for row in resume_plan.get("stages", [])
+    }
     if reuse is None:
         # Existing run directories are not staged or otherwise mutated until
         # the complete resume decision has been written and accepted.
@@ -7663,6 +7739,9 @@ def run_one_system(
             system=system,
             count=target.expected_counterions,
             pbc_dimensions=pbc_dimensions,
+            required_resume_action=resume_stage_actions.get(
+                "counterion_insertion"
+            ),
         )
         if counterions.get("passed"):
             pre_qc = run_pre_relaxation_qc(
@@ -7696,6 +7775,7 @@ def run_one_system(
             target_box_height_nm=(
                 target.box_height_nm if pbc_dimensions == "xy" else None
             ),
+            resume_stage_actions=resume_stage_actions,
         )
         covalent_final = read_json(package_dir / "final_qc.json")
         if cleanup.get("accepted") or covalent_final.get("accepted"):

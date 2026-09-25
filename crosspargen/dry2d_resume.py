@@ -14,10 +14,24 @@ from .gromacs_topology_bundle import (
     inspect_topology_bundle,
 )
 from .gromacs_wall import inspect_gromacs_wall_contract
+from .dry2d_stage_resume import (
+    COUNTERION_INSERTION_POLICY_VERSION,
+    completed_geometry_checkpoints,
+    evaluate_counterion_resume,
+    evaluate_lammps_cleanup_resume,
+    lammps_topology_semantic_sha256,
+    stage_action,
+)
+from .fixed_z_box import (
+    DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
+    DRY2D_LAMMPS_WALL_MODEL_VERSION,
+    DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+    audit_gro_wall_clearance,
+)
 
 
-RESUME_PLAN_SCHEMA_VERSION = 1
-RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v1"
+RESUME_PLAN_SCHEMA_VERSION = 2
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v2"
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _VALID_REUSE_STATES = {"valid", "migrated_valid"}
@@ -168,6 +182,12 @@ def _existing_path(recorded: Any, fallback: Path) -> Path:
     if candidate.is_file():
         return candidate.resolve()
     return fallback.resolve()
+
+
+def prior_name_in_references(name: str, references: set[str]) -> bool:
+    if not name:
+        return False
+    return any(value == name or Path(value).name == name for value in references if value)
 
 
 def evaluate_completed_first_dry(
@@ -450,6 +470,7 @@ def build_dry2d_resume_plan(
     execute_cleanup: bool,
     execute_formal_annealing: bool,
     anneal_until_energy_saturated: bool,
+    expected_counterions: int | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     target_path = package_dir / "target_system.json"
@@ -627,34 +648,58 @@ def build_dry2d_resume_plan(
         if counterion_path is not None and counterion_path.is_file()
         else {}
     )
-    counterion_artifacts = [
-        Path(
-            str(counterion_payload.get(key) or package_dir / f".missing_{key}")
-        ).expanduser()
-        for key in ("output_gro", "output_topology")
-    ]
-    counterions = _audit_stage(
-        package_dir,
-        stage="counterion_insertion",
-        audit_relative=(counterion_path.name if counterion_path else "missing_counterion_audit.json"),
-        accepted_keys=("passed", "accepted"),
-        artifacts=counterion_artifacts,
+    counterion_gro = Path(
+        str(counterion_payload.get("output_gro") or package_dir / ".missing_output_gro")
+    ).expanduser()
+    counterion_top = Path(
+        str(
+            counterion_payload.get("output_topology")
+            or package_dir / ".missing_output_topology"
+        )
+    ).expanduser()
+    counterion_source_top = provenance_topology
+    wall_clearance = (
+        audit_gro_wall_clearance(
+            counterion_gro,
+            required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
+            target_height_nm=target_box_height_nm,
+        )
+        if geometry_mode != "periodic_3d_bulk" and counterion_gro.is_file()
+        else {"counterion_wall_clearance_passed": geometry_mode == "periodic_3d_bulk"}
+    )
+    counterions = evaluate_counterion_resume(
+        counterion_path or package_dir / "missing_counterion_audit.json",
+        current_gro=counterion_gro,
+        current_topology=counterion_top,
+        source_topology=counterion_source_top,
+        expected_count=(
+            int(expected_counterions)
+            if expected_counterions is not None
+            else crosslinks * 2
+        ),
+        expected_pbc_dimensions=(
+            "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
+        ),
+        expected_policy_version=COUNTERION_INSERTION_POLICY_VERSION,
+        expected_wall_policy_version=DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+        required_wall_clearance_nm=(
+            0.0
+            if geometry_mode == "periodic_3d_bulk"
+            else DRY2D_COUNTERION_PLACEMENT_MARGIN_NM
+        ),
+        fresh_wall_clearance_passed=bool(
+            wall_clearance.get("counterion_wall_clearance_passed")
+        ),
     )
     post_lammps_dir = package_dir / "cleanup_profiles" / "post_crosslink_product"
-    post_lammps_audit = post_lammps_dir / "make_dry_precleanup_audit.json"
-    post_lammps_payload = read_json(post_lammps_audit) if post_lammps_audit.is_file() else {}
-    recorded_post_lammps_output = str(post_lammps_payload.get("output_gro") or "")
-    post_lammps_output = (
-        Path(recorded_post_lammps_output).expanduser()
-        if recorded_post_lammps_output
-        else post_lammps_dir / "soft_min_z_centered.gro"
-    )
-    post_lammps = _audit_stage(
+    post_lammps = evaluate_lammps_cleanup_resume(
         post_lammps_dir,
-        stage="post_crosslink_lammps_cleanup",
-        audit_relative="make_dry_precleanup_audit.json",
-        accepted_keys=("success",),
-        artifacts=[post_lammps_output],
+        source_gro=counterion_gro,
+        source_topology=counterion_top,
+        run_steps=200_000,
+        target_box_height_nm=(
+            None if geometry_mode == "periodic_3d_bulk" else target_box_height_nm
+        ),
     )
     cleanup_loop_path = post_lammps_dir / "cleanup_loop_audit.json"
     cleanup_loop = read_json(cleanup_loop_path) if cleanup_loop_path.is_file() else {}
@@ -668,14 +713,82 @@ def build_dry2d_resume_plan(
         and int(pre_em_qc.get("angle", {}).get("fail_count", -1)) == 0
         and int(pre_em_qc.get("detect", {}).get("piercing_count", -1)) == 0
     )
+    pre_em_references = {
+        str(pre_em_qc.get("gro") or ""),
+        *{
+            str(row.get("input_gro") or "")
+            for row in cleanup_loop.get("em_attempts", [])
+            if isinstance(row, dict)
+        },
+    }
+    legacy_candidate = bool(
+        cleanup_loop_path.is_file()
+        and pre_em_path.is_file()
+        and pre_em_path.resolve().is_relative_to(cleanup_workdir.resolve())
+        and prior_name_in_references(pre_em_name, pre_em_references)
+        and pre_em_qc.get("accepted_geometry") is True
+        and not pre_em_clean
+    )
+    checkpoint_context = {
+        "pbc_dimensions": (
+            "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
+        ),
+        "target_box_height_nm": (
+            None if geometry_mode == "periodic_3d_bulk" else target_box_height_nm
+        ),
+        "wall_model_version": (
+            None
+            if geometry_mode == "periodic_3d_bulk"
+            else DRY2D_LAMMPS_WALL_MODEL_VERSION
+        ),
+        "counterion_count": (
+            int(expected_counterions)
+            if expected_counterions is not None
+            else crosslinks * 2
+        ),
+        "counterion_source_gro_sha256": (
+            sha256_file(counterion_gro) if counterion_gro.is_file() else None
+        ),
+        "topology_lammps_semantic_sha256": (
+            lammps_topology_semantic_sha256(counterion_top)
+        ),
+    }
+    compatible_checkpoints = [
+        row
+        for row in completed_geometry_checkpoints(post_lammps_dir / "geometry_repair")
+        if row.get("physical_context") == checkpoint_context
+    ]
+    if compatible_checkpoints and not pre_em_clean:
+        pre_em_status = "resumable"
+    elif pre_em_path.is_file() and pre_em_clean:
+        pre_em_status = "valid"
+    elif legacy_candidate:
+        pre_em_status = "migrated_pending_validation"
+    elif not cleanup_loop_path.is_file():
+        pre_em_status = "missing"
+    else:
+        pre_em_status = "stale"
     pre_em = {
         "stage": "pre_em_geometry_repair",
-        "status": "valid" if pre_em_path.is_file() and pre_em_clean else "missing" if not cleanup_loop_path.is_file() else "stale",
+        "status": pre_em_status,
         "reusable": bool(pre_em_path.is_file() and pre_em_clean),
         "audit": str(cleanup_loop_path),
         "artifact": str(pre_em_path),
         "artifact_sha256": sha256_file(pre_em_path) if pre_em_path.is_file() else None,
-        "reasons": [] if pre_em_path.is_file() and pre_em_clean else ["pre_em_geometry_not_revalidated_clean"],
+        "candidate_sha256": sha256_file(pre_em_path) if legacy_candidate else None,
+        "candidate_source_verified": legacy_candidate,
+        "compatible_geometry_checkpoint": (
+            compatible_checkpoints[-1] if compatible_checkpoints else None
+        ),
+        "reasons": (
+            []
+            if pre_em_path.is_file() and pre_em_clean
+            else ["resume_from_last_completed_geometry_repair_iteration"]
+            if compatible_checkpoints
+            else ["legacy_pre_em_candidate_requires_current_full_qc"]
+            if legacy_candidate
+            else ["pre_em_geometry_not_revalidated_clean"]
+        ),
     }
     final_qc = _audit_stage(
         package_dir,
@@ -766,6 +879,8 @@ def build_dry2d_resume_plan(
         if row["status"] not in _VALID_REUSE_STATES and not invalid_seen:
             invalid_seen = True
             invalidated_by = row["stage"]
+    for row in stages:
+        row["action"] = stage_action(row["status"])
     boundary = next(
         (row["stage"] for row in stages if row["status"] not in _VALID_REUSE_STATES | {"not_requested"}),
         "complete",
@@ -781,6 +896,7 @@ def build_dry2d_resume_plan(
             "chains": chains,
             "cus_per_chain": cus_per_chain,
             "crosslinks": crosslinks,
+            "expected_counterions": expected_counterions,
             "candidate_index": candidate_index,
             "geometry_mode": geometry_mode,
         },

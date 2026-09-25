@@ -95,6 +95,7 @@ def run_cleanup_profile(
     stage_label: str | None = None,
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
+    resume_stage_actions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the validated cleanup loop under a stage-specific contract."""
     package_dir = package_dir.resolve()
@@ -275,6 +276,7 @@ def run_cleanup_profile(
         profile=contract.profile.value,
         pbc_dimensions=pbc_dimensions,
         target_box_height_nm=target_box_height_nm,
+        resume_stage_actions=resume_stage_actions,
     )
     final_qc = read_json(audit_dir / "final_qc.json")
     final_structure = Path(str(final_qc.get("final_structure", "")))

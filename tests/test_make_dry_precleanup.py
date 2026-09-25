@@ -85,6 +85,26 @@ def test_formal_make_dry_precleanup_uses_eight_ranks_and_reuses_audit(
     assert audit2["reused_existing_output"] is True
     assert commands == []
 
+    # Runtime resources are provenance, not physical cache identity, once the
+    # completed LAMMPS output has passed its physical-input validation.
+    output3, audit3 = copolymer_cleanup._run_formal_make_dry_precleanup(
+        package_dir,
+        workdir,
+        system="181",
+        lammps_command="/opt/lammps/lmp",
+        mpiexec_command="/opt/lammps/mpiexec",
+        lammps_acceleration="cpu",
+        lammps_gpu_id=7,
+        ranks=12,
+        required_resume_action="reuse",
+    )
+    assert output3 == output
+    assert audit3["reused_existing_output"] is True
+    assert audit3["resume_assessment"][
+        "resource_metadata_excluded_from_physical_identity"
+    ]
+    assert commands == []
+
 
 def test_core_geometry_keeps_local_improper_deviations_as_warnings() -> None:
     qc = {
@@ -116,7 +136,19 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
         json.dumps({"success": True, "system": "TEST"}), encoding="utf-8"
     )
     (package / "cleanup_loop_audit.json").write_text(
-        json.dumps({"pre_em_gro": "prior_pre_em.gro"}), encoding="utf-8"
+        json.dumps(
+            {
+                "pre_em_gro": "prior_pre_em.gro",
+                "pre_em_qc": {
+                    "gro": "prior_pre_em.gro",
+                    "accepted_geometry": True,
+                    "bond": {"fail_count": 0},
+                    "detect": {"piercing_count": 0},
+                },
+                "em_attempts": [{"input_gro": "prior_pre_em.gro"}],
+            }
+        ),
+        encoding="utf-8",
     )
 
     clean = {
@@ -148,6 +180,18 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
 
     monkeypatch.setattr(copolymer_cleanup, "_run_formal_make_dry_precleanup", fake_formal)
     monkeypatch.setattr(copolymer_cleanup, "_qc", fake_qc)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_fresh_pre_em_validation",
+        lambda *_args, **_kwargs: {
+            "accepted": True,
+            "geometry": clean,
+            "wall": {"accepted": True},
+            "counterions": {"accepted": True, "expected_count": 0},
+            "connectivity": {"accepted": True},
+            "box": {"accepted": True},
+        },
+    )
     monkeypatch.setattr(copolymer_cleanup, "_run_lbfgs", fake_lbfgs)
     monkeypatch.setattr(
         copolymer_cleanup,
@@ -171,6 +215,135 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
     assert audit["accepted"] is True
     assert audit["pre_em_resume"]["reused"] is True
     assert audit["pre_em_gro"] == "prior_pre_em.gro"
+    migration = json.loads(
+        (package / "pre_em_geometry_repair_audit.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert migration["accepted"] is True
+    assert migration["status"] == "migrated_valid"
+    assert migration["source"] == "legacy_cleanup_loop_candidate"
+
+
+def test_legacy_pre_em_angle_failure_repairs_from_candidate_not_formal_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "cleanup_profile"
+    workdir = package / "workdir"
+    workdir.mkdir(parents=True)
+    for name in ("conf.gro", "formal.gro", "legacy_pre_em.gro"):
+        (workdir / name).write_text(f"{name}\n0\n1 1 10\n", encoding="ascii")
+    (workdir / "topol.top").write_text("[ system ]\ntest\n", encoding="ascii")
+    (package / "packing_audit.json").write_text(
+        json.dumps({"target_dir": str(workdir), "target_label": "post_crosslink"}),
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        json.dumps({"success": True, "system": "TEST"}), encoding="utf-8"
+    )
+    (package / "cleanup_loop_audit.json").write_text(
+        json.dumps(
+            {
+                "accepted": False,
+                "pre_em_gro": "legacy_pre_em.gro",
+                "pre_em_qc": {
+                    "gro": "legacy_pre_em.gro",
+                    "accepted_geometry": True,
+                    "bond": {"fail_count": 0},
+                    "detect": {"piercing_count": 0},
+                },
+                "em_attempts": [{"input_gro": "legacy_pre_em.gro"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    clean = {
+        "bond": {"missing_param_count": 0, "fail_count": 0},
+        "angle": {"missing_params": 0, "fail_count": 0},
+        "detect": {"piercing_count": 0},
+        "planarity": {"failure_count": 0},
+    }
+    angle_failure = {
+        **clean,
+        "angle": {"missing_params": 0, "fail_count": 1},
+    }
+    validations = iter(
+        [
+            {
+                "accepted": False,
+                "geometry": angle_failure,
+                "wall": {"accepted": True},
+                "counterions": {"accepted": True, "expected_count": 0},
+                "connectivity": {"accepted": True},
+                "box": {"accepted": True},
+            },
+            {
+                "accepted": True,
+                "geometry": clean,
+                "wall": {"accepted": True},
+                "counterions": {"accepted": True, "expected_count": 0},
+                "connectivity": {"accepted": True},
+                "box": {"accepted": True},
+            },
+        ]
+    )
+    repair_inputs: list[str] = []
+
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_run_formal_make_dry_precleanup",
+        lambda *_args, **_kwargs: (
+            "formal.gro",
+            {"success": True, "reused_existing_output": True},
+        ),
+    )
+    monkeypatch.setattr(copolymer_cleanup, "_qc", lambda *_args, **_kwargs: clean)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_fresh_pre_em_validation",
+        lambda *_args, **_kwargs: next(validations),
+    )
+
+    def fake_repair(_workdir, start_gro, *_args, **_kwargs):
+        repair_inputs.append(start_gro)
+        (workdir / "repaired.gro").write_text(
+            "repaired\n0\n1 1 10\n", encoding="ascii"
+        )
+        return "repaired.gro", clean, [{"kind": "angle_repair"}]
+
+    monkeypatch.setattr(copolymer_cleanup, "_repair_to_pre_em_clean", fake_repair)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_restore_box_floor",
+        lambda _workdir, gro, *_args, **_kwargs: (gro, {"changed": False}),
+    )
+
+    def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
+        assert gro == "repaired.gro"
+        (workdir / "final.gro").write_text("final\n0\n1 1 10\n", encoding="ascii")
+        return "final.gro", {"lbfgs_ok": True, "maximum_force": 10.0}
+
+    monkeypatch.setattr(copolymer_cleanup, "_run_lbfgs", fake_lbfgs)
+
+    result = copolymer_cleanup.run_copolymer_cleanup(
+        package,
+        request_gpu=False,
+        target_box_height_nm=10.0,
+        resume_stage_actions={
+            "post_crosslink_lammps_cleanup": "reuse",
+            "pre_em_geometry_repair": "run_fresh_pre_em_qc",
+        },
+    )
+
+    assert result["accepted"] is True
+    assert repair_inputs == ["legacy_pre_em.gro"]
+    checkpoint = json.loads(
+        (package / "geometry_repair" / "iteration_000" / "completed_audit.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert checkpoint["completed"] is True
+    assert checkpoint["accepted"] is True
 
 
 def test_formal_make_dry_accepts_twelve_lammps_ranks(
