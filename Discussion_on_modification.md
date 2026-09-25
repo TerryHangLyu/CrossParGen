@@ -12568,3 +12568,19 @@ LAMMPS 会将 wall 势能在 cutoff 处平移到零；选择势能最低点作�
 墙附近 z-density、最大力和 cleanup 后几何对照；以及后续 GROMACS fixed-z EM
 与退火入口兼容性。最终平衡结构仍由正式 GROMACS 长程、多轮退火和最终 QC
 决定，不能用 LAMMPS soft 阶段结果替代。
+
+### 关于进一步减小 wall sigma 的讨论
+
+技术上可以减小 `wall/lj126` 的 sigma；若继续采用纯排斥截断，则
+`rc = 2^(1/6) * sigma` 也会按比例缩小。但 sigma 控制的是墙势的长度尺度和
+排斥核心，不等同于几何越界阈值。当前 XLK placement margin、Cl- placement
+margin 和 hard singularity guard 是独立策略；只改变 sigma 不会自动改变这些
+判定，机械地将所有阈值一起缩小则可能只是放行危险坐标。
+
+在固定 epsilon 下减小 sigma 还会使墙力在更靠近墙的位置才开始显著增大，形成
+更窄、更陡的排斥区。对于 1000 K、1 fs 的 LAMMPS soft 动力学，这可能增加原子
+单步进入高力区甚至越过墙面的数值风险，因此不能仅以“减少预检违规数”为目标
+选择 sigma。后续如测试 sigma，应至少比较 `1.0`, `0.9`, `0.8 A` 三档，并使
+cutoff 按 WCA 关系联动；验收指标包括最大墙力、最小墙距、Lost atoms、时间步
+稳定性、墙附近密度和转入 GROMACS 后的初始最大力。最终 sigma 应由预期的有效
+排斥距离和数值稳定性共同确定，而不是按当前结构的最小 z 距离追随调整。
