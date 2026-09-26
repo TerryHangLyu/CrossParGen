@@ -157,30 +157,29 @@ def test_bonded_geometry_topology_expands_per_chain_includes(tmp_path: Path) -> 
     assert bonds == [(1, 2), (3, 4)]
 
 
-def test_auto_gpu_runtime_failure_retries_once_on_cpu(
+def test_auto_gpu_runtime_failure_is_not_retried_on_cpu(
     tmp_path: Path, monkeypatch
 ) -> None:
     (tmp_path / "intermol").mkdir()
     launches: list[str | None] = []
-    returncodes = iter((17, 0))
     collected: dict[str, object] = {}
 
     def fake_launch(args, *, requested=None):
         del args
         launches.append(requested)
-        selected = "gpu" if requested is None else requested
-        return [f"lmp-{selected}"], {
-            "requested": "auto" if requested is None else requested,
-            "selected": selected,
+        assert requested is None
+        return ["lmp-gpu"], {
+            "requested": "auto",
+            "selected": "gpu",
             "accepted": True,
             "fallback_reason": None,
             "command_flags": [],
-            "mpi_ranks": 1 if selected == "gpu" else 8,
+            "mpi_ranks": 1,
         }
 
     def fake_run(command, cwd, log_path, env=None):
         del command, cwd, log_path, env
-        return next(returncodes)
+        return 17
 
     def fake_collect(args, command, plan, returncode, mode):
         del args
@@ -200,12 +199,12 @@ def test_auto_gpu_runtime_failure_retries_once_on_cpu(
     result = MODULE.run_lammps(args)
 
     assert result["success"] is True
-    assert launches == [None, "cpu"]
-    assert collected["returncode"] == 0
-    assert collected["plan"]["selected"] == "cpu"
+    assert launches == [None]
+    assert collected["returncode"] == 17
+    assert collected["plan"]["selected"] == "gpu"
     assert collected["plan"]["requested"] == "auto"
-    assert collected["plan"]["fallback_reason"] == "gpu_runtime_returncode_17"
-    assert [item["returncode"] for item in collected["plan"]["runtime_attempts"]] == [17, 0]
+    assert collected["plan"]["fallback_reason"] is None
+    assert [item["returncode"] for item in collected["plan"]["runtime_attempts"]] == [17]
 
 
 def test_lammps_stage_environment_removes_outer_openmp_binding(
@@ -350,7 +349,7 @@ def test_lammps_cpu_launch_honors_twelve_rank_request(monkeypatch) -> None:
     assert plan["cpu_affinity_plan"]["selected_cpu_ids"] == list(range(20, 32))
 
 
-def test_cpu_fallback_rejects_same_cuda_linked_lammps(monkeypatch) -> None:
+def test_explicit_cpu_launch_accepts_cuda_linked_lammps(monkeypatch) -> None:
     monkeypatch.setattr(
         MODULE,
         "probe_lammps_acceleration",
@@ -362,11 +361,20 @@ def test_cpu_fallback_rejects_same_cuda_linked_lammps(monkeypatch) -> None:
             "visible_gpu_count": 0,
         },
     )
+    monkeypatch.setattr(
+        AFFINITY,
+        "plan_lammps_cpu_affinity",
+        lambda ranks: {
+            "required": True,
+            "rank_count": ranks,
+            "selected_cpu_ids": list(range(ranks)),
+        },
+    )
     args = SimpleNamespace(
         lammps="/opt/cuda/bin/lmp",
         lammps_cpu=None,
         mpiexec="/opt/cuda/bin/mpiexec",
-        lammps_acceleration="auto",
+        lammps_acceleration="cpu",
         lammps_ranks=12,
         lammps_gpu_ranks=1,
         lammps_kokkos_threads=1,
@@ -374,8 +382,12 @@ def test_cpu_fallback_rejects_same_cuda_linked_lammps(monkeypatch) -> None:
         lammps_gpu_architecture="sm_89",
     )
 
-    with pytest.raises(RuntimeError, match="lammps_cpu_executable_links_cuda"):
-        MODULE._lammps_launch(args, requested="cpu")
+    command, plan = MODULE._lammps_launch(args)
+
+    assert plan["accepted"] is True
+    assert plan["selected"] == "cpu"
+    assert plan["command_flags"] == []
+    assert command[-3:] == ["/opt/cuda/bin/lmp", "-in", "soft_eq.input"]
 
 
 def test_threaded_kokkos_affinity_uses_one_rank_and_all_reserved_cores(
@@ -460,9 +472,8 @@ def test_runtime_rank_affinity_audit_rejects_single_cpu_collapse(monkeypatch) ->
     assert any("distinct CPUs" in failure for failure in audit["failures"])
 
 
-@pytest.mark.parametrize("initial_mode", ["gpu", "kokkos"])
-def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
-    tmp_path: Path, monkeypatch, initial_mode: str
+def test_explicit_cpu_uses_stage_local_cuda_mpi_isolation_environment(
+    tmp_path: Path, monkeypatch
 ) -> None:
     (tmp_path / "intermol").mkdir()
     launches: list[str | None] = []
@@ -472,23 +483,19 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
     def fake_launch(args, *, requested=None):
         assert args.lammps_ranks == 12
         launches.append(requested)
-        selected = initial_mode if requested is None else "cpu"
-        affinity = (
-            {
-                "required": True,
-                "rank_count": 12,
-                "selected_cpu_ids": list(range(20, 32)),
-            }
-            if selected == "cpu"
-            else None
-        )
-        return [f"lmp-{selected}"], {
-            "requested": "auto" if requested is None else requested,
-            "selected": selected,
+        assert requested is None
+        affinity = {
+            "required": True,
+            "rank_count": 12,
+            "selected_cpu_ids": list(range(20, 32)),
+        }
+        return ["lmp-cpu"], {
+            "requested": "cpu",
+            "selected": "cpu",
             "accepted": True,
             "fallback_reason": None,
             "command_flags": [],
-            "mpi_ranks": 1 if selected == "gpu" else args.lammps_ranks,
+            "mpi_ranks": args.lammps_ranks,
             "cpu_affinity_plan": affinity,
         }
 
@@ -502,8 +509,6 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
                 "affinity_dir": affinity_dir,
             }
         )
-        if affinity_plan is None:
-            return 17, {"accepted": True, "required": False}
         return 0, {
             "accepted": True,
             "required": True,
@@ -523,21 +528,35 @@ def test_auto_cpu_fallback_uses_stage_local_affinity_environment(
     monkeypatch.setenv("OMP_PLACES", "cores")
     args = SimpleNamespace(
         workdir=tmp_path,
-        lammps_acceleration="auto",
+        lammps_acceleration="cpu",
         lammps_ranks=12,
     )
 
     assert MODULE.run_lammps(args)["success"] is True
-    assert launches == [None, "cpu"]
-    cpu_attempt = observed[1]
+    assert launches == [None]
+    cpu_attempt = observed[0]
     assert cpu_attempt["env"]["OMP_NUM_THREADS"] == "1"
     assert "OMP_PROC_BIND" not in cpu_attempt["env"]
     assert "OMP_PLACES" not in cpu_attempt["env"]
+    assert cpu_attempt["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert cpu_attempt["env"]["OMPI_MCA_opal_cuda_support"] == "0"
+    assert cpu_attempt["env"]["OMPI_MCA_btl"] == "^smcuda"
+    assert cpu_attempt["env"]["UCX_TLS"] == "^cuda"
     assert cpu_attempt["env"]["CROSSPARGEN_LAMMPS_CPU_IDS"] == ",".join(
         str(cpu) for cpu in range(20, 32)
     )
     assert os.environ["OMP_PROC_BIND"] == "close"
     assert collected["plan"]["runtime_affinity_audit"]["accepted"] is True
+    runtime_attempt = collected["plan"]["runtime_attempts"][0]
+    assert runtime_attempt["cpu_isolation_policy"] == (
+        MODULE.CPU_LAMMPS_ISOLATION_POLICY_VERSION
+    )
+    assert runtime_attempt["stage_environment"] == {
+        "CUDA_VISIBLE_DEVICES": "",
+        "OMPI_MCA_opal_cuda_support": "0",
+        "OMPI_MCA_btl": "^smcuda",
+        "UCX_TLS": "^cuda",
+    }
 
 
 def test_explicit_cpu_run_rejects_failed_runtime_affinity(

@@ -7391,6 +7391,7 @@ def run_one_system(
         lammps_capabilities = probe_lammps_acceleration(
             acceleration_probe_executable,
             expected_gpu_architecture=lammps_gpu_architecture,
+            runtime_mode=lammps_acceleration,
         )
         lammps_acceleration_plan = select_lammps_acceleration(
             lammps_acceleration,
@@ -7409,6 +7410,7 @@ def run_one_system(
             cpu_capabilities = probe_lammps_acceleration(
                 resolved_lammps_cpu,
                 expected_gpu_architecture=lammps_gpu_architecture,
+                runtime_mode="cpu",
             )
             lammps_acceleration_plan = select_lammps_acceleration(
                 "cpu",
@@ -7422,6 +7424,12 @@ def run_one_system(
             lammps_acceleration_plan["fallback_reason"] = (
                 "primary_lammps_has_no_usable_gpu_path_using_configured_cpu_binary"
             )
+            if cpu_capabilities.get("cuda_linked") is True:
+                lammps_acceleration_plan["accepted"] = False
+                lammps_acceleration_plan["blocker"] = (
+                    "lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_"
+                    "cpu_only_executable"
+                )
         lammps_acceleration_plan["primary_lammps_executable"] = resolved_lammps
         lammps_acceleration_plan["cpu_fallback_executable"] = resolved_lammps_cpu
         runtime_tools["lammps_acceleration"] = lammps_acceleration_plan

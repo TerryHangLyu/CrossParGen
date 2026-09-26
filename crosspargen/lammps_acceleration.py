@@ -9,6 +9,24 @@ from typing import Any, Mapping
 
 
 ACCELERATION_MODES = ("auto", "cpu", "gpu", "kokkos")
+CPU_LAMMPS_ISOLATION_POLICY_VERSION = "cpu_lammps_cuda_isolation_v1"
+CPU_LAMMPS_ISOLATION_ENVIRONMENT = {
+    "CUDA_VISIBLE_DEVICES": "",
+    "OMPI_MCA_opal_cuda_support": "0",
+    "OMPI_MCA_btl": "^smcuda",
+    "UCX_TLS": "^cuda",
+}
+
+
+def cpu_lammps_environment(
+    environment: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build the stage-local environment for an explicitly CPU LAMMPS run."""
+
+    env = dict(environment if environment is not None else os.environ)
+    env.update(CPU_LAMMPS_ISOLATION_ENVIRONMENT)
+    env.pop("KOKKOS_DEVICE_ID", None)
+    return env
 
 
 def _normalize_cuda_architecture(value: str | None) -> str | None:
@@ -174,7 +192,13 @@ def probe_lammps_acceleration(
     nvidia_smi: str | None = None,
     environment: Mapping[str, str] | None = None,
     expected_gpu_architecture: str | None = None,
+    runtime_mode: str = "auto",
 ) -> dict[str, Any]:
+    if runtime_mode not in ACCELERATION_MODES:
+        raise ValueError(
+            f"Unknown LAMMPS probe mode {runtime_mode!r}; "
+            f"choose one of {', '.join(ACCELERATION_MODES)}"
+        )
     probe_env = environment if environment is not None else os.environ
     visible_devices = probe_env.get("CUDA_VISIBLE_DEVICES")
     visible_tokens = _visible_gpu_tokens(probe_env)
@@ -213,7 +237,16 @@ def probe_lammps_acceleration(
     else:
         gpu_runtime_safe = False
         gpu_safety_blocker = "lammps_executable_is_not_cuda_linked"
-    if linkage.get("cuda_linked") is True and not gpu_runtime_safe:
+    help_environment = (
+        cpu_lammps_environment(probe_env)
+        if runtime_mode == "cpu"
+        else dict(probe_env)
+    )
+    if (
+        runtime_mode != "cpu"
+        and linkage.get("cuda_linked") is True
+        and not gpu_runtime_safe
+    ):
         help_probe = {
             "command": [executable, "-h"],
             "returncode": None,
@@ -224,7 +257,9 @@ def probe_lammps_acceleration(
             ),
         }
     else:
-        help_probe = _run_probe([executable, "-h"], environment=environment)
+        help_probe = _run_probe(
+            [executable, "-h"], environment=help_environment
+        )
     capabilities = parse_lammps_help(help_probe["output"])
     kokkos_api = str(capabilities.get("kokkos_api") or "")
     capabilities.update(
@@ -247,6 +282,17 @@ def probe_lammps_acceleration(
             "expected_gpu_architecture": expected_architecture,
             "gpu_runtime_safe": gpu_runtime_safe,
             "gpu_safety_blocker": gpu_safety_blocker,
+            "probe_runtime_mode": runtime_mode,
+            "cpu_probe_isolation_policy": (
+                CPU_LAMMPS_ISOLATION_POLICY_VERSION
+                if runtime_mode == "cpu"
+                else None
+            ),
+            "cpu_probe_environment": (
+                dict(CPU_LAMMPS_ISOLATION_ENVIRONMENT)
+                if runtime_mode == "cpu"
+                else None
+            ),
         }
     )
     capabilities["gpu_soft_usable"] = bool(
@@ -298,6 +344,9 @@ def select_lammps_acceleration(
             fallback_reason = "no_visible_supported_lammps_soft_gpu_style"
 
     cpu_linkage_safe = capabilities.get("cuda_linked") is False
+    explicit_cpu_cuda_linked_allowed = bool(
+        requested == "cpu" and capabilities.get("cuda_linked") is True
+    )
     visible_gpu_count = int(capabilities.get("visible_gpu_count") or 0)
     gpu_rank_mapping_safe = bool(
         visible_gpu_count > 0 and gpu_ranks <= visible_gpu_count
@@ -306,7 +355,10 @@ def select_lammps_acceleration(
         kokkos_threads == 1 or capabilities.get("kokkos_host_openmp")
     )
     available = {
-        "cpu": bool(capabilities.get("soft_style") and cpu_linkage_safe),
+        "cpu": bool(
+            capabilities.get("soft_style")
+            and (cpu_linkage_safe or explicit_cpu_cuda_linked_allowed)
+        ),
         "gpu": bool(capabilities.get("gpu_soft_usable")),
         "kokkos": bool(
             capabilities.get("kokkos_soft_usable") and kokkos_threading_safe
@@ -333,7 +385,10 @@ def select_lammps_acceleration(
     blocker: str | None = None
     if not accepted:
         if selected == "cpu" and capabilities.get("cuda_linked") is True:
-            blocker = "lammps_cpu_executable_links_cuda"
+            blocker = (
+                "lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_"
+                "cpu_only_executable"
+            )
         elif selected in {"gpu", "kokkos"} and capabilities.get(
             "gpu_runtime_safe"
         ) is False:
@@ -367,6 +422,7 @@ def select_lammps_acceleration(
         "visible_gpu_count": visible_gpu_count,
         "gpu_rank_mapping_safe": gpu_rank_mapping_safe,
         "cpu_linkage_safe": cpu_linkage_safe,
+        "explicit_cpu_cuda_linked_allowed": explicit_cpu_cuda_linked_allowed,
         "gpu_id": gpu_id if selected in {"gpu", "kokkos"} else None,
         "capabilities": dict(capabilities),
         "blocker": blocker,

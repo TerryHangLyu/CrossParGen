@@ -2841,7 +2841,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--lammps-cpu-ranks",
         type=int,
         default=None,
-        help="MPI ranks for a CPU-only LAMMPS executable (default: 8).",
+        help="MPI ranks for explicit CPU LAMMPS execution (default: 8).",
     )
     dry2d_build.add_argument(
         "--lammps-gpu-ranks",
@@ -2878,8 +2878,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--lammps-cpu-command",
         default=None,
         help=(
-            "Separate CPU-only LAMMPS executable for CPU mode/fallback. "
-            "Executables linked to CUDA are rejected for CPU fallback."
+            "Optional CPU LAMMPS executable. Explicit CPU mode permits a "
+            "CUDA-linked MPI build under stage-local CUDA/MPI isolation; "
+            "auto selection requires a genuinely CPU-only executable."
         ),
     )
     dry2d_build.add_argument("--mpiexec-command", default=None)
@@ -2969,7 +2970,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bulk3d_build.add_argument(
         "--lammps-cpu-ranks", type=int, default=None,
-        help="MPI ranks for a CPU-only LAMMPS executable (default: 8).",
+        help="MPI ranks for explicit CPU LAMMPS execution (default: 8).",
     )
     bulk3d_build.add_argument(
         "--lammps-gpu-ranks", type=int, default=None,
@@ -2989,7 +2990,11 @@ def build_parser() -> argparse.ArgumentParser:
     bulk3d_build.add_argument("--lammps-command", default=None)
     bulk3d_build.add_argument(
         "--lammps-cpu-command", default=None,
-        help="Separate CPU-only LAMMPS executable for CPU mode/fallback.",
+        help=(
+            "Optional CPU LAMMPS executable. Explicit CPU mode permits a "
+            "CUDA-linked MPI build under stage-local CUDA/MPI isolation; "
+            "auto selection requires a genuinely CPU-only executable."
+        ),
     )
     bulk3d_build.add_argument("--mpiexec-command", default=None)
     bulk3d_build.add_argument(

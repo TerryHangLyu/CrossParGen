@@ -49,6 +49,9 @@ from crosspargen.fixed_z_box import (  # noqa: E402
 )
 from crosspargen.lammps_acceleration import (  # noqa: E402
     ACCELERATION_MODES,
+    CPU_LAMMPS_ISOLATION_ENVIRONMENT,
+    CPU_LAMMPS_ISOLATION_POLICY_VERSION,
+    cpu_lammps_environment,
     probe_lammps_acceleration,
     select_lammps_acceleration,
 )
@@ -737,6 +740,7 @@ def _lammps_launch(
         expected_gpu_architecture=getattr(
             args, "lammps_gpu_architecture", None
         ),
+        runtime_mode=requested_mode,
     )
     plan = select_lammps_acceleration(
         requested_mode,
@@ -753,10 +757,11 @@ def _lammps_launch(
     ):
         capabilities = probe_lammps_acceleration(
             str(cpu_executable),
-            environment=os.environ,
+            environment=cpu_lammps_environment(os.environ),
             expected_gpu_architecture=getattr(
                 args, "lammps_gpu_architecture", None
             ),
+            runtime_mode="cpu",
         )
         plan = select_lammps_acceleration(
             "cpu",
@@ -768,6 +773,12 @@ def _lammps_launch(
         )
         plan["requested"] = "auto"
         plan["fallback_reason"] = "gpu_preflight_rejected_use_cpu_only_lammps"
+        if capabilities.get("cuda_linked") is True:
+            plan["accepted"] = False
+            plan["blocker"] = (
+                "lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_"
+                "cpu_only_executable"
+            )
         executable = cpu_executable
     if not plan["accepted"]:
         raise RuntimeError(
@@ -777,6 +788,16 @@ def _lammps_launch(
     plan["cpu_fallback_executable"] = str(cpu_executable.resolve())
     plan["expected_gpu_architecture"] = getattr(
         args, "lammps_gpu_architecture", None
+    )
+    plan["cpu_isolation_policy"] = (
+        CPU_LAMMPS_ISOLATION_POLICY_VERSION
+        if plan["selected"] == "cpu"
+        else None
+    )
+    plan["cpu_isolation_environment"] = (
+        dict(CPU_LAMMPS_ISOLATION_ENVIRONMENT)
+        if plan["selected"] == "cpu"
+        else None
     )
     lammps_part = [str(executable), *plan["command_flags"], "-in", "soft_eq.input"]
     command = lammps_part
@@ -950,11 +971,11 @@ def run_lammps(args: argparse.Namespace) -> dict[str, Any]:
             affinity_dir=affinity_dir,
         )
         if plan["selected"] == "cpu":
-            # The CPU fallback is a distinct non-CUDA executable.  Hide every
-            # GPU as an additional belt-and-suspenders guard and never inherit
-            # the failed accelerator attempt's device selection.
-            env["CUDA_VISIBLE_DEVICES"] = ""
-            env.pop("KOKKOS_DEVICE_ID", None)
+            # CPU force styles are valid even when the MPI executable is linked
+            # to CUDA.  Keep that child process away from CUDA-aware Open MPI,
+            # UCX, and every GPU; the parent environment remains unchanged for
+            # later GROMACS GPU stages.
+            env = cpu_lammps_environment(env)
         returncode, affinity_audit = run_lammps_logged(
             command,
             intermol_dir,
@@ -970,6 +991,19 @@ def run_lammps(args: argparse.Namespace) -> dict[str, Any]:
                 "returncode": returncode,
                 "stdout": str(stdout_path),
                 "cpu_affinity": affinity_audit,
+                "cpu_isolation_policy": (
+                    CPU_LAMMPS_ISOLATION_POLICY_VERSION
+                    if plan["selected"] == "cpu"
+                    else None
+                ),
+                "stage_environment": (
+                    {
+                        key: env.get(key)
+                        for key in CPU_LAMMPS_ISOLATION_ENVIRONMENT
+                    }
+                    if plan["selected"] == "cpu"
+                    else None
+                ),
             }
         )
         write_json(
@@ -1000,24 +1034,10 @@ def run_lammps(args: argparse.Namespace) -> dict[str, Any]:
         label=f"initial_{acceleration_plan['selected']}",
         stdout_path=intermol_dir / "lammps.stdout",
     )
-    if (
-        rc != 0
-        and args.lammps_acceleration == "auto"
-        and acceleration_plan["selected"] in {"gpu", "kokkos"}
-    ):
-        failed_mode = acceleration_plan["selected"]
-        command, acceleration_plan = _lammps_launch(args, requested="cpu")
-        fallback_stdout = intermol_dir / "lammps_cpu_fallback.stdout"
-        rc, affinity_audit = execute_attempt(
-            command,
-            acceleration_plan,
-            label="cpu_fallback",
-            stdout_path=fallback_stdout,
-        )
-        acceleration_plan["requested"] = "auto"
-        acceleration_plan["fallback_reason"] = (
-            f"{failed_mode}_runtime_returncode_{attempts[0]['returncode']}"
-        )
+    # Never launch a second LAMMPS mode after a GPU/Kokkos process has entered
+    # the runtime and failed.  In particular, do not let many concurrent jobs
+    # immediately re-enter the NVIDIA driver through CUDA-aware MPI fallback.
+    # A fresh, explicitly requested CPU run is the only supported recovery.
     acceleration_plan["runtime_attempts"] = attempts
     acceleration_plan["runtime_affinity_audit"] = affinity_audit
     return _collect_lammps_output(
@@ -1494,8 +1514,9 @@ def main() -> int:
             else None
         ),
         help=(
-            "CPU-only LAMMPS executable used for CPU mode and automatic "
-            "fallback. It must not link libcuda or libcudart."
+            "Optional CPU LAMMPS executable. Explicit CPU mode permits a "
+            "CUDA-linked MPI build under stage-local CUDA/MPI isolation; "
+            "automatic selection requires a genuinely CPU-only executable."
         ),
     )
     parser.add_argument(

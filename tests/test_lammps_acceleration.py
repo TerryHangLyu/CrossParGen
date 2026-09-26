@@ -107,14 +107,37 @@ def test_explicit_gpu_request_fails_for_cpu_only_build() -> None:
     assert plan["blocker"] == "lammps_gpu_soft_not_available"
 
 
-def test_cpu_mode_rejects_cuda_linked_executable() -> None:
+def test_explicit_cpu_mode_accepts_cuda_linked_executable_without_gpu_flags() -> None:
     capabilities = parse_lammps_help(CPU_HELP)
     capabilities["cuda_linked"] = True
 
     plan = select_lammps_acceleration("cpu", capabilities, cpu_ranks=12)
 
+    assert plan["accepted"] is True
+    assert plan["selected"] == "cpu"
+    assert plan["mpi_ranks"] == 12
+    assert plan["command_flags"] == []
+    assert plan["explicit_cpu_cuda_linked_allowed"] is True
+
+
+def test_auto_mode_does_not_silently_use_cuda_linked_cpu_path() -> None:
+    capabilities = parse_lammps_help(CPU_HELP)
+    capabilities.update(
+        {
+            "cuda_linked": True,
+            "gpu_soft_usable": False,
+            "kokkos_soft_usable": False,
+        }
+    )
+
+    plan = select_lammps_acceleration("auto", capabilities, cpu_ranks=12)
+
     assert plan["accepted"] is False
-    assert plan["blocker"] == "lammps_cpu_executable_links_cuda"
+    assert plan["selected"] == "cpu"
+    assert plan["blocker"] == (
+        "lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_"
+        "cpu_only_executable"
+    )
 
 
 def test_gpu_ranks_cannot_exceed_visible_gpu_count() -> None:
@@ -230,6 +253,61 @@ def test_probe_rejects_missing_native_gpu_architecture(monkeypatch) -> None:
     assert plan["blocker"] == (
         "lammps_native_gpu_architecture_missing:required=sm_89,available=sm_50"
     )
+
+
+def test_explicit_cpu_probe_runs_help_with_cuda_isolation_despite_arch_mismatch(
+    monkeypatch,
+) -> None:
+    observed_environments: list[dict[str, str]] = []
+
+    def fake_probe(command, **kwargs):
+        observed_environments.append(dict(kwargs["environment"]))
+        return {
+            "command": list(command),
+            "returncode": 0,
+            "output": CPU_HELP,
+            "error": None,
+        }
+
+    monkeypatch.setattr(MODULE, "_run_probe", fake_probe)
+    monkeypatch.setattr(
+        MODULE,
+        "inspect_lammps_linkage",
+        lambda _executable: {
+            "cuda_linked": True,
+            "cuda_linked_libraries": ["libcuda.so.1"],
+            "lammps_shared_library": "/opt/lib/liblammps.so.0",
+        },
+    )
+    monkeypatch.setattr(
+        MODULE,
+        "inspect_cuda_architectures",
+        lambda *args, **kwargs: {
+            "cuobjdump_command": ["cuobjdump", "--list-elf"],
+            "cuobjdump_returncode": 0,
+            "cuobjdump_error": None,
+            "cuda_native_architectures": ["sm_50"],
+        },
+    )
+
+    capabilities = probe_lammps_acceleration(
+        "/opt/bin/lmp",
+        environment={"CUDA_VISIBLE_DEVICES": "0", "KOKKOS_DEVICE_ID": "0"},
+        expected_gpu_architecture="sm_89",
+        runtime_mode="cpu",
+    )
+    plan = select_lammps_acceleration("cpu", capabilities, cpu_ranks=12)
+
+    assert capabilities["gpu_runtime_safe"] is False
+    assert capabilities["soft_style"] is True
+    assert plan["accepted"] is True
+    assert len(observed_environments) == 1
+    probe_env = observed_environments[0]
+    assert probe_env["CUDA_VISIBLE_DEVICES"] == ""
+    assert probe_env["OMPI_MCA_opal_cuda_support"] == "0"
+    assert probe_env["OMPI_MCA_btl"] == "^smcuda"
+    assert probe_env["UCX_TLS"] == "^cuda"
+    assert "KOKKOS_DEVICE_ID" not in probe_env
 
 
 def test_probe_accepts_matching_native_gpu_architecture(monkeypatch) -> None:

@@ -221,10 +221,13 @@ crosspargen dry2d-build \
 ```
 
 `--lammps-acceleration auto` is the default. It prefers the LAMMPS GPU package,
-then KOKKOS-CUDA, and otherwise uses CPU. If an automatically selected GPU
-launch exits unsuccessfully, the formal soft stage is retried on CPU and both
-attempts are recorded. An explicit `gpu` or `kokkos` request is a hard gate and
-does not silently fall back:
+then KOKKOS-CUDA, and otherwise uses a statically verified CPU-only executable.
+An accelerator runtime failure is a hard stop: CrossParGen does not immediately
+start CPU MPI ranks after a failed CUDA initialization. Submit a fresh explicit
+CPU run instead. Explicit CPU mode may use a CUDA-linked MPI executable, but it
+adds no accelerator flags and applies child-only `CUDA_VISIBLE_DEVICES`, Open
+MPI, and UCX isolation; this does not alter the parent environment used by later
+GROMACS stages:
 
 ```bash
 crosspargen dry2d-build ... --lammps-acceleration gpu --lammps-gpu-id 0

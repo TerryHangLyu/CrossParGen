@@ -119,9 +119,12 @@ adaptive annealing, resume, and fallback stage. `--lammps-cpu-ranks N`
 controls one-rank-per-core CPU LAMMPS, `--lammps-gpu-ranks N` controls GPU MPI
 ranks (normally one per visible GPU), and `--lammps-kokkos-threads N` controls
 host OpenMP threads per Kokkos rank. The legacy `--lammps-ranks` spelling is
-an alias for CPU ranks only. CPU mode and fallback require an independently
-configured CPU-only executable via `--lammps-cpu-command`; a binary linked to
-CUDA is rejected. The historical `--annealing-ntomp` spelling remains an alias for
+an alias for CPU ranks only. Explicit CPU mode may use an MPI LAMMPS executable
+that is dynamically linked to CUDA, but launches it without accelerator flags
+and with stage-local CUDA/Open MPI/UCX isolation. `auto` mode does not silently
+choose that linked CPU path: use `--lammps-acceleration cpu` deliberately, or
+provide a genuinely CPU-only executable with `--lammps-cpu-command`. The
+historical `--annealing-ntomp` spelling remains an alias for
 `--gromacs-ntomp`; conflicting values are rejected. Requests larger than the
 current taskset/cpuset's distinct physical-core allocation fail before MD.
 Each build writes `runtime_resources.json` with requested/effective settings,
@@ -138,6 +141,12 @@ and candidate-repair soft runs. Formal cleanup writes
 `*_mpi_affinity_audit.json` without overwriting earlier attempts. A collapsed
 or out-of-reservation rank layout fails immediately instead of silently running
 on one CPU.
+
+Once a GPU or Kokkos LAMMPS process has started, a nonzero return code is a
+hard failure. CrossParGen never starts an immediate CPU retry in the same run;
+recovery requires a fresh explicit CPU submission. This prevents a group of
+concurrent jobs from re-entering a possibly unhealthy NVIDIA driver through
+CUDA-aware MPI immediately after accelerator initialization failures.
 
 `environment-gpu-nvidia.yml` remains an explicit expert-operated portable
 profile for exceptional hosts, but it is no longer an automatic fallback.
