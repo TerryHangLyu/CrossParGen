@@ -4,9 +4,14 @@ import json
 from pathlib import Path
 
 from crosspargen.dry2d_stage_resume import (
+    assess_legacy_geometry_candidate_identity,
     counterion_covalent_topology_semantic_sha256,
     completed_geometry_checkpoints,
+    evaluate_lammps_cleanup_resume,
+    gromacs_bond_graph_identity,
+    lammps_data_bond_graph_identity,
     lammps_topology_semantic_sha256,
+    sha256_file,
     write_geometry_checkpoint,
 )
 
@@ -91,6 +96,36 @@ def test_checkpoint_runtime_resources_do_not_enter_physical_identity(
     assert first["runtime_resources"] != second["runtime_resources"]
 
 
+def test_completed_checkpoint_rejects_mutated_topology_copy(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "geometry_repair"
+    input_gro = tmp_path / "input.gro"
+    output_gro = tmp_path / "output.gro"
+    topology = tmp_path / "topol.top"
+    input_gro.write_text("input\n0\n1 1 10\n", encoding="ascii")
+    output_gro.write_text("output\n0\n1 1 10\n", encoding="ascii")
+    _flat_topology(topology, [(1, 2), (2, 3)])
+    checkpoint = write_geometry_checkpoint(
+        root,
+        iteration=0,
+        input_gro=input_gro,
+        output_gro=output_gro,
+        topology=topology,
+        qc={"accepted": True},
+        accepted=True,
+        kind="geometry_repair_round",
+        physical_context={"wall_model": "same"},
+        runtime_resources={"lammps_ranks": 8},
+        previous_checkpoint_id=None,
+    )
+    assert completed_geometry_checkpoints(root)
+
+    checkpoint_topology = Path(checkpoint["topology"])
+    _flat_topology(checkpoint_topology, [(1, 3), (2, 3)])
+    assert completed_geometry_checkpoints(root) == []
+
+
 def test_lammps_hash_includes_ion_parameters_but_covalent_comparison_does_not(
     tmp_path: Path,
 ) -> None:
@@ -113,3 +148,122 @@ def test_lammps_hash_includes_ion_parameters_but_covalent_comparison_does_not(
     ions.write_text("[ atomtypes ]\nCL 17 35.45 -1 A 0.5 0.5\n", encoding="ascii")
 
     assert lammps_topology_semantic_sha256(output) != before
+
+
+def _flat_topology(path: Path, bonds: list[tuple[int, int]]) -> None:
+    path.write_text(
+        "[ moleculetype ]\nPOL 3\n[ atoms ]\n"
+        "1 C 1 POL C1 1 0 12\n"
+        "2 C 1 POL C2 2 0 12\n"
+        "3 C 1 POL C3 3 0 12\n"
+        "[ bonds ]\n"
+        + "".join(f"{a} {b} 1\n" for a, b in bonds)
+        + "[ system ]\ntest\n[ molecules ]\nPOL 1\n",
+        encoding="ascii",
+    )
+
+
+def _lammps_data(path: Path, bonds: list[tuple[int, int]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "LAMMPS data\n\n3 atoms\n2 bonds\n\n"
+        "Atoms # full\n\n"
+        "1 1 1 0 0 0 0\n2 1 1 0 1 0 0\n3 1 1 0 2 0 0\n\n"
+        "Bonds\n\n"
+        + "".join(f"{index} 1 {a} {b}\n" for index, (a, b) in enumerate(bonds, 1)),
+        encoding="ascii",
+    )
+
+
+def test_lammps_resume_rejects_mutable_formal_topology_as_legacy_identity(
+    tmp_path: Path,
+) -> None:
+    stage = tmp_path / "post_crosslink_product"
+    formal = stage / "make_dry_style_cleanup"
+    formal.mkdir(parents=True)
+    old_top = tmp_path / "old.top"
+    current_top = tmp_path / "current.top"
+    _flat_topology(old_top, [(1, 2), (2, 3)])
+    _flat_topology(current_top, [(1, 3), (2, 3)])
+    # Mutable staging was overwritten with the current topology after the old
+    # coordinates had completed.  It must not authenticate the old result.
+    (formal / "topol.top").write_bytes(current_top.read_bytes())
+    final_data = formal / "intermol" / "soft_min.lammps-data"
+    _lammps_data(final_data, [(1, 2), (2, 3)])
+    output = formal / "soft_min_z_centered.gro"
+    output.write_text("old output\n0\n1 1 1\n", encoding="ascii")
+    source_gro = tmp_path / "source.gro"
+    source_gro.write_text("source\n0\n1 1 1\n", encoding="ascii")
+    (formal / "lammps_stage_audit.json").write_text(
+        json.dumps(
+            {
+                "success": True,
+                "engine_health": {"passed": True},
+                "final_data": str(final_data),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (stage / "make_dry_precleanup_audit.json").write_text(
+        json.dumps(
+            {
+                "success": True,
+                "output_gro": str(output),
+                "source_hashes": {
+                    "gro_sha256": sha256_file(source_gro),
+                    "top_sha256": sha256_file(old_top),
+                },
+                "run_steps": 200000,
+                "target_box_height_nm": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assessment = evaluate_lammps_cleanup_resume(
+        stage,
+        source_gro=source_gro,
+        source_topology=current_top,
+        run_steps=200000,
+        target_box_height_nm=None,
+    )
+
+    assert assessment["status"] == "stale"
+    assert assessment["checks"]["source_topology_lammps_semantics"] is False
+    assert assessment["checks"]["completed_lammps_bond_graph_identity"] is False
+    assert assessment["topology_identity"]["formal_topology_bound_to_audit"] is False
+    assert gromacs_bond_graph_identity(current_top)["bond_graph_sha256"] != (
+        lammps_data_bond_graph_identity(final_data)["bond_graph_sha256"]
+    )
+
+
+def test_legacy_candidate_requires_matching_producer_bond_graph(
+    tmp_path: Path,
+) -> None:
+    workdir = tmp_path / "workdir"
+    repair_dir = workdir / "repair_round"
+    repair_dir.mkdir(parents=True)
+    candidate = repair_dir / "repaired.gro"
+    candidate.write_text("repaired\n0\n1 1 1\n", encoding="ascii")
+    topology = workdir / "topol.top"
+    _flat_topology(topology, [(1, 2), (2, 3)])
+    producer = repair_dir / "soft_min.lammps-data"
+    _lammps_data(producer, [(1, 2), (2, 3)])
+    cleanup = {
+        "pre_em_gro": str(candidate.relative_to(workdir)),
+        "pre_em_qc": {"gro": str(candidate.relative_to(workdir))},
+    }
+
+    matching = assess_legacy_geometry_candidate_identity(
+        workdir, cleanup, topology
+    )
+    assert matching["accepted"] is True
+
+    _lammps_data(producer, [(1, 3), (2, 3)])
+    mismatching = assess_legacy_geometry_candidate_identity(
+        workdir, cleanup, topology
+    )
+    assert mismatching["accepted"] is False
+    assert "candidate_current_topology_bond_graph_mismatch" in mismatching[
+        "failures"
+    ]

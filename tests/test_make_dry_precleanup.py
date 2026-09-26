@@ -174,6 +174,21 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
         }
 
     monkeypatch.setattr(copolymer_cleanup, "_run_formal_make_dry_precleanup", fake_formal)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "assess_legacy_geometry_candidate_identity",
+        lambda *_args, **_kwargs: {"accepted": True, "failures": []},
+    )
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "evaluate_lammps_cleanup_resume",
+        lambda *_args, **_kwargs: {
+            "checks": {
+                "source_topology_lammps_semantics": True,
+                "completed_lammps_bond_graph_identity": True,
+            }
+        },
+    )
     monkeypatch.setattr(copolymer_cleanup, "_qc", fake_qc)
     monkeypatch.setattr(
         copolymer_cleanup,
@@ -299,6 +314,11 @@ def test_legacy_pre_em_angle_failure_repairs_from_candidate_not_formal_start(
             "formal.gro",
             {"success": True, "reused_existing_output": True},
         ),
+    )
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "assess_legacy_geometry_candidate_identity",
+        lambda *_args, **_kwargs: {"accepted": True, "failures": []},
     )
     monkeypatch.setattr(copolymer_cleanup, "_qc", lambda *_args, **_kwargs: clean)
     monkeypatch.setattr(

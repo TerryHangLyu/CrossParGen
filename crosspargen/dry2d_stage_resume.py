@@ -16,13 +16,152 @@ from .gromacs_wall import (
     GROMACS_WALL_OVERLAY_FILENAME,
     LEGACY_GROMACS_WALL_OVERLAY_FILENAMES,
 )
+from .topology import parse_gromacs_system_topology
 
 
-STAGE_RESUME_CONTRACT_VERSION = "crosspargen_stage_resume_contract_v1"
-GEOMETRY_REPAIR_CHECKPOINT_VERSION = "crosspargen_geometry_repair_checkpoint_v1"
+STAGE_RESUME_CONTRACT_VERSION = "crosspargen_stage_resume_contract_v2"
+GEOMETRY_REPAIR_CHECKPOINT_VERSION = "crosspargen_geometry_repair_checkpoint_v2"
 COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v3"
 COUNTERION_CLEARANCE_ATTEMPTS_NM = (0.35, 0.30, 0.10, 0.001)
 COUNTERION_BASE_SEED = 5821
+
+
+def gromacs_bond_graph_identity(path: Path) -> dict[str, Any] | None:
+    """Return the global atom-index bond graph used by geometry checkpoints."""
+
+    if not path.is_file():
+        return None
+    atoms, bonds, parser = parse_gromacs_system_topology(path)
+    normalized = sorted((min(int(a), int(b)), max(int(a), int(b))) for a, b in bonds)
+    return {
+        "source": str(path),
+        "atom_count": len(atoms),
+        "bond_count": len(normalized),
+        "bond_graph_sha256": stable_sha256(normalized),
+        "parser": parser,
+    }
+
+
+def lammps_data_bond_graph_identity(path: Path) -> dict[str, Any] | None:
+    """Read atom IDs and bonds from a LAMMPS data checkpoint without coordinates."""
+
+    if not path.is_file():
+        return None
+    section = ""
+    atom_ids: set[int] = set()
+    bonds: set[tuple[int, int]] = set()
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        stripped = raw.split("#", 1)[0].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("Atoms"):
+            section = "atoms"
+            continue
+        if stripped == "Bonds":
+            section = "bonds"
+            continue
+        if stripped in {"Masses", "Velocities", "Angles", "Dihedrals", "Impropers"}:
+            section = stripped.lower()
+            continue
+        fields = stripped.split()
+        if not fields or not fields[0].lstrip("+-").isdigit():
+            continue
+        if section == "atoms" and len(fields) >= 2:
+            atom_ids.add(int(fields[0]))
+        elif section == "bonds" and len(fields) >= 4:
+            atom_i, atom_j = int(fields[-2]), int(fields[-1])
+            bonds.add((min(atom_i, atom_j), max(atom_i, atom_j)))
+    if not atom_ids or not bonds:
+        return None
+    normalized = sorted(bonds)
+    return {
+        "source": str(path),
+        "atom_count": len(atom_ids),
+        "bond_count": len(normalized),
+        "bond_graph_sha256": stable_sha256(normalized),
+    }
+
+
+def assess_legacy_geometry_candidate_identity(
+    workdir: Path,
+    prior_cleanup: dict[str, Any],
+    current_topology: Path,
+) -> dict[str, Any]:
+    """Bind a legacy pre-EM GRO to the LAMMPS bond graph that produced it.
+
+    Legacy cleanup audits did not store a topology hash beside every local
+    repair result.  When the corresponding LAMMPS data file survives, its
+    global atom-index bond graph is authoritative.  A coordinate checkpoint
+    may only be interpreted with a current topology carrying that same graph.
+    """
+
+    workdir = workdir.resolve()
+    candidate_name = str(prior_cleanup.get("pre_em_gro") or "")
+    candidate = (workdir / candidate_name).resolve() if candidate_name else None
+    pre_em_qc = prior_cleanup.get("pre_em_qc", {})
+    qc_gro_name = str(
+        pre_em_qc.get("gro")
+        or pre_em_qc.get("bond", {}).get("source_gro")
+        or ""
+    )
+    qc_gro = (workdir / qc_gro_name).resolve() if qc_gro_name else None
+    coordinate_lineage = bool(
+        candidate is not None
+        and candidate.is_relative_to(workdir)
+        and candidate.is_file()
+        and qc_gro is not None
+        and qc_gro.is_relative_to(workdir)
+        and qc_gro.is_file()
+        and sha256_file(candidate) == sha256_file(qc_gro)
+    )
+    producer_candidates: list[Path] = []
+    if qc_gro is not None:
+        producer_candidates.extend(
+            [
+                qc_gro.parent / "soft_min.lammps-data",
+                qc_gro.with_suffix(".lammps-data"),
+            ]
+        )
+    producer_data = next(
+        (path for path in producer_candidates if path.is_file()),
+        producer_candidates[0] if producer_candidates else workdir / ".missing_lammps_data",
+    )
+    producer_graph = lammps_data_bond_graph_identity(producer_data)
+    current_graph = gromacs_bond_graph_identity(current_topology)
+    graph_compatible = bool(
+        producer_graph
+        and current_graph
+        and producer_graph["atom_count"] == current_graph["atom_count"]
+        and producer_graph["bond_count"] == current_graph["bond_count"]
+        and producer_graph["bond_graph_sha256"]
+        == current_graph["bond_graph_sha256"]
+    )
+    accepted = bool(coordinate_lineage and graph_compatible)
+    failures: list[str] = []
+    if not coordinate_lineage:
+        failures.append("candidate_qc_coordinate_lineage")
+    if producer_graph is None:
+        failures.append("candidate_producer_lammps_bond_graph_missing")
+    elif not graph_compatible:
+        failures.append("candidate_current_topology_bond_graph_mismatch")
+    return {
+        "accepted": accepted,
+        "candidate": str(candidate) if candidate is not None else None,
+        "candidate_sha256": (
+            sha256_file(candidate) if candidate is not None and candidate.is_file() else None
+        ),
+        "qc_source_gro": str(qc_gro) if qc_gro is not None else None,
+        "qc_source_gro_sha256": (
+            sha256_file(qc_gro) if qc_gro is not None and qc_gro.is_file() else None
+        ),
+        "coordinate_lineage": coordinate_lineage,
+        "producer_lammps_data": str(producer_data),
+        "producer_bond_graph": producer_graph,
+        "current_topology": str(current_topology),
+        "current_bond_graph": current_graph,
+        "bond_graph_compatible": graph_compatible,
+        "failures": failures,
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -401,17 +540,54 @@ def evaluate_lammps_cleanup_resume(
     current_top_semantic = lammps_topology_semantic_sha256(source_topology)
     recorded = audit.get("source_hashes", {})
     formal_top = formal_dir / "topol.top"
+    recorded_top_hash = recorded.get("top_sha256")
+    recorded_semantic_hash = recorded.get("lammps_semantic_top_sha256")
+    current_top_hash = (
+        sha256_file(source_topology) if source_topology.is_file() else None
+    )
+    formal_top_hash = sha256_file(formal_top) if formal_top.is_file() else None
+    # A formal work directory is mutable staging space.  Its current topol.top
+    # must never authenticate an older LAMMPS result unless that exact file was
+    # bound into the older wrapper audit.  The former implementation accepted
+    # any currently staged formal topology whose semantics matched the current
+    # source; a later topology rebuild could therefore make an unrelated old
+    # coordinate checkpoint appear reusable.
+    formal_top_bound_to_audit = bool(
+        formal_top_hash
+        and recorded_top_hash
+        and formal_top_hash == recorded_top_hash
+    )
     topology_compatible = bool(
         source_topology.is_file()
         and (
-            recorded.get("top_sha256") == sha256_file(source_topology)
-            or recorded.get("lammps_semantic_top_sha256") == current_top_semantic
+            recorded_top_hash == current_top_hash
             or (
-                formal_top.is_file()
+                recorded_semantic_hash
+                and recorded_semantic_hash == current_top_semantic
+            )
+            or (
+                formal_top_bound_to_audit
                 and lammps_topology_semantic_sha256(formal_top)
                 == current_top_semantic
             )
         )
+    )
+    current_bond_graph = gromacs_bond_graph_identity(source_topology)
+    lammps_data_value = lammps_stage_audit.get("final_data")
+    lammps_data = (
+        Path(str(lammps_data_value)).expanduser()
+        if lammps_data_value
+        else formal_dir / "intermol" / "soft_min.lammps-data"
+    )
+    completed_bond_graph = lammps_data_bond_graph_identity(lammps_data)
+    bond_graph_required = completed_bond_graph is not None
+    bond_graph_compatible = bool(
+        current_bond_graph
+        and completed_bond_graph
+        and current_bond_graph["atom_count"] == completed_bond_graph["atom_count"]
+        and current_bond_graph["bond_count"] == completed_bond_graph["bond_count"]
+        and current_bond_graph["bond_graph_sha256"]
+        == completed_bond_graph["bond_graph_sha256"]
     )
     checks = {
         "audit_success": bool(audit.get("success")),
@@ -424,6 +600,9 @@ def evaluate_lammps_cleanup_resume(
             and recorded.get("gro_sha256") == sha256_file(source_gro)
         ),
         "source_topology_lammps_semantics": topology_compatible,
+        "completed_lammps_bond_graph_identity": bool(
+            not bond_graph_required or bond_graph_compatible
+        ),
         "run_steps": int(audit.get("run_steps", -1)) == int(run_steps),
         "target_box_height_nm": audit.get("target_box_height_nm")
         == target_box_height_nm,
@@ -447,7 +626,7 @@ def evaluate_lammps_cleanup_resume(
     }
     reusable = all(checks.values())
     exact_semantic_record = bool(
-        recorded.get("lammps_semantic_top_sha256") == current_top_semantic
+        recorded_semantic_hash == current_top_semantic
         and audit.get("output_gro_sha256")
         and output.is_file()
         and audit.get("output_gro_sha256") == sha256_file(output)
@@ -471,6 +650,17 @@ def evaluate_lammps_cleanup_resume(
         "checks": checks,
         "failures": [name for name, passed in checks.items() if not passed],
         "current_lammps_semantic_top_sha256": current_top_semantic,
+        "topology_identity": {
+            "recorded_topology_sha256": recorded_top_hash,
+            "recorded_lammps_semantic_sha256": recorded_semantic_hash,
+            "current_topology_sha256": current_top_hash,
+            "formal_topology_sha256": formal_top_hash,
+            "formal_topology_bound_to_audit": formal_top_bound_to_audit,
+            "current_bond_graph": current_bond_graph,
+            "completed_lammps_bond_graph": completed_bond_graph,
+            "completed_lammps_bond_graph_required": bond_graph_required,
+            "completed_lammps_bond_graph_compatible": bond_graph_compatible,
+        },
         "resource_metadata_excluded_from_physical_identity": [
             "lammps_ranks",
             "lammps_gpu_id",
@@ -497,10 +687,25 @@ def completed_geometry_checkpoints(root: Path) -> list[dict[str, Any]]:
             continue
         audit = read_json(audit_path)
         output = Path(str(audit.get("output_gro") or ""))
+        topology = Path(str(audit.get("topology") or ""))
+        topology_graph = gromacs_bond_graph_identity(topology)
+        recorded_graph = audit.get("topology_bond_graph")
         if (
-            audit.get("completed")
+            audit.get("version") == GEOMETRY_REPAIR_CHECKPOINT_VERSION
+            and audit.get("completed")
             and output.is_file()
             and audit.get("output_gro_sha256") == sha256_file(output)
+            and topology.is_file()
+            and audit.get("topology_sha256") == sha256_file(topology)
+            and audit.get("lammps_topology_semantic_sha256")
+            == lammps_topology_semantic_sha256(topology)
+            and isinstance(recorded_graph, dict)
+            and recorded_graph.get("atom_count")
+            == (topology_graph or {}).get("atom_count")
+            and recorded_graph.get("bond_count")
+            == (topology_graph or {}).get("bond_count")
+            and recorded_graph.get("bond_graph_sha256")
+            == (topology_graph or {}).get("bond_graph_sha256")
         ):
             rows.append(audit)
     return rows
@@ -528,6 +733,13 @@ def write_geometry_checkpoint(
     input_copy.write_bytes(input_gro.read_bytes())
     output_copy.write_bytes(output_gro.read_bytes())
     topology_copy.write_bytes(topology.read_bytes())
+    topology_graph = gromacs_bond_graph_identity(topology_copy) or {
+        "source": str(topology_copy),
+        "atom_count": None,
+        "bond_count": None,
+        "bond_graph_sha256": None,
+        "parser": None,
+    }
     checkpoint_id = stable_sha256(
         {
             "iteration": iteration,
@@ -555,6 +767,7 @@ def write_geometry_checkpoint(
         "lammps_topology_semantic_sha256": lammps_topology_semantic_sha256(
             topology_copy
         ),
+        "topology_bond_graph": topology_graph,
         "physical_context": physical_context,
         "physical_context_sha256": stable_sha256(physical_context),
         "runtime_resources": runtime_resources,

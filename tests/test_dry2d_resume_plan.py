@@ -425,7 +425,7 @@ def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
 
 
 def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     package = tmp_path / "system091" / "package"
     packing_dir = package / "uncrosslinked_dry_membrane"
@@ -650,6 +650,18 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
         ),
         encoding="utf-8",
     )
+    identity_ok = {"value": True}
+    monkeypatch.setattr(
+        "crosspargen.dry2d_resume.assess_legacy_geometry_candidate_identity",
+        lambda *_args, **_kwargs: {
+            "accepted": identity_ok["value"],
+            "failures": (
+                []
+                if identity_ok["value"]
+                else ["candidate_current_topology_bond_graph_mismatch"]
+            ),
+        },
+    )
 
     plan = build_dry2d_resume_plan(
         package,
@@ -715,6 +727,37 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     assert downstream_lammps["status"] == "superseded_pending_validation"
     assert downstream_lammps["action"] == "validate_downstream_checkpoint"
     assert "post_crosslink_lammps_cleanup" not in downstream_plan["reuse_stages"]
+
+    identity_ok["value"] = False
+    mismatched_plan = build_dry2d_resume_plan(
+        package,
+        expected_target_fingerprint=target_fingerprint,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+        expected_counterions=0,
+    )
+    assert mismatched_plan["selected_resume_boundary"] == (
+        "post_crosslink_lammps_cleanup"
+    )
+    mismatched_pre_em = next(
+        row
+        for row in mismatched_plan["stages"]
+        if row["stage"] == "pre_em_geometry_repair"
+    )
+    assert mismatched_pre_em["status"] == "stale"
+    assert "legacy_candidate_topology_coordinate_mapping_unproven" in (
+        mismatched_pre_em["reasons"]
+    )
 
     topology_audit_path = package / "copolymer_topology_audit.json"
     topology_audit = json.loads(topology_audit_path.read_text(encoding="utf-8"))

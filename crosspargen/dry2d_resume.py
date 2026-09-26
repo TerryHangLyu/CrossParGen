@@ -16,9 +16,11 @@ from .gromacs_topology_bundle import (
 from .gromacs_wall import inspect_gromacs_wall_contract
 from .dry2d_stage_resume import (
     COUNTERION_INSERTION_POLICY_VERSION,
+    assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
     evaluate_counterion_resume,
     evaluate_lammps_cleanup_resume,
+    gromacs_bond_graph_identity,
     lammps_topology_semantic_sha256,
     stage_action,
 )
@@ -30,8 +32,8 @@ from .fixed_z_box import (
 )
 
 
-RESUME_PLAN_SCHEMA_VERSION = 3
-RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v3"
+RESUME_PLAN_SCHEMA_VERSION = 4
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v4"
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _VALID_REUSE_STATES = {"valid", "migrated_valid"}
@@ -725,13 +727,23 @@ def build_dry2d_resume_plan(
             if isinstance(row, dict)
         },
     }
-    legacy_candidate = bool(
+    legacy_candidate_evidence = bool(
         cleanup_loop_path.is_file()
         and pre_em_path.is_file()
         and pre_em_path.resolve().is_relative_to(cleanup_workdir.resolve())
         and prior_name_in_references(pre_em_name, pre_em_references)
         and pre_em_qc.get("accepted_geometry") is True
-        and not pre_em_clean
+    )
+    legacy_candidate_identity = assess_legacy_geometry_candidate_identity(
+        cleanup_workdir,
+        cleanup_loop,
+        counterion_top,
+    )
+    legacy_candidate_mapping_proven = bool(
+        legacy_candidate_evidence and legacy_candidate_identity["accepted"]
+    )
+    legacy_candidate = bool(
+        legacy_candidate_mapping_proven and not pre_em_clean
     )
     checkpoint_context = {
         "pbc_dimensions": (
@@ -756,6 +768,11 @@ def build_dry2d_resume_plan(
         "topology_lammps_semantic_sha256": (
             lammps_topology_semantic_sha256(counterion_top)
         ),
+        "topology_bond_graph_sha256": (
+            (gromacs_bond_graph_identity(counterion_top) or {}).get(
+                "bond_graph_sha256"
+            )
+        ),
     }
     compatible_checkpoints = [
         row
@@ -764,7 +781,7 @@ def build_dry2d_resume_plan(
     ]
     if compatible_checkpoints and not pre_em_clean:
         pre_em_status = "resumable"
-    elif pre_em_path.is_file() and pre_em_clean:
+    elif pre_em_path.is_file() and pre_em_clean and legacy_candidate_mapping_proven:
         pre_em_status = "valid"
     elif legacy_candidate:
         pre_em_status = "migrated_pending_validation"
@@ -775,22 +792,26 @@ def build_dry2d_resume_plan(
     pre_em = {
         "stage": "pre_em_geometry_repair",
         "status": pre_em_status,
-        "reusable": bool(pre_em_path.is_file() and pre_em_clean),
+        "reusable": pre_em_status == "valid",
         "audit": str(cleanup_loop_path),
         "artifact": str(pre_em_path),
         "artifact_sha256": sha256_file(pre_em_path) if pre_em_path.is_file() else None,
         "candidate_sha256": sha256_file(pre_em_path) if legacy_candidate else None,
         "candidate_source_verified": legacy_candidate,
+        "legacy_candidate_evidence": legacy_candidate_evidence,
+        "topology_coordinate_mapping": legacy_candidate_identity,
         "compatible_geometry_checkpoint": (
             compatible_checkpoints[-1] if compatible_checkpoints else None
         ),
         "reasons": (
             []
-            if pre_em_path.is_file() and pre_em_clean
+            if pre_em_path.is_file() and pre_em_clean and legacy_candidate_mapping_proven
             else ["resume_from_last_completed_geometry_repair_iteration"]
             if compatible_checkpoints
             else ["legacy_pre_em_candidate_requires_current_full_qc"]
             if legacy_candidate
+            else ["legacy_candidate_topology_coordinate_mapping_unproven"]
+            if legacy_candidate_evidence and not legacy_candidate_mapping_proven
             else ["pre_em_geometry_not_revalidated_clean"]
         ),
     }

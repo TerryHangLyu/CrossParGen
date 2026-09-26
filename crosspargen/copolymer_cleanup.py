@@ -21,8 +21,11 @@ from .fixed_z_box import (
 )
 from .gromacs_wall import GROMACS_DRY2D_WALL_POLICY_VERSION
 from .dry2d_stage_resume import (
+    assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
     evaluate_lammps_cleanup_resume,
+    gromacs_bond_graph_identity,
+    lammps_data_bond_graph_identity,
     lammps_topology_semantic_sha256,
     write_geometry_checkpoint,
 )
@@ -102,6 +105,12 @@ def _run_formal_make_dry_precleanup(
         "top_sha256": _sha256(source_top),
         "lammps_semantic_top_sha256": _lammps_topology_semantic_sha256(source_top),
     }
+    source_bond_graph = gromacs_bond_graph_identity(source_top)
+    source_hashes["bond_graph_sha256"] = (
+        source_bond_graph.get("bond_graph_sha256")
+        if source_bond_graph is not None
+        else None
+    )
     formal_dir = package_dir / "make_dry_style_cleanup"
     formal_dir.mkdir(parents=True, exist_ok=True)
     wrapper_audit_path = package_dir / "make_dry_precleanup_audit.json"
@@ -197,6 +206,28 @@ def _run_formal_make_dry_precleanup(
         raise RuntimeError(
             "Formal make_dry audits did not pass the requested acceleration gate"
         )
+    final_data_value = lammps_audit.get("final_data")
+    final_data = (
+        Path(str(final_data_value)).expanduser()
+        if final_data_value
+        else formal_dir / "intermol" / "soft_min.lammps-data"
+    )
+    completed_bond_graph = lammps_data_bond_graph_identity(final_data)
+    if (
+        source_bond_graph is not None
+        and completed_bond_graph is not None
+        and (
+            source_bond_graph["atom_count"] != completed_bond_graph["atom_count"]
+            or source_bond_graph["bond_count"] != completed_bond_graph["bond_count"]
+            or source_bond_graph["bond_graph_sha256"]
+            != completed_bond_graph["bond_graph_sha256"]
+        )
+    ):
+        raise RuntimeError(
+            "Formal make_dry LAMMPS atom-index bond graph does not match the "
+            "source GROMACS topology; refusing to publish a coordinate/topology "
+            "mismatch"
+        )
 
     output_name = "make_dry_soft_min_z_centered.gro"
     shutil.copy2(centered, workdir / output_name)
@@ -208,6 +239,8 @@ def _run_formal_make_dry_precleanup(
         "source_gro": str(source_gro),
         "source_top": str(source_top),
         "source_hashes": source_hashes,
+        "source_bond_graph": source_bond_graph,
+        "completed_lammps_bond_graph": completed_bond_graph,
         "gromacs_wall_policy_version": (
             GROMACS_DRY2D_WALL_POLICY_VERSION
             if target_box_height_nm is not None
@@ -945,6 +978,9 @@ def run_copolymer_cleanup(
         "topology_lammps_semantic_sha256": _lammps_topology_semantic_sha256(
             workdir / "topol.top"
         ),
+        "topology_bond_graph_sha256": (
+            gromacs_bond_graph_identity(workdir / "topol.top") or {}
+        ).get("bond_graph_sha256"),
     }
     completed_checkpoints = [
         row
@@ -978,7 +1014,7 @@ def run_copolymer_cleanup(
             if isinstance(row, dict)
         },
     }
-    legacy_candidate_evidence = bool(
+    legacy_candidate_evidence_unbound = bool(
         prior_pre_em_path is not None
         and prior_pre_em_path.is_relative_to(workdir.resolve())
         and prior_pre_em_path.is_file()
@@ -991,6 +1027,15 @@ def run_copolymer_cleanup(
             prior_cleanup.get("pre_em_qc", {}).get("accepted_geometry") is True
             or _core_geometry_accepted(prior_cleanup.get("pre_em_qc"))
         )
+    )
+    legacy_candidate_identity = assess_legacy_geometry_candidate_identity(
+        workdir,
+        prior_cleanup,
+        workdir / "topol.top",
+    )
+    legacy_candidate_evidence = bool(
+        legacy_candidate_evidence_unbound
+        and legacy_candidate_identity["accepted"]
     )
     planned_post_lammps_action = (resume_stage_actions or {}).get(
         "post_crosslink_lammps_cleanup"
@@ -1031,6 +1076,24 @@ def run_copolymer_cleanup(
                 "was superseded by downstream validation but the referenced "
                 "candidate cannot be proven at execution time"
             )
+        supersession_assessment = evaluate_lammps_cleanup_resume(
+            package_dir,
+            source_gro=workdir / "conf.gro",
+            source_topology=workdir / "topol.top",
+            run_steps=MAKE_DRY_RUN_STEPS,
+            target_box_height_nm=target_box_height_nm,
+        )
+        supersession_checks = supersession_assessment.get("checks", {})
+        if not (
+            supersession_checks.get("source_topology_lammps_semantics")
+            and supersession_checks.get("completed_lammps_bond_graph_identity")
+        ):
+            raise RuntimeError(
+                "topology_coordinate_mapping_unproven: the downstream geometry "
+                "candidate belongs to a different or unaudited atom-index bond "
+                "graph; refusing to run fresh QC or geometry repair against the "
+                "current topology"
+            )
         formal_start_gro = resume_candidate_name
         formal_make_dry = {
             "created_at": utc_timestamp(),
@@ -1047,6 +1110,8 @@ def run_copolymer_cleanup(
                 workdir / resume_candidate_name
             ),
             "source_cleanup_loop_audit": str(prior_cleanup_path),
+            "topology_coordinate_mapping_assessment": supersession_assessment,
+            "legacy_candidate_identity": legacy_candidate_identity,
         }
     else:
         formal_start_gro, formal_make_dry = _run_formal_make_dry_precleanup(

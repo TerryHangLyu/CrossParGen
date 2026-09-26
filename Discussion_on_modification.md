@@ -12758,3 +12758,26 @@ angle、piercing、wall、原子/拓扑组成、counterion、盒高和交联连�
 边界推进到 `pre_em_geometry_repair`。executor 在任何正式 LAMMPS 启动前重新执行完整
 QC；通过则直接进入 GROMACS，不通过则从候选继续局部修复。topology 语义、墙模型、
 盒高、步数、engine health 或输出完整性任一不匹配时不适用这个例外。
+
+## 2026-09-27: 旧几何检查点与原子索引键图强绑定
+
+四套旧 dry2d 目录再次恢复时，旧 `cleanup_pre_em_box_restored.gro` 被当前重新生成的
+交联 topology 解释，fresh QC 因而报告数百条异常长交联键并启动不必要的局部 LAMMPS
+修复。键长检查本身始终使用最小镜像距离；错误发生在检查之前：旧坐标和新 topology
+具有相同原子数，却不具有相同的原子索引—键连接关系。
+
+根因是 `make_dry_style_cleanup/topol.top` 属于可变 staging 文件。旧 wrapper audit
+记录的 topology 已被后续运行覆盖，而 resume validator 曾允许“当前 staging topology
+与当前发布 topology 语义相同”替旧坐标证明身份。这样会把不属于当前键图的旧 LAMMPS
+坐标误判为可重新验证候选。
+
+恢复合同现在额外比较全局 atom-index bond graph。旧局部修复候选必须同时满足：候选
+GRO 与旧 QC 输入逐字节一致、相邻 `soft_min.lammps-data` 可解析、该 LAMMPS data 的
+原子数/键数/规范化键对 SHA256 与当前 GROMACS topology 完全一致。可变 staging
+topology 只有在其文件 SHA256 等于旧 audit 记录值时才能参与旧结果认证。任何不匹配
+在 fresh geometry QC 之前 fail closed，不会再把拓扑错配伪装成几何坏键。
+
+新版事务几何 checkpoint 同时保存独立 topology 副本的文件哈希、LAMMPS 物理语义和
+键图身份；恢复时重新计算三者，旧版本 checkpoint 或被修改的 topology 副本均不复用。
+正式 LAMMPS 输出发布时也记录 GROMACS 输入键图和 LAMMPS data 输出键图，并在两者
+同时可用但不一致时拒绝发布。最小镜像几何 QC 算法没有改变。
