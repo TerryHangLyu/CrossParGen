@@ -56,6 +56,7 @@ from crosspargen.lammps_mpi_affinity import (  # noqa: E402
     AFFINITY_AUDIT_TIMEOUT_S as LAMMPS_AFFINITY_AUDIT_TIMEOUT_S,
     AFFINITY_FAILURE_RETURN_CODE as LAMMPS_AFFINITY_FAILURE_RETURN_CODE,
     build_lammps_cpu_mpi_command,
+    build_lammps_kokkos_threaded_command,
     lammps_stage_environment,
     physical_core_key as _physical_core_key,
     plan_lammps_cpu_affinity,
@@ -723,23 +724,70 @@ def _lammps_launch(
     *,
     requested: str | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
-    nvidia_smi = os.environ.get("CROSSPARGEN_NVIDIA_SMI") or shutil.which("nvidia-smi")
+    requested_mode = requested or args.lammps_acceleration
+    cpu_executable = Path(
+        getattr(args, "lammps_cpu", None)
+        or os.environ.get("CROSSPARGEN_LAMMPS_CPU", "")
+        or args.lammps
+    )
+    executable = cpu_executable if requested_mode == "cpu" else Path(args.lammps)
     capabilities = probe_lammps_acceleration(
-        str(args.lammps), nvidia_smi=nvidia_smi
+        str(executable),
+        environment=os.environ,
+        expected_gpu_architecture=getattr(
+            args, "lammps_gpu_architecture", None
+        ),
     )
     plan = select_lammps_acceleration(
-        requested or args.lammps_acceleration,
+        requested_mode,
         capabilities,
         cpu_ranks=args.lammps_ranks,
+        gpu_ranks=getattr(args, "lammps_gpu_ranks", 1),
+        kokkos_threads=getattr(args, "lammps_kokkos_threads", 1),
         gpu_id=args.lammps_gpu_id,
     )
+    if (
+        requested_mode == "auto"
+        and plan["selected"] == "cpu"
+        and Path(executable) != cpu_executable
+    ):
+        capabilities = probe_lammps_acceleration(
+            str(cpu_executable),
+            environment=os.environ,
+            expected_gpu_architecture=getattr(
+                args, "lammps_gpu_architecture", None
+            ),
+        )
+        plan = select_lammps_acceleration(
+            "cpu",
+            capabilities,
+            cpu_ranks=args.lammps_ranks,
+            gpu_ranks=getattr(args, "lammps_gpu_ranks", 1),
+            kokkos_threads=getattr(args, "lammps_kokkos_threads", 1),
+            gpu_id=args.lammps_gpu_id,
+        )
+        plan["requested"] = "auto"
+        plan["fallback_reason"] = "gpu_preflight_rejected_use_cpu_only_lammps"
+        executable = cpu_executable
     if not plan["accepted"]:
         raise RuntimeError(
             f"Requested LAMMPS acceleration is unavailable: {plan['blocker']}"
         )
-    lammps_part = [str(args.lammps), *plan["command_flags"], "-in", "soft_eq.input"]
+    plan["lammps_executable"] = str(executable.resolve())
+    plan["cpu_fallback_executable"] = str(cpu_executable.resolve())
+    plan["expected_gpu_architecture"] = getattr(
+        args, "lammps_gpu_architecture", None
+    )
+    lammps_part = [str(executable), *plan["command_flags"], "-in", "soft_eq.input"]
     command = lammps_part
-    if plan["mpi_ranks"] > 1:
+    if plan["selected"] == "kokkos" and plan["kokkos_threads"] > 1:
+        command, affinity_plan = build_lammps_kokkos_threaded_command(
+            str(args.mpiexec),
+            int(plan["kokkos_threads"]),
+            lammps_part,
+        )
+        plan["cpu_affinity_plan"] = affinity_plan
+    elif plan["mpi_ranks"] > 1:
         if plan["selected"] == "cpu":
             command, affinity_plan = build_lammps_cpu_mpi_command(
                 str(args.mpiexec),
@@ -901,6 +949,12 @@ def run_lammps(args: argparse.Namespace) -> dict[str, Any]:
             affinity_plan=affinity_plan,
             affinity_dir=affinity_dir,
         )
+        if plan["selected"] == "cpu":
+            # The CPU fallback is a distinct non-CUDA executable.  Hide every
+            # GPU as an additional belt-and-suspenders guard and never inherit
+            # the failed accelerator attempt's device selection.
+            env["CUDA_VISIBLE_DEVICES"] = ""
+            env.pop("KOKKOS_DEVICE_ID", None)
         returncode, affinity_audit = run_lammps_logged(
             command,
             intermol_dir,
@@ -1432,10 +1486,38 @@ def main() -> int:
         default=Path(shutil.which("lmp") or "lmp"),
     )
     parser.add_argument(
+        "--lammps-cpu",
+        type=Path,
+        default=(
+            Path(os.environ["CROSSPARGEN_LAMMPS_CPU"])
+            if os.environ.get("CROSSPARGEN_LAMMPS_CPU")
+            else None
+        ),
+        help=(
+            "CPU-only LAMMPS executable used for CPU mode and automatic "
+            "fallback. It must not link libcuda or libcudart."
+        ),
+    )
+    parser.add_argument(
         "--mpiexec", type=Path,
         default=Path(shutil.which("mpiexec") or "mpiexec"),
     )
     parser.add_argument("--lammps-ranks", type=int, default=8)
+    parser.add_argument(
+        "--lammps-gpu-ranks",
+        type=int,
+        default=1,
+        help="MPI ranks for GPU/Kokkos mode (default: one rank per visible GPU).",
+    )
+    parser.add_argument(
+        "--lammps-kokkos-threads",
+        type=int,
+        default=1,
+        help=(
+            "OpenMP host threads for one Kokkos GPU rank. Values above one "
+            "require a CUDA+OpenMP Kokkos build."
+        ),
+    )
     parser.add_argument(
         "--lammps-acceleration",
         choices=ACCELERATION_MODES,
@@ -1443,6 +1525,14 @@ def main() -> int:
         help="Select CPU, GPU-package, KOKKOS-CUDA, or capability-driven auto mode.",
     )
     parser.add_argument("--lammps-gpu-id", type=int, default=0)
+    parser.add_argument(
+        "--lammps-gpu-architecture",
+        default=os.environ.get("CROSSPARGEN_GPU_ARCH"),
+        help=(
+            "Required native CUDA architecture such as sm_89. GPU execution "
+            "is rejected unless cuobjdump finds this native cubin."
+        ),
+    )
     parser.add_argument("--run-steps", type=int, default=200000)
     parser.add_argument(
         "--fixed-box-height-nm",

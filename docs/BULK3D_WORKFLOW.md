@@ -32,7 +32,10 @@ crosspargen bulk3d-build \
   --box-nm 12.0 12.0 12.0 \
   --candidate-count 1 \
   --gromacs-ntomp 12 \
-  --lammps-ranks 12 \
+  --lammps-cpu-ranks 12 \
+  --lammps-gpu-ranks 1 \
+  --lammps-kokkos-threads 1 \
+  --lammps-gpu-architecture sm_89 \
   --execute-topology \
   --execute-cleanup \
   --execute-formal-annealing
@@ -48,8 +51,10 @@ stored by `copolymer-input`. Explicit values that conflict with the stored
 target contract are rejected.
 
 `--gromacs-ntomp` controls every GROMACS stage as one thread-MPI rank with the
-requested OpenMP thread count. `--lammps-ranks` independently controls all
-multi-rank bulk cleanup and soft-NPT LAMMPS stages. CrossParGen validates both
+requested OpenMP thread count. `--lammps-cpu-ranks` independently controls
+CPU-only bulk cleanup ranks; `--lammps-gpu-ranks` and
+`--lammps-kokkos-threads` describe the GPU path without overloading that CPU
+count. The legacy `--lammps-ranks` option aliases CPU ranks only. CrossParGen validates these
 against the current process affinity and records them in
 `package/runtime_resources.json`; these runtime settings are not part of the
 portable chemistry package or its chemical fingerprint.

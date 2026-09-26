@@ -103,7 +103,11 @@ longer needs a sibling `Algorithms_for_building_2D_membrane` directory.
 `dry2d-build` automatically resolves `gmx` from the active environment and
 `lmp`/`mpiexec` from the managed `crosspargen-lammps` sidecar. Its default
 `--lammps-acceleration auto` mode selects `soft/gpu`, `soft/kk`, or CPU from
-the executable's reported capabilities and visible hardware. Explicit
+the executable's reported capabilities and the externally assigned
+`CUDA_VISIBLE_DEVICES`. Production preflight never invokes `nvidia-smi`.
+GPU execution additionally requires `--lammps-gpu-architecture` (or
+`CROSSPARGEN_GPU_ARCH`) and a matching native cubin found by static
+`cuobjdump` inspection. Explicit
 `--lammps-acceleration cpu|gpu|kokkos`, `--gmx-command`, `--lammps-command`,
 and `--mpiexec-command` remain available as expert overrides. See
 `docs/install_gpu_nvidia.md` for the dependency boundary and verification
@@ -111,9 +115,13 @@ details.
 
 Build CPU resources are explicit and independent: `--gromacs-ntomp N` applies
 `-ntmpi 1 -ntomp N` to every GROMACS relaxation, cleanup, formal annealing,
-adaptive annealing, resume, and fallback stage; `--lammps-ranks N` applies
-`N` MPI ranks with one thread per rank to every multi-rank LAMMPS stage. Both
-default to 8. The historical `--annealing-ntomp` spelling remains an alias for
+adaptive annealing, resume, and fallback stage. `--lammps-cpu-ranks N`
+controls one-rank-per-core CPU LAMMPS, `--lammps-gpu-ranks N` controls GPU MPI
+ranks (normally one per visible GPU), and `--lammps-kokkos-threads N` controls
+host OpenMP threads per Kokkos rank. The legacy `--lammps-ranks` spelling is
+an alias for CPU ranks only. CPU mode and fallback require an independently
+configured CPU-only executable via `--lammps-cpu-command`; a binary linked to
+CUDA is rejected. The historical `--annealing-ntomp` spelling remains an alias for
 `--gromacs-ntomp`; conflicting values are rejected. Requests larger than the
 current taskset/cpuset's distinct physical-core allocation fail before MD.
 Each build writes `runtime_resources.json` with requested/effective settings,
@@ -222,7 +230,9 @@ crosspargen dry2d-build \
   --run-dir ./runs/181_dry2d \
   --chains 10 --cus-per-chain 150 --crosslinks 120 \
   --box-height-nm 10 --candidate-count 2 \
-  --gromacs-ntomp 12 --lammps-ranks 12 \
+  --gromacs-ntomp 12 --lammps-cpu-ranks 12 \
+  --lammps-gpu-ranks 1 --lammps-kokkos-threads 1 \
+  --lammps-gpu-architecture sm_89 \
   --execute-topology --execute-cleanup --execute-formal-annealing
 
 crosspargen bulk3d-build \
@@ -230,7 +240,9 @@ crosspargen bulk3d-build \
   --run-dir ./runs/181_bulk3d \
   --chains 20 --cus-per-chain 150 --crosslinks 240 \
   --box-nm 30.654 30.654 30.654 --candidate-count 1 \
-  --gromacs-ntomp 12 --lammps-ranks 12 \
+  --gromacs-ntomp 12 --lammps-cpu-ranks 12 \
+  --lammps-gpu-ranks 1 --lammps-kokkos-threads 1 \
+  --lammps-gpu-architecture sm_89 \
   --execute-topology --execute-cleanup --execute-formal-annealing
 ```
 

@@ -103,10 +103,39 @@ def test_dry2d_cli_uses_automatic_runtime_resolution() -> None:
 
     assert args.gmx_command is None
     assert args.lammps_command is None
+    assert args.lammps_cpu_command is None
     assert args.mpiexec_command is None
     assert args.lammps_acceleration == "auto"
     assert args.lammps_gpu_id == 0
+    assert args.lammps_cpu_ranks is None
+    assert args.lammps_gpu_ranks is None
+    assert args.lammps_kokkos_threads is None
+    assert args.lammps_gpu_architecture is None
     assert args.candidate_count == 5
+
+
+def test_dry2d_cli_separates_cpu_and_gpu_lammps_resources() -> None:
+    args = build_parser().parse_args(
+        [
+            "dry2d-build",
+            "--package-dir", "package",
+            "--run-dir", "run",
+            "--chains", "10",
+            "--cus-per-chain", "150",
+            "--crosslinks", "120",
+            "--lammps-cpu-command", "/opt/cpu/bin/lmp",
+            "--lammps-cpu-ranks", "12",
+            "--lammps-gpu-ranks", "1",
+            "--lammps-kokkos-threads", "12",
+            "--lammps-gpu-architecture", "sm_89",
+        ]
+    )
+
+    assert args.lammps_cpu_command == "/opt/cpu/bin/lmp"
+    assert args.lammps_cpu_ranks == 12
+    assert args.lammps_gpu_ranks == 1
+    assert args.lammps_kokkos_threads == 12
+    assert args.lammps_gpu_architecture == "sm_89"
 
 
 def test_gpu_environment_declares_pinned_native_tools() -> None:

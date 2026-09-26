@@ -17,6 +17,9 @@ def test_resource_options_default_to_eight() -> None:
 
     assert result["effective_gromacs_ntomp"] == 8
     assert result["effective_lammps_ranks"] == 8
+    assert result["effective_lammps_cpu_ranks"] == 8
+    assert result["effective_lammps_gpu_ranks"] == 1
+    assert result["effective_lammps_kokkos_threads"] == 1
     assert result["gromacs_resource_source"] == "default"
     assert result["lammps_resource_source"] == "default"
 
@@ -40,6 +43,31 @@ def test_conflicting_gromacs_alias_values_are_rejected() -> None:
             annealing_ntomp=8,
             lammps_ranks=12,
         )
+
+
+def test_conflicting_lammps_cpu_alias_values_are_rejected() -> None:
+    with pytest.raises(ValueError, match="different values"):
+        runtime_resources.resolve_build_resource_options(
+            gromacs_ntomp=12,
+            annealing_ntomp=None,
+            lammps_ranks=8,
+            lammps_cpu_ranks=12,
+        )
+
+
+def test_lammps_gpu_and_kokkos_resources_are_independent() -> None:
+    result = runtime_resources.resolve_build_resource_options(
+        gromacs_ntomp=12,
+        annealing_ntomp=None,
+        lammps_ranks=None,
+        lammps_cpu_ranks=12,
+        lammps_gpu_ranks=1,
+        lammps_kokkos_threads=12,
+    )
+
+    assert result["effective_lammps_cpu_ranks"] == 12
+    assert result["effective_lammps_gpu_ranks"] == 1
+    assert result["effective_lammps_kokkos_threads"] == 12
 
 
 def test_noncontiguous_twelve_core_affinity_is_accepted(monkeypatch) -> None:

@@ -304,8 +304,18 @@ def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
 def test_lammps_cpu_launch_honors_twelve_rank_request(monkeypatch) -> None:
     monkeypatch.setattr(MODULE, "probe_lammps_acceleration", lambda *args, **kwargs: {})
 
-    def fake_select(_requested, _capabilities, *, cpu_ranks, gpu_id):
+    def fake_select(
+        _requested,
+        _capabilities,
+        *,
+        cpu_ranks,
+        gpu_ranks,
+        kokkos_threads,
+        gpu_id,
+    ):
         assert cpu_ranks == 12
+        assert gpu_ranks == 1
+        assert kokkos_threads == 1
         assert gpu_id == 0
         return {
             "accepted": True,
@@ -338,6 +348,67 @@ def test_lammps_cpu_launch_honors_twelve_rank_request(monkeypatch) -> None:
     assert command[command.index("-n") + 1] == "12"
     assert plan["mpi_ranks"] == 12
     assert plan["cpu_affinity_plan"]["selected_cpu_ids"] == list(range(20, 32))
+
+
+def test_cpu_fallback_rejects_same_cuda_linked_lammps(monkeypatch) -> None:
+    monkeypatch.setattr(
+        MODULE,
+        "probe_lammps_acceleration",
+        lambda *args, **kwargs: {
+            "soft_style": True,
+            "cuda_linked": True,
+            "gpu_soft_usable": False,
+            "kokkos_soft_usable": False,
+            "visible_gpu_count": 0,
+        },
+    )
+    args = SimpleNamespace(
+        lammps="/opt/cuda/bin/lmp",
+        lammps_cpu=None,
+        mpiexec="/opt/cuda/bin/mpiexec",
+        lammps_acceleration="auto",
+        lammps_ranks=12,
+        lammps_gpu_ranks=1,
+        lammps_kokkos_threads=1,
+        lammps_gpu_id=0,
+        lammps_gpu_architecture="sm_89",
+    )
+
+    with pytest.raises(RuntimeError, match="lammps_cpu_executable_links_cuda"):
+        MODULE._lammps_launch(args, requested="cpu")
+
+
+def test_threaded_kokkos_affinity_uses_one_rank_and_all_reserved_cores(
+    monkeypatch,
+) -> None:
+    cpus = list(range(20, 32))
+    monkeypatch.setattr(
+        AFFINITY,
+        "plan_lammps_kokkos_thread_affinity",
+        lambda threads: {
+            "mode": "kokkos_single_gpu_threaded",
+            "required": True,
+            "rank_count": 1,
+            "threads_per_rank": threads,
+            "selected_cpu_ids": cpus,
+        },
+    )
+
+    command, plan = AFFINITY.build_lammps_kokkos_threaded_command(
+        "/opt/mpiexec", 12, ["/opt/lmp", "-k", "on", "g", "1", "t", "12"]
+    )
+    env = AFFINITY.lammps_stage_environment(
+        {"OMP_PROC_BIND": "close", "OMP_PLACES": "threads"},
+        affinity_plan=plan,
+        affinity_dir=None,
+    )
+
+    assert command[command.index("-n") + 1] == "1"
+    assert plan["selected_cpu_ids"] == cpus
+    assert env["OMP_NUM_THREADS"] == "12"
+    assert env["OMP_PROC_BIND"] == "spread"
+    assert env["OMP_PLACES"] == "cores"
+    assert env["CROSSPARGEN_LAMMPS_CPU_IDS"] == ",".join(map(str, cpus))
 
 
 def _rank_record(rank: int, cpu_id: int) -> dict[str, object]:

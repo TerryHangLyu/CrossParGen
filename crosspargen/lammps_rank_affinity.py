@@ -53,7 +53,16 @@ def main(argv: list[str] | None = None) -> int:
         "PMIX_RANK",
         "SLURM_PROCID",
     )
-    if local_rank is None or local_rank < 0 or local_rank >= len(cpu_ids):
+    mode = os.environ.get(
+        "CROSSPARGEN_LAMMPS_AFFINITY_MODE", "cpu_mpi_one_rank_per_core"
+    )
+    threaded_kokkos = mode == "kokkos_single_gpu_threaded"
+    if (
+        local_rank is None
+        or local_rank < 0
+        or (not threaded_kokkos and local_rank >= len(cpu_ids))
+        or (threaded_kokkos and local_rank != 0)
+    ):
         print(
             "CrossParGen could not map the MPI local rank to a reserved CPU: "
             f"local_rank={local_rank} cpu_ids={cpu_ids}",
@@ -61,14 +70,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 65
 
-    selected_cpu = cpu_ids[local_rank]
-    os.sched_setaffinity(0, {selected_cpu})
+    selected_cpu = cpu_ids[0] if threaded_kokkos else cpu_ids[local_rank]
+    selected_affinity = set(cpu_ids) if threaded_kokkos else {selected_cpu}
+    os.sched_setaffinity(0, selected_affinity)
     observed = sorted(os.sched_getaffinity(0))
     record = {
         "global_rank": global_rank,
         "local_rank": local_rank,
         "pid": os.getpid(),
         "selected_cpu": selected_cpu,
+        "selected_cpus": sorted(selected_affinity),
+        "affinity_mode": mode,
         "cpus_allowed": observed,
         "cpus_allowed_list": _format_cpu_list(observed),
         "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
@@ -88,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         os.replace(temporary, target)
 
-    if observed != [selected_cpu]:
+    if observed != sorted(selected_affinity):
         print(
             "CrossParGen rank affinity verification failed before LAMMPS exec: "
             f"{record}",
@@ -97,9 +109,16 @@ def main(argv: list[str] | None = None) -> int:
         return 66
 
     environment = os.environ.copy()
-    environment.pop("OMP_PLACES", None)
-    environment.pop("OMP_PROC_BIND", None)
-    environment["OMP_NUM_THREADS"] = "1"
+    if threaded_kokkos:
+        environment["OMP_NUM_THREADS"] = os.environ.get(
+            "CROSSPARGEN_LAMMPS_THREADS_PER_RANK", str(len(cpu_ids))
+        )
+        environment["OMP_PLACES"] = "cores"
+        environment["OMP_PROC_BIND"] = "spread"
+    else:
+        environment.pop("OMP_PLACES", None)
+        environment.pop("OMP_PROC_BIND", None)
+        environment["OMP_NUM_THREADS"] = "1"
     os.execvpe(arguments[0], arguments, environment)
     return 127
 

@@ -95,6 +95,7 @@ def plan_lammps_cpu_affinity(ranks: int) -> dict[str, Any]:
             f"physical cores are available in {candidates}"
         )
     return {
+        "mode": "cpu_mpi_one_rank_per_core",
         "required": True,
         "rank_count": ranks,
         "selection_source": source,
@@ -111,6 +112,30 @@ def plan_lammps_cpu_affinity(ranks: int) -> dict[str, Any]:
             for rank, (cpu_id, core) in enumerate(
                 zip(selected, selected_keys, strict=True)
             )
+        ],
+    }
+
+
+def plan_lammps_kokkos_thread_affinity(threads: int) -> dict[str, Any]:
+    """Reserve distinct physical cores for one threaded Kokkos GPU rank."""
+
+    base = plan_lammps_cpu_affinity(threads)
+    return {
+        "mode": "kokkos_single_gpu_threaded",
+        "required": True,
+        "rank_count": 1,
+        "threads_per_rank": threads,
+        "selection_source": base["selection_source"],
+        "parent_allowed_cpu_ids": base["parent_allowed_cpu_ids"],
+        "candidate_cpu_ids": base["candidate_cpu_ids"],
+        "selected_cpu_ids": base["selected_cpu_ids"],
+        "selected_physical_cores": base["selected_physical_cores"],
+        "mapping": [
+            {
+                "local_rank": 0,
+                "cpu_ids": base["selected_cpu_ids"],
+                "physical_cores": base["selected_physical_cores"],
+            }
         ],
     }
 
@@ -136,6 +161,27 @@ def build_lammps_cpu_mpi_command(
     return command, plan
 
 
+def build_lammps_kokkos_threaded_command(
+    mpiexec_command: str,
+    threads: int,
+    lammps_command: list[str],
+) -> tuple[list[str], dict[str, Any]]:
+    plan = plan_lammps_kokkos_thread_affinity(threads)
+    command = [
+        str(mpiexec_command),
+        "--bind-to",
+        "none",
+        "--map-by",
+        "slot",
+        "-n",
+        "1",
+        sys.executable,
+        str(Path(__file__).with_name("lammps_rank_affinity.py")),
+        *lammps_command,
+    ]
+    return command, plan
+
+
 def lammps_stage_environment(
     base: dict[str, str],
     *,
@@ -147,9 +193,18 @@ def lammps_stage_environment(
     env.pop("PYTHONPATH", None)
     env.pop("OMP_PLACES", None)
     env.pop("OMP_PROC_BIND", None)
+    threaded_kokkos = bool(
+        affinity_plan
+        and affinity_plan.get("mode") == "kokkos_single_gpu_threaded"
+    )
+    threads = (
+        int(affinity_plan.get("threads_per_rank", 1))
+        if affinity_plan
+        else 1
+    )
     env.update(
         {
-            "OMP_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": str(threads),
             "OPENBLAS_NUM_THREADS": "1",
             "MKL_NUM_THREADS": "1",
             "NUMEXPR_NUM_THREADS": "1",
@@ -165,10 +220,19 @@ def lammps_stage_environment(
         )
         if affinity_dir is not None:
             env["CROSSPARGEN_LAMMPS_AFFINITY_DIR"] = str(affinity_dir.resolve())
+        env["CROSSPARGEN_LAMMPS_AFFINITY_MODE"] = str(
+            affinity_plan.get("mode", "cpu_mpi_one_rank_per_core")
+        )
+        env["CROSSPARGEN_LAMMPS_THREADS_PER_RANK"] = str(threads)
+        if threaded_kokkos:
+            env["OMP_PLACES"] = "cores"
+            env["OMP_PROC_BIND"] = "spread"
     else:
         env.pop("CROSSPARGEN_LAMMPS_CPU_IDS", None)
         env.pop("CROSSPARGEN_LAMMPS_EXPECTED_RANKS", None)
         env.pop("CROSSPARGEN_LAMMPS_AFFINITY_DIR", None)
+        env.pop("CROSSPARGEN_LAMMPS_AFFINITY_MODE", None)
+        env.pop("CROSSPARGEN_LAMMPS_THREADS_PER_RANK", None)
     return env
 
 
@@ -197,6 +261,7 @@ def runtime_rank_affinity_audit(
         )
     global_ranks = [record.get("global_rank") for record in records]
     local_ranks = [record.get("local_rank") for record in records]
+    threaded_kokkos = plan.get("mode") == "kokkos_single_gpu_threaded"
     observed_cpus = [int(record["selected_cpu"]) for record in records]
     if len(set(global_ranks)) != len(global_ranks):
         failures.append("MPI global rank records are not unique")
@@ -204,7 +269,7 @@ def runtime_rank_affinity_audit(
         failures.append(
             f"MPI local ranks do not cover 0..{expected_ranks - 1}: {local_ranks}"
         )
-    if len(set(observed_cpus)) != expected_ranks:
+    if not threaded_kokkos and len(set(observed_cpus)) != expected_ranks:
         failures.append(
             f"MPI ranks cover only {len(set(observed_cpus))} distinct CPUs: "
             f"{observed_cpus}"
@@ -214,16 +279,19 @@ def runtime_rank_affinity_audit(
         failures.append(f"MPI ranks escaped the reserved CPU set: {outside}")
 
     physical = [physical_core_key(cpu_id) for cpu_id in observed_cpus]
-    if len(set(physical)) != len(physical):
+    if not threaded_kokkos and len(set(physical)) != len(physical):
         failures.append("MPI ranks do not cover distinct physical cores")
 
     for record in records:
         cpu_id = int(record["selected_cpu"])
         allowed = [int(value) for value in record.get("cpus_allowed", [])]
-        if allowed != [cpu_id]:
+        expected_allowed = (
+            sorted(selected) if threaded_kokkos else [cpu_id]
+        )
+        if allowed != expected_allowed:
             failures.append(
                 f"rank {record.get('global_rank')} wrapper affinity is {allowed}, "
-                f"expected [{cpu_id}]"
+                f"expected {expected_allowed}"
             )
         pid = int(record.get("pid", -1))
         live_allowed: list[int] | None = None
@@ -233,20 +301,34 @@ def runtime_rank_affinity_audit(
             except OSError:
                 live_allowed = None
         record["live_cpus_allowed"] = live_allowed
-        if live_allowed is not None and live_allowed != [cpu_id]:
+        if live_allowed is not None and live_allowed != expected_allowed:
             failures.append(
                 f"rank {record.get('global_rank')} live affinity is "
-                f"{live_allowed}, expected [{cpu_id}]"
+                f"{live_allowed}, expected {expected_allowed}"
             )
-        if record.get("omp_places") is not None:
-            failures.append(f"rank {record.get('global_rank')} inherited OMP_PLACES")
-        if record.get("omp_proc_bind") is not None:
+        if threaded_kokkos:
+            if record.get("omp_places") != "cores":
+                failures.append(
+                    f"rank {record.get('global_rank')} OMP_PLACES is not cores"
+                )
+            if record.get("omp_proc_bind") != "spread":
+                failures.append(
+                    f"rank {record.get('global_rank')} OMP_PROC_BIND is not spread"
+                )
+        else:
+            if record.get("omp_places") is not None:
+                failures.append(
+                    f"rank {record.get('global_rank')} inherited OMP_PLACES"
+                )
+            if record.get("omp_proc_bind") is not None:
+                failures.append(
+                    f"rank {record.get('global_rank')} inherited OMP_PROC_BIND"
+                )
+        expected_threads = str(plan.get("threads_per_rank", 1))
+        if record.get("omp_num_threads") != expected_threads:
             failures.append(
-                f"rank {record.get('global_rank')} inherited OMP_PROC_BIND"
-            )
-        if record.get("omp_num_threads") != "1":
-            failures.append(
-                f"rank {record.get('global_rank')} OMP_NUM_THREADS is not 1"
+                f"rank {record.get('global_rank')} OMP_NUM_THREADS is not "
+                f"{expected_threads}"
             )
     return {
         "accepted": not failures,
@@ -255,8 +337,14 @@ def runtime_rank_affinity_audit(
         "observed_rank_count": len(records),
         "selected_cpu_ids": sorted(selected),
         "observed_cpu_ids": observed_cpus,
-        "distinct_cpu_count": len(set(observed_cpus)),
-        "distinct_physical_core_count": len(set(physical)),
+        "distinct_cpu_count": (
+            len(selected) if threaded_kokkos else len(set(observed_cpus))
+        ),
+        "distinct_physical_core_count": (
+            len(plan.get("selected_physical_cores", []))
+            if threaded_kokkos
+            else len(set(physical))
+        ),
         "records": records,
         "failures": failures,
     }
@@ -320,4 +408,3 @@ def run_rank_affinity_logged(
         returncode = process.wait()
         audit["launcher_returncode"] = returncode
         return returncode, audit
-

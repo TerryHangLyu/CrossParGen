@@ -1366,6 +1366,11 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             gromacs_ntomp=getattr(args, "gromacs_ntomp", None),
             annealing_ntomp=getattr(args, "annealing_ntomp", None),
             lammps_ranks=getattr(args, "lammps_ranks", None),
+            lammps_cpu_ranks=getattr(args, "lammps_cpu_ranks", None),
+            lammps_gpu_ranks=getattr(args, "lammps_gpu_ranks", None),
+            lammps_kokkos_threads=getattr(
+                args, "lammps_kokkos_threads", None
+            ),
         )
         runtime_resources = validate_build_resources(runtime_resources)
     except ValueError as exc:
@@ -1545,9 +1550,11 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             uniformity_report_only=getattr(args, "uniformity_report_only", False),
             gmx_executable=args.gmx_command,
             lammps_command=args.lammps_command,
+            lammps_cpu_command=args.lammps_cpu_command,
             mpiexec_command=args.mpiexec_command,
             lammps_acceleration=args.lammps_acceleration,
             lammps_gpu_id=args.lammps_gpu_id,
+            lammps_gpu_architecture=args.lammps_gpu_architecture,
             request_gpu=not args.cpu_only,
             gromacs_ntomp=runtime_resources["effective_gromacs_ntomp"],
             lammps_ranks=runtime_resources["effective_lammps_ranks"],
@@ -1579,9 +1586,11 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         uniformity_report_only=getattr(args, "uniformity_report_only", False),
         gmx_executable=args.gmx_command,
         lammps_command=args.lammps_command,
+        lammps_cpu_command=args.lammps_cpu_command,
         mpiexec_command=args.mpiexec_command,
         lammps_acceleration=args.lammps_acceleration,
         lammps_gpu_id=args.lammps_gpu_id,
+        lammps_gpu_architecture=args.lammps_gpu_architecture,
         request_gpu=not args.cpu_only,
         gromacs_ntomp=runtime_resources["effective_gromacs_ntomp"],
         lammps_ranks=runtime_resources["effective_lammps_ranks"],
@@ -2826,7 +2835,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--lammps-ranks",
         type=int,
         default=None,
-        help="MPI ranks for every multi-rank LAMMPS stage (default: 8).",
+        help="Deprecated alias for --lammps-cpu-ranks.",
+    )
+    dry2d_build.add_argument(
+        "--lammps-cpu-ranks",
+        type=int,
+        default=None,
+        help="MPI ranks for a CPU-only LAMMPS executable (default: 8).",
+    )
+    dry2d_build.add_argument(
+        "--lammps-gpu-ranks",
+        type=int,
+        default=None,
+        help="MPI ranks for GPU LAMMPS; normally one per visible GPU (default: 1).",
+    )
+    dry2d_build.add_argument(
+        "--lammps-kokkos-threads",
+        type=int,
+        default=None,
+        help=(
+            "Host threads per Kokkos GPU rank (default: 1); values above one "
+            "require a CUDA+OpenMP Kokkos build."
+        ),
     )
     dry2d_build.add_argument(
         "--annealing-maxh-per-segment", type=float, default=0.03
@@ -2844,6 +2874,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dry2d_build.add_argument("--gmx-command", default=None)
     dry2d_build.add_argument("--lammps-command", default=None)
+    dry2d_build.add_argument(
+        "--lammps-cpu-command",
+        default=None,
+        help=(
+            "Separate CPU-only LAMMPS executable for CPU mode/fallback. "
+            "Executables linked to CUDA are rejected for CPU fallback."
+        ),
+    )
     dry2d_build.add_argument("--mpiexec-command", default=None)
     dry2d_build.add_argument(
         "--lammps-acceleration",
@@ -2851,6 +2889,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
     )
     dry2d_build.add_argument("--lammps-gpu-id", type=int, default=0)
+    dry2d_build.add_argument(
+        "--lammps-gpu-architecture",
+        default=os.environ.get("CROSSPARGEN_GPU_ARCH"),
+        help=(
+            "Required native CUDA architecture, for example sm_89 for L40S. "
+            "GPU execution fails closed when this cubin is absent."
+        ),
+    )
     dry2d_build.add_argument("--cpu-only", action="store_true")
     dry2d_build.set_defaults(func=cmd_dry2d_build)
 
@@ -2919,18 +2965,42 @@ def build_parser() -> argparse.ArgumentParser:
         "--lammps-ranks",
         type=int,
         default=None,
-        help="MPI ranks for every multi-rank LAMMPS stage (default: 8).",
+        help="Deprecated alias for --lammps-cpu-ranks.",
+    )
+    bulk3d_build.add_argument(
+        "--lammps-cpu-ranks", type=int, default=None,
+        help="MPI ranks for a CPU-only LAMMPS executable (default: 8).",
+    )
+    bulk3d_build.add_argument(
+        "--lammps-gpu-ranks", type=int, default=None,
+        help="MPI ranks for GPU LAMMPS; normally one per visible GPU (default: 1).",
+    )
+    bulk3d_build.add_argument(
+        "--lammps-kokkos-threads", type=int, default=None,
+        help=(
+            "Host threads per Kokkos GPU rank (default: 1); values above one "
+            "require a CUDA+OpenMP Kokkos build."
+        ),
     )
     bulk3d_build.add_argument("--annealing-maxh-per-segment", type=float, default=0.03)
     bulk3d_build.add_argument("--skip-first-relaxation", action="store_true")
     bulk3d_build.add_argument("--min-successful-candidates", type=int, default=1)
     bulk3d_build.add_argument("--gmx-command", default=None)
     bulk3d_build.add_argument("--lammps-command", default=None)
+    bulk3d_build.add_argument(
+        "--lammps-cpu-command", default=None,
+        help="Separate CPU-only LAMMPS executable for CPU mode/fallback.",
+    )
     bulk3d_build.add_argument("--mpiexec-command", default=None)
     bulk3d_build.add_argument(
         "--lammps-acceleration", choices=ACCELERATION_MODES, default="auto"
     )
     bulk3d_build.add_argument("--lammps-gpu-id", type=int, default=0)
+    bulk3d_build.add_argument(
+        "--lammps-gpu-architecture",
+        default=os.environ.get("CROSSPARGEN_GPU_ARCH"),
+        help="Required native CUDA architecture, for example sm_89 for L40S.",
+    )
     bulk3d_build.add_argument("--cpu-only", action="store_true")
     bulk3d_build.set_defaults(
         func=cmd_bulk3d_build, geometry_mode="periodic_3d_bulk"

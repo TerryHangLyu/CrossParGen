@@ -10,6 +10,8 @@ from .lammps_mpi_affinity import physical_core_key, reserved_cpu_candidates
 
 DEFAULT_GROMACS_NTOMP = 8
 DEFAULT_LAMMPS_RANKS = 8
+DEFAULT_LAMMPS_GPU_RANKS = 1
+DEFAULT_LAMMPS_KOKKOS_THREADS = 1
 
 
 def resolve_build_resource_options(
@@ -17,6 +19,9 @@ def resolve_build_resource_options(
     gromacs_ntomp: int | None,
     annealing_ntomp: int | None,
     lammps_ranks: int | None,
+    lammps_cpu_ranks: int | None = None,
+    lammps_gpu_ranks: int | None = None,
+    lammps_kokkos_threads: int | None = None,
 ) -> dict[str, Any]:
     """Resolve new resource options while retaining the legacy annealing alias."""
     if (
@@ -42,14 +47,46 @@ def resolve_build_resource_options(
         effective_gromacs = DEFAULT_GROMACS_NTOMP
         gromacs_source = "default"
 
-    effective_lammps = (
-        DEFAULT_LAMMPS_RANKS if lammps_ranks is None else int(lammps_ranks)
+    if (
+        lammps_cpu_ranks is not None
+        and lammps_ranks is not None
+        and int(lammps_cpu_ranks) != int(lammps_ranks)
+    ):
+        raise ValueError(
+            "--lammps-cpu-ranks and legacy --lammps-ranks were both supplied "
+            "with different values"
+        )
+    if lammps_cpu_ranks is not None:
+        effective_lammps = int(lammps_cpu_ranks)
+        lammps_source = (
+            "cli:lammps_cpu_ranks+lammps_ranks"
+            if lammps_ranks is not None
+            else "cli:lammps_cpu_ranks"
+        )
+    elif lammps_ranks is not None:
+        effective_lammps = int(lammps_ranks)
+        lammps_source = "cli:lammps_ranks_legacy_alias"
+    else:
+        effective_lammps = DEFAULT_LAMMPS_RANKS
+        lammps_source = "default"
+    effective_gpu_ranks = (
+        DEFAULT_LAMMPS_GPU_RANKS
+        if lammps_gpu_ranks is None
+        else int(lammps_gpu_ranks)
     )
-    lammps_source = "default" if lammps_ranks is None else "cli:lammps_ranks"
+    effective_kokkos_threads = (
+        DEFAULT_LAMMPS_KOKKOS_THREADS
+        if lammps_kokkos_threads is None
+        else int(lammps_kokkos_threads)
+    )
     if effective_gromacs < 1:
         raise ValueError("GROMACS OpenMP thread count must be positive")
     if effective_lammps < 1:
-        raise ValueError("LAMMPS MPI rank count must be positive")
+        raise ValueError("LAMMPS CPU MPI rank count must be positive")
+    if effective_gpu_ranks < 1:
+        raise ValueError("LAMMPS GPU MPI rank count must be positive")
+    if effective_kokkos_threads < 1:
+        raise ValueError("LAMMPS Kokkos host thread count must be positive")
     return {
         "requested_gromacs_ntomp": (
             int(gromacs_ntomp)
@@ -67,7 +104,21 @@ def resolve_build_resource_options(
         "requested_lammps_ranks": (
             int(lammps_ranks) if lammps_ranks is not None else None
         ),
+        "requested_lammps_cpu_ranks": (
+            int(lammps_cpu_ranks) if lammps_cpu_ranks is not None else None
+        ),
+        "requested_lammps_gpu_ranks": (
+            int(lammps_gpu_ranks) if lammps_gpu_ranks is not None else None
+        ),
+        "requested_lammps_kokkos_threads": (
+            int(lammps_kokkos_threads)
+            if lammps_kokkos_threads is not None
+            else None
+        ),
         "effective_lammps_ranks": effective_lammps,
+        "effective_lammps_cpu_ranks": effective_lammps,
+        "effective_lammps_gpu_ranks": effective_gpu_ranks,
+        "effective_lammps_kokkos_threads": effective_kokkos_threads,
         "lammps_threads_per_rank": 1,
         "lammps_resource_source": lammps_source,
     }
@@ -94,7 +145,14 @@ def validate_build_resources(
 
     failures: list[str] = []
     gromacs_ntomp = int(resources["effective_gromacs_ntomp"])
-    lammps_ranks = int(resources["effective_lammps_ranks"])
+    lammps_ranks = int(
+        resources.get("effective_lammps_cpu_ranks")
+        or resources["effective_lammps_ranks"]
+    )
+    lammps_gpu_ranks = int(resources.get("effective_lammps_gpu_ranks", 1))
+    lammps_kokkos_threads = int(
+        resources.get("effective_lammps_kokkos_threads", 1)
+    )
     if require_gromacs and gromacs_ntomp > len(physical):
         failures.append(
             f"GROMACS requested {gromacs_ntomp} OpenMP threads but only "
@@ -104,6 +162,16 @@ def validate_build_resources(
         failures.append(
             f"LAMMPS requested {lammps_ranks} MPI ranks but only "
             f"{len(physical)} distinct physical cores are available"
+        )
+    if require_lammps and lammps_gpu_ranks > len(physical):
+        failures.append(
+            f"LAMMPS GPU execution requested {lammps_gpu_ranks} MPI ranks but "
+            f"only {len(physical)} distinct physical cores are available"
+        )
+    if require_lammps and lammps_kokkos_threads > len(physical):
+        failures.append(
+            f"LAMMPS Kokkos requested {lammps_kokkos_threads} host threads but "
+            f"only {len(physical)} distinct physical cores are available"
         )
     return {
         **resources,

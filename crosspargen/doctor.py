@@ -17,7 +17,7 @@ from . import __version__
 from .audit import utc_timestamp, write_json
 from .cleanup_runtime import validate_cleanup_runtime
 from .external_tools import resolve_executable
-from .lammps_acceleration import parse_lammps_help
+from .lammps_acceleration import parse_lammps_help, probe_lammps_acceleration
 from .qm_resp_backend import resolve_qm_python, resolve_xtb
 from .selector_runtime import validate_selector_runtime
 
@@ -121,7 +121,8 @@ def _executable_probe(
         "returncode": None,
         "version_output": "",
     }
-    if executable:
+    runtime_probe_disabled = key in {"lammps", "nvidia_smi"}
+    if executable and not runtime_probe_disabled:
         try:
             completed = subprocess.run(
                 [executable, *version_args],
@@ -136,6 +137,11 @@ def _executable_probe(
             result["version_output"] = completed.stdout[:output_limit]
         except (OSError, subprocess.TimeoutExpired) as exc:
             result["probe_error"] = str(exc)
+    elif executable and runtime_probe_disabled:
+        result["probe_error"] = (
+            "runtime probe disabled to avoid touching CUDA/NVML before static "
+            "LAMMPS architecture validation"
+        )
     result["status"] = (
         "pass" if result["available"] else ("fail" if key in required else "skip")
     )
@@ -340,13 +346,26 @@ def build_doctor_report(
     lammps_capabilities = parse_lammps_help(
         executables["lammps"].get("version_output", "")
     )
+    lammps_executable = executables["lammps"].get("executable")
+    lammps_static_runtime: dict[str, Any] | None = None
+    if lammps_executable and Path(str(lammps_executable)).is_file():
+        lammps_static_runtime = probe_lammps_acceleration(
+            str(lammps_executable),
+            environment=os.environ,
+            expected_gpu_architecture=os.environ.get("CROSSPARGEN_GPU_ARCH"),
+        )
+        lammps_capabilities = lammps_static_runtime
+    visible_gpu_tokens = [
+        token.strip()
+        for token in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+        if token.strip() and token.strip() not in {"-1", "none", "None"}
+    ]
     capabilities = {
         "gromacs_cuda_build": gmx_cuda,
         "gromacs_gpu_backend": gmx_gpu_backend,
-        "nvidia_gpu_visible": bool(
-            executables["nvidia_smi"].get("available")
-            and executables["nvidia_smi"].get("returncode") == 0
-        ),
+        "nvidia_gpu_visible": bool(visible_gpu_tokens),
+        "visible_gpu_tokens": visible_gpu_tokens,
+        "gpu_visibility_source": "CUDA_VISIBLE_DEVICES",
         "pyscf_cpu_fallback_available": bool(qm_probe["cpu_fallback_available"]),
         "gpu4pyscf_available": bool(qm_probe["gpu4pyscf_available"]),
         "lammps_gpu_package": lammps_capabilities["gpu_package"],
@@ -358,6 +377,26 @@ def build_doctor_report(
         "lammps_soft_gpu_acceleration_available": bool(
             lammps_capabilities["soft_gpu_style"]
             or lammps_capabilities["soft_kokkos_style"]
+        ),
+        "lammps_gpu_runtime_safe": (
+            lammps_static_runtime.get("gpu_runtime_safe")
+            if lammps_static_runtime
+            else None
+        ),
+        "lammps_gpu_safety_blocker": (
+            lammps_static_runtime.get("gpu_safety_blocker")
+            if lammps_static_runtime
+            else None
+        ),
+        "lammps_expected_gpu_architecture": (
+            lammps_static_runtime.get("expected_gpu_architecture")
+            if lammps_static_runtime
+            else os.environ.get("CROSSPARGEN_GPU_ARCH")
+        ),
+        "lammps_native_gpu_architectures": (
+            lammps_static_runtime.get("cuda_native_architectures", [])
+            if lammps_static_runtime
+            else []
         ),
         "lammps_mpiexec_same_prefix": bool(
             executables["lammps"].get("executable_prefix")
@@ -373,6 +412,10 @@ def build_doctor_report(
         "lammps_soft_gpu_acceleration_available"
     ]:
         failures.append("capability:lammps-soft-gpu-acceleration")
+    if profile == "gpu-dry2d" and capabilities[
+        "lammps_gpu_runtime_safe"
+    ] is False:
+        failures.append("capability:lammps-gpu-runtime-safety")
     if require_active_env_tools:
         for key in ("gmx", "lammps", "mpiexec"):
             if key in required and not executables[key].get("within_active_environment"):

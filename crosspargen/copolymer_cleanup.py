@@ -82,9 +82,13 @@ def _run_formal_make_dry_precleanup(
     *,
     system: str,
     lammps_command: str | None,
+    lammps_cpu_command: str | None = None,
     mpiexec_command: str,
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_gpu_architecture: str | None = None,
+    lammps_gpu_ranks: int = 1,
+    lammps_kokkos_threads: int = 1,
     ranks: int = DEFAULT_MAKE_DRY_LAMMPS_RANKS,
     run_steps: int = MAKE_DRY_RUN_STEPS,
     target_box_height_nm: float | None = None,
@@ -131,11 +135,19 @@ def _run_formal_make_dry_precleanup(
         "--run-steps", str(run_steps),
         "--lammps-acceleration", lammps_acceleration,
         "--lammps-gpu-id", str(lammps_gpu_id),
+        "--lammps-gpu-ranks", str(lammps_gpu_ranks),
+        "--lammps-kokkos-threads", str(lammps_kokkos_threads),
     ]
     if target_box_height_nm is not None:
         common.extend(["--fixed-box-height-nm", str(target_box_height_nm)])
     if lammps_command:
         common.extend(["--lammps", lammps_command])
+    if lammps_cpu_command:
+        common.extend(["--lammps-cpu", lammps_cpu_command])
+    if lammps_gpu_architecture:
+        common.extend(
+            ["--lammps-gpu-architecture", lammps_gpu_architecture]
+        )
     if mpiexec_command:
         common.extend(["--mpiexec", mpiexec_command])
     prepare_command = [
@@ -218,6 +230,10 @@ def _run_formal_make_dry_precleanup(
         },
         "current_resume_request_resources": {
             "lammps_ranks": ranks,
+            "lammps_cpu_command": lammps_cpu_command,
+            "lammps_gpu_architecture": lammps_gpu_architecture,
+            "lammps_gpu_ranks": lammps_gpu_ranks,
+            "lammps_kokkos_threads": lammps_kokkos_threads,
             "lammps_acceleration": lammps_acceleration,
             "lammps_gpu_id": lammps_gpu_id,
         },
@@ -229,6 +245,8 @@ def _run_formal_make_dry_precleanup(
         "lammps_command": lammps_stage_command,
         "lammps_returncode": lammps_rc,
         "lammps_ranks": ranks,
+        "lammps_gpu_ranks": lammps_gpu_ranks,
+        "lammps_kokkos_threads": lammps_kokkos_threads,
         "lammps_effective_ranks": lammps_audit.get("ranks"),
         "lammps_acceleration_requested": lammps_acceleration,
         "lammps_acceleration_selected": lammps_audit.get(
@@ -892,10 +910,14 @@ def run_copolymer_cleanup(
     ntomp: int = 8,
     request_gpu: bool = True,
     lammps_command: str | None = None,
+    lammps_cpu_command: str | None = None,
     mpiexec_command: str = "mpiexec",
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_gpu_architecture: str | None = None,
     lammps_ranks: int = 8,
+    lammps_gpu_ranks: int = 1,
+    lammps_kokkos_threads: int = 1,
     max_em_attempts: int = 5,
     profile: str = "post_crosslink_product",
     pbc_dimensions: str = "xy",
@@ -1032,9 +1054,13 @@ def run_copolymer_cleanup(
             workdir,
             system=str(topology_audit.get("system") or "CrossParGen"),
             lammps_command=lammps_command,
+            lammps_cpu_command=lammps_cpu_command,
             mpiexec_command=mpiexec_command,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_gpu_architecture=lammps_gpu_architecture,
+            lammps_gpu_ranks=lammps_gpu_ranks,
+            lammps_kokkos_threads=lammps_kokkos_threads,
             target_box_height_nm=target_box_height_nm,
             ranks=lammps_ranks,
             required_resume_action=planned_post_lammps_action,

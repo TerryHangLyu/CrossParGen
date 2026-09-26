@@ -919,10 +919,14 @@ def write_first_relaxation_plan(
     cleanup_system: str = "system",
     cleanup_jobs: int = 32,
     lammps_command: str | None = None,
+    lammps_cpu_command: str | None = None,
     mpiexec_command: str = "mpiexec",
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_gpu_architecture: str | None = None,
     lammps_ranks: int = 8,
+    lammps_gpu_ranks: int = 1,
+    lammps_kokkos_threads: int = 1,
     geometry_mode: str = "dry_2d_membrane",
     target_box_height_nm: float | None = None,
     expected_target_fingerprint: str | None = None,
@@ -1463,10 +1467,14 @@ def write_first_relaxation_plan(
             ntomp=ntomp,
             request_gpu=request_gpu,
             lammps_command=lammps_command,
+            lammps_cpu_command=lammps_cpu_command,
             mpiexec_command=mpiexec_command,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_gpu_architecture=lammps_gpu_architecture,
             lammps_ranks=lammps_ranks,
+            lammps_gpu_ranks=lammps_gpu_ranks,
+            lammps_kokkos_threads=lammps_kokkos_threads,
             stage_label=f"pre_anneal_{initial_cleanup_contract.profile.value}",
             pbc_dimensions="xyz" if bulk3d_mode else "xy",
             target_box_height_nm=(
@@ -7073,9 +7081,11 @@ def run_one_system(
     uniformity_report_only: bool = False,
     gmx_executable: str | None = None,
     lammps_command: str | None = None,
+    lammps_cpu_command: str | None = None,
     mpiexec_command: str | None = None,
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_gpu_architecture: str | None = None,
     request_gpu: bool = True,
     gromacs_ntomp: int = 8,
     lammps_ranks: int = 8,
@@ -7142,7 +7152,14 @@ def run_one_system(
         )
         return blocked
     gromacs_ntomp = int(runtime_resources["effective_gromacs_ntomp"])
-    lammps_ranks = int(runtime_resources["effective_lammps_ranks"])
+    lammps_ranks = int(
+        runtime_resources.get("effective_lammps_cpu_ranks")
+        or runtime_resources["effective_lammps_ranks"]
+    )
+    lammps_gpu_ranks = int(runtime_resources.get("effective_lammps_gpu_ranks", 1))
+    lammps_kokkos_threads = int(
+        runtime_resources.get("effective_lammps_kokkos_threads", 1)
+    )
     annealing_energy_search_options = dict(
         annealing_energy_search_options or {}
     )
@@ -7310,6 +7327,18 @@ def run_one_system(
         lammps=lammps_command,
         mpiexec=mpiexec_command,
     )
+    cpu_lammps_tool = (
+        resolve_executable("lammps", lammps_cpu_command)
+        if lammps_cpu_command
+        else None
+    )
+    runtime_tools["tools"]["lammps_cpu"] = cpu_lammps_tool or {
+        "key": "lammps_cpu",
+        "requested": None,
+        "available": False,
+        "executable": None,
+        "origin": "not_configured",
+    }
     runtime_tools["created_at"] = utc_timestamp()
     runtime_tools["phase"] = "dry2d_runtime_executable_resolution"
     runtime_tools["requirements"] = runtime_requirements
@@ -7345,23 +7374,56 @@ def run_one_system(
     resolved_lammps = (
         runtime_tools["tools"]["lammps"]["executable"] or lammps_command
     )
+    resolved_lammps_cpu = (
+        cpu_lammps_tool["executable"] if cpu_lammps_tool else None
+    )
     resolved_mpiexec = (
         runtime_tools["tools"]["mpiexec"]["executable"]
         or mpiexec_command
         or "mpiexec"
     )
     if execute_cleanup and resolved_lammps:
-        nvidia_tool = resolve_executable("nvidia_smi")
+        acceleration_probe_executable = (
+            resolved_lammps_cpu
+            if lammps_acceleration == "cpu" and resolved_lammps_cpu
+            else resolved_lammps
+        )
         lammps_capabilities = probe_lammps_acceleration(
-            resolved_lammps,
-            nvidia_smi=nvidia_tool.get("executable"),
+            acceleration_probe_executable,
+            expected_gpu_architecture=lammps_gpu_architecture,
         )
         lammps_acceleration_plan = select_lammps_acceleration(
             lammps_acceleration,
             lammps_capabilities,
             cpu_ranks=lammps_ranks,
+            gpu_ranks=lammps_gpu_ranks,
+            kokkos_threads=lammps_kokkos_threads,
             gpu_id=lammps_gpu_id,
         )
+        if (
+            lammps_acceleration == "auto"
+            and lammps_acceleration_plan.get("selected") == "cpu"
+            and resolved_lammps_cpu
+            and resolved_lammps_cpu != acceleration_probe_executable
+        ):
+            cpu_capabilities = probe_lammps_acceleration(
+                resolved_lammps_cpu,
+                expected_gpu_architecture=lammps_gpu_architecture,
+            )
+            lammps_acceleration_plan = select_lammps_acceleration(
+                "cpu",
+                cpu_capabilities,
+                cpu_ranks=lammps_ranks,
+                gpu_ranks=lammps_gpu_ranks,
+                kokkos_threads=lammps_kokkos_threads,
+                gpu_id=lammps_gpu_id,
+            )
+            lammps_acceleration_plan["requested"] = "auto"
+            lammps_acceleration_plan["fallback_reason"] = (
+                "primary_lammps_has_no_usable_gpu_path_using_configured_cpu_binary"
+            )
+        lammps_acceleration_plan["primary_lammps_executable"] = resolved_lammps
+        lammps_acceleration_plan["cpu_fallback_executable"] = resolved_lammps_cpu
         runtime_tools["lammps_acceleration"] = lammps_acceleration_plan
         if not lammps_acceleration_plan["accepted"]:
             runtime_tools["compatibility_failures"].append(
@@ -7466,10 +7528,14 @@ def run_one_system(
         ),
         cleanup_system=system,
         lammps_command=resolved_lammps,
+        lammps_cpu_command=resolved_lammps_cpu,
         mpiexec_command=resolved_mpiexec,
         lammps_acceleration=lammps_acceleration,
         lammps_gpu_id=lammps_gpu_id,
+        lammps_gpu_architecture=lammps_gpu_architecture,
         lammps_ranks=lammps_ranks,
+        lammps_gpu_ranks=lammps_gpu_ranks,
+        lammps_kokkos_threads=lammps_kokkos_threads,
         geometry_mode=geometry_mode,
         target_box_height_nm=(None if bulk3d_mode else target.box_height_nm),
         expected_target_fingerprint=target.fingerprint,
@@ -7504,10 +7570,14 @@ def run_one_system(
             ntomp=gromacs_ntomp,
             request_gpu=request_gpu,
             lammps_command=resolved_lammps,
+            lammps_cpu_command=resolved_lammps_cpu,
             mpiexec_command=resolved_mpiexec,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_gpu_architecture=lammps_gpu_architecture,
             lammps_ranks=lammps_ranks,
+            lammps_gpu_ranks=lammps_gpu_ranks,
+            lammps_kokkos_threads=lammps_kokkos_threads,
             pbc_dimensions=pbc_dimensions,
             target_box_height_nm=(
                 target.box_height_nm if pbc_dimensions == "xy" else None
@@ -7767,10 +7837,14 @@ def run_one_system(
             ntomp=gromacs_ntomp,
             request_gpu=request_gpu,
             lammps_command=resolved_lammps,
+            lammps_cpu_command=resolved_lammps_cpu,
             mpiexec_command=resolved_mpiexec,
             lammps_acceleration=lammps_acceleration,
             lammps_gpu_id=lammps_gpu_id,
+            lammps_gpu_architecture=lammps_gpu_architecture,
             lammps_ranks=lammps_ranks,
+            lammps_gpu_ranks=lammps_gpu_ranks,
+            lammps_kokkos_threads=lammps_kokkos_threads,
             pbc_dimensions=pbc_dimensions,
             target_box_height_nm=(
                 target.box_height_nm if pbc_dimensions == "xy" else None
@@ -8198,9 +8272,11 @@ def run_generic_candidate_set(
     uniformity_report_only: bool = False,
     gmx_executable: str | None = None,
     lammps_command: str | None = None,
+    lammps_cpu_command: str | None = None,
     mpiexec_command: str | None = None,
     lammps_acceleration: str = "auto",
     lammps_gpu_id: int = 0,
+    lammps_gpu_architecture: str | None = None,
     request_gpu: bool = True,
     gromacs_ntomp: int = 8,
     lammps_ranks: int = 8,
@@ -8361,9 +8437,11 @@ def run_generic_candidate_set(
                 uniformity_report_only=uniformity_report_only,
                 gmx_executable=gmx_executable,
                 lammps_command=lammps_command,
+                lammps_cpu_command=lammps_cpu_command,
                 mpiexec_command=mpiexec_command,
                 lammps_acceleration=lammps_acceleration,
                 lammps_gpu_id=lammps_gpu_id,
+                lammps_gpu_architecture=lammps_gpu_architecture,
                 request_gpu=request_gpu,
                 gromacs_ntomp=gromacs_ntomp,
                 lammps_ranks=lammps_ranks,
