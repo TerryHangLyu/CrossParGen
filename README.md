@@ -749,6 +749,19 @@ probe topology named by the topology-gate audit and only when its recorded
 SHA256 still matches. Otherwise the topology stage is marked stale and rebuilt;
 the workflow never searches arbitrary directories for a same-named file.
 
+Post-annealing dry-membrane uniformity QC is implemented inside the installed
+`crosspargen.dry_membrane_uniformity_qc` module. The command-line wrapper no
+longer imports `dry_membrane_qc_v5.py` from a sibling checkout or a user home
+directory, so source, editable, and wheel installations use the same pinned
+implementation. Its audit binds the implementation source hash, input GRO,
+optional crosslink summary, configuration, and output TSV. The automatic
+resume contract treats formal dynamics, formal post-EM, hard geometry QC, and
+uniformity QC as separate evidence. If 11 ns dynamics and post-EM are valid but
+uniformity QC is missing or stale, rerunning the complete command executes only
+the post-annealing QC and acceptance steps; it does not invoke formal `mdrun`
+again. `--uniformity-report-only` still records all finite metrics and a strict
+uniformity result without turning threshold exceedance into a hard failure.
+
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS
 bonded fallback before cleanup or annealing can begin.

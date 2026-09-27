@@ -81,6 +81,29 @@ def test_dry2d_profile_requires_bundled_selector_runtime(monkeypatch) -> None:
     assert report["success"] is False
 
 
+def test_dry2d_profile_requires_package_internal_uniformity_runtime(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        doctor,
+        "validate_uniformity_qc_runtime",
+        lambda: {
+            "accepted": False,
+            "implementation_source": "/home/user/Algorithms_for_building_2D_membrane/dry_membrane_qc_v5.py",
+            "inside_crosspargen_package": False,
+            "missing_functions": [],
+        },
+    )
+
+    report = doctor.build_doctor_report(profile="dry2d")
+
+    runtime = report["bundled_components"]["uniformity_qc_runtime"]
+    assert runtime["required"] is True
+    assert runtime["status"] == "fail"
+    assert "bundled:uniformity_qc_runtime" in report["failures"]
+    assert report["success"] is False
+
+
 def test_strict_mode_rejects_distribution_version_mismatch(monkeypatch) -> None:
     def fake_version(name: str) -> str | None:
         if name == "crosspargen":

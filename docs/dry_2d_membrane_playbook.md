@@ -461,3 +461,23 @@ transactional repair checkpoint exists, the planner records
 structure before invoking formal LAMMPS. This exception does not cover a
 changed topology semantic hash, wall model, box height, run length, failed
 engine-health audit, missing output, or any other physical mismatch.
+
+Formal annealing recovery distinguishes four independently validated results:
+the 11 ns dynamics, formal post-EM, hard post-annealing geometry QC, and
+dry-membrane uniformity QC. A completed dynamics result is reusable when its
+input structure/topology, TPR, checkpoint, terminal GRO, segmented records,
+target time, and post-EM evidence remain compatible. A missing or stale
+uniformity result therefore selects a post-annealing QC boundary and does not
+restart the formal `mdrun`. The accepted resume audit records zero formal
+`mdrun` invocations for that recovery run.
+
+Uniformity analysis is provided by
+`crosspargen.dry_membrane_uniformity_qc`, including the functions formerly
+loaded from an external `dry_membrane_qc_v5.py`. The wrapper under `scripts/`
+uses a normal package import. Its provenance records the implementation module
+and source SHA256, input GRO and optional crosslink-summary hashes, command
+configuration, output TSV hash, return code, and finite metrics. No sibling
+checkout, user-home path, or file-system search participates in runtime
+selection. With `--uniformity-report-only`, threshold failures remain reported
+results, while missing inputs, non-finite metrics, execution failures, and
+invalid provenance remain hard errors.

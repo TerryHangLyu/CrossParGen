@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 import crosspargen.dry2d_integrated as dry2d
+from crosspargen.dry_membrane_uniformity_qc import implementation_provenance
 from crosspargen.dry2d_integrated import write_first_relaxation_plan
 
 
@@ -120,11 +121,30 @@ def test_full_execute_command_reuses_completed_formal_annealing(
     source_gro.write_text("clean\n0\n1 1 1\n", encoding="utf-8")
     source_top.write_text("[ system ]\nclean\n", encoding="utf-8")
     final_gro = formal / "formal_post_em_xy_wrapped.gro"
+    unwrapped_gro = formal / "formal_post_em.gro"
     final_top = formal / "topol.top"
     scores = formal / "post_annealing_candidate_scores.tsv"
     final_gro.write_text("final\n0\n1 1 1\n", encoding="utf-8")
+    unwrapped_gro.write_text("final\n0\n1 1 1\n", encoding="utf-8")
     final_top.write_text("[ system ]\nfinal\n", encoding="utf-8")
     scores.write_text("accepted\ntrue\n", encoding="utf-8")
+    (formal / "post_annealing_uniformity_qc_audit.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                **implementation_provenance(),
+                "input_gro_sha256": hashlib.sha256(
+                    unwrapped_gro.read_bytes()
+                ).hexdigest(),
+                "xlink_summary_sha256": None,
+                "output_tsv_sha256": hashlib.sha256(scores.read_bytes()).hexdigest(),
+                "crosslinker_resname": "XLK",
+                "num_chains": 10,
+                "finite_numeric_metrics": True,
+            }
+        ),
+        encoding="utf-8",
+    )
     (package / "final_qc.json").write_text(
         json.dumps(
             {

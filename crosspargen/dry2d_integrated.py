@@ -74,6 +74,7 @@ from .gromacs_topology_bundle import (
 )
 from .dry2d_resume import (
     RESUME_SEMANTICS_VERSION,
+    assess_formal_annealing_dynamics,
     build_dry2d_resume_plan,
     evaluate_completed_first_dry,
     mdp_semantic_sha256,
@@ -85,6 +86,7 @@ from .dry2d_stage_resume import (
     evaluate_counterion_resume,
     migrate_counterion_audit,
 )
+from .dry_membrane_uniformity_qc import validate_uniformity_qc_provenance
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import ensure_boss51_chloride_forcefield
 from .academic_opls_parameterization import (
@@ -4822,6 +4824,7 @@ def run_formal_post_crosslink_annealing(
     package_dir: Path,
     *,
     system: str,
+    chains: int = 10,
     gmx_executable: str = "gmx",
     jobs: int = 32,
     ntomp: int = 8,
@@ -4875,6 +4878,8 @@ def run_formal_post_crosslink_annealing(
     source_top = Path(str(source_top_value)).resolve() if source_top_value else None
     existing_audit_path = package_dir / "formal_annealing_audit.json"
     existing_post_qc_path = package_dir / "post_annealing_dry_qc.json"
+    existing_audit: dict[str, Any] = {}
+    existing_post_qc: dict[str, Any] = {}
     if existing_audit_path.is_file() and existing_post_qc_path.is_file():
         existing_audit = read_json(existing_audit_path)
         existing_post_qc = read_json(existing_post_qc_path)
@@ -4883,6 +4888,19 @@ def run_formal_post_crosslink_annealing(
             Path(str(existing_post_qc.get("final_topology", ""))),
             Path(str(existing_post_qc.get("dry_qc_scores", ""))),
         ]
+        existing_uniformity_audit = workdir / "post_annealing_uniformity_qc_audit.json"
+        existing_uniformity_validation = validate_uniformity_qc_provenance(
+            existing_uniformity_audit,
+            gro=workdir / "formal_post_em.gro",
+            output=workdir / "post_annealing_candidate_scores.tsv",
+            xlink_summary=(
+                workdir / "xlink_balance_summary.csv"
+                if (workdir / "xlink_balance_summary.csv").is_file()
+                else None
+            ),
+            crosslinker_resname="XLK",
+            num_chains=chains,
+        )
         recorded_input_hashes = existing_audit.get("input_sha256", {})
         current_input_hashes = {
             "structure": _sha256(source_gro) if source_gro and source_gro.is_file() else None,
@@ -4921,6 +4939,7 @@ def run_formal_post_crosslink_annealing(
             and input_paths_match
             and hashes_match
             and all(path.is_file() for path in required_paths)
+            and existing_uniformity_validation.get("accepted")
         ):
             reused_audit = {
                 **existing_audit,
@@ -4930,6 +4949,7 @@ def run_formal_post_crosslink_annealing(
                 ),
                 "reused_existing_completed_stage": True,
                 "reused_existing_audit": str(existing_audit_path),
+                "uniformity_qc_provenance_validation": existing_uniformity_validation,
             }
             reused_post_qc = {
                 **existing_post_qc,
@@ -4998,57 +5018,76 @@ def run_formal_post_crosslink_annealing(
     assert source_gro is not None and source_top is not None
     if not source_gro.is_file() or not source_top.is_file():
         raise FileNotFoundError(f"Formal annealing input missing: {source_gro} {source_top}")
-    workdir.mkdir(parents=True, exist_ok=True)
-    _write_formal_em_mdp(workdir / "formal_em.mdp")
-    _write_formal_annealing_mdp(workdir / "formal_annealing.mdp")
-    _center_gro_z(source_gro, workdir / "input_centered.gro")
-    forcefield_dir = _single_forcefield_dir(package_dir)
-    topology_bundle_staging = _stage_formal_annealing_topology_bundle(
-        source_top,
-        workdir,
-        forcefield_dir,
-    )
-    wall_atomtype_overlay = _ensure_wall_atomtype_overlay(
-        workdir / "topol.top", forcefield_dir
-    )
+    dynamics_resume = assess_formal_annealing_dynamics(package_dir)
+    reuse_completed_dynamics = bool(dynamics_resume.get("accepted"))
     xlink_summary = package_dir / "xlink_balance_summary.csv"
-    if xlink_summary.is_file():
-        shutil.copy2(xlink_summary, workdir / "xlink_balance_summary.csv")
-
-    pre_em = _run_gmx_grompp_mdrun(
-        workdir,
-        gmx_executable=gmx_executable,
-        mdp="formal_em.mdp",
-        coordinates="input_centered.gro",
-        topology="topol.top",
-        deffnm="formal_pre_em",
-        ntomp=ntomp,
-        request_gpu=request_gpu,
-    )
-    annealing = {"success": False, "skipped": True, "reason": "pre_em_failed"}
-    post_em = {"success": False, "skipped": True, "reason": "annealing_failed"}
-    if pre_em.get("success"):
-        annealing = _run_formal_annealing_segmented(
+    if reuse_completed_dynamics:
+        pre_em = {
+            **dynamics_resume["pre_em"],
+            "reused_existing_completed_stage": True,
+        }
+        annealing = {
+            **dynamics_resume["annealing"],
+            "reused_existing_completed_stage": True,
+            "mdrun_invocations_current_run": 0,
+        }
+        post_em = {
+            **dynamics_resume["post_em"],
+            "reused_existing_completed_stage": True,
+        }
+        topology_bundle_staging = existing_audit.get("topology_bundle_staging", {})
+        wall_atomtype_overlay = existing_audit.get("wall_atomtype_overlay", {})
+        workdir.mkdir(parents=True, exist_ok=True)
+    else:
+        workdir.mkdir(parents=True, exist_ok=True)
+        _write_formal_em_mdp(workdir / "formal_em.mdp")
+        _write_formal_annealing_mdp(workdir / "formal_annealing.mdp")
+        _center_gro_z(source_gro, workdir / "input_centered.gro")
+        forcefield_dir = _single_forcefield_dir(package_dir)
+        topology_bundle_staging = _stage_formal_annealing_topology_bundle(
+            source_top,
             workdir,
-            gmx_executable=gmx_executable,
-            mdp="formal_annealing.mdp",
-            coordinates="formal_pre_em.gro",
-            topology="topol.top",
-            deffnm="formal_annealing",
-            ntomp=ntomp,
-            request_gpu=request_gpu,
+            forcefield_dir,
         )
-    if annealing.get("success"):
-        post_em = _run_gmx_grompp_mdrun(
+        wall_atomtype_overlay = _ensure_wall_atomtype_overlay(
+            workdir / "topol.top", forcefield_dir
+        )
+        pre_em = _run_gmx_grompp_mdrun(
             workdir,
             gmx_executable=gmx_executable,
             mdp="formal_em.mdp",
-            coordinates="formal_annealing.gro",
+            coordinates="input_centered.gro",
             topology="topol.top",
-            deffnm="formal_post_em",
+            deffnm="formal_pre_em",
             ntomp=ntomp,
             request_gpu=request_gpu,
         )
+        annealing = {"success": False, "skipped": True, "reason": "pre_em_failed"}
+        post_em = {"success": False, "skipped": True, "reason": "annealing_failed"}
+        if pre_em.get("success"):
+            annealing = _run_formal_annealing_segmented(
+                workdir,
+                gmx_executable=gmx_executable,
+                mdp="formal_annealing.mdp",
+                coordinates="formal_pre_em.gro",
+                topology="topol.top",
+                deffnm="formal_annealing",
+                ntomp=ntomp,
+                request_gpu=request_gpu,
+            )
+        if annealing.get("success"):
+            post_em = _run_gmx_grompp_mdrun(
+                workdir,
+                gmx_executable=gmx_executable,
+                mdp="formal_em.mdp",
+                coordinates="formal_annealing.gro",
+                topology="topol.top",
+                deffnm="formal_post_em",
+                ntomp=ntomp,
+                request_gpu=request_gpu,
+            )
+    if xlink_summary.is_file() and not (workdir / "xlink_balance_summary.csv").is_file():
+        shutil.copy2(xlink_summary, workdir / "xlink_balance_summary.csv")
 
     wrapped_post_em_name = "formal_post_em_xy_wrapped.gro"
     xy_wrap_audit = (
@@ -5096,18 +5135,19 @@ def run_formal_post_crosslink_annealing(
         if post_em.get("success")
         else {}
     )
-    dry_qc_script = MAINLINE_ROOT / "scripts" / "generalized_dry_membrane_qc.py"
     dry_qc_rc = -1
     dry_qc_stdout = workdir / "dry_membrane_qc.stdout"
     scores_path = workdir / "post_annealing_candidate_scores.tsv"
-    if post_em.get("success") and dry_qc_script.is_file():
+    uniformity_audit_path = workdir / "post_annealing_uniformity_qc_audit.json"
+    if post_em.get("success"):
         if scores_path.is_file():
             scores_path.unlink()
         env = os.environ.copy()
-        env["Num_of_Chain"] = "10"
+        env["Num_of_Chain"] = str(chains)
         command = [
             sys.executable,
-            str(dry_qc_script),
+            "-m",
+            "crosspargen.dry_membrane_uniformity_qc",
             "--gro",
             "formal_post_em.gro",
             "--label",
@@ -5116,10 +5156,18 @@ def run_formal_post_crosslink_annealing(
             str(scores_path.name),
             "--crosslinker-resname",
             "XLK",
+            "--num-chains",
+            str(chains),
+            "--audit",
+            uniformity_audit_path.name,
+            "--overwrite",
         ]
         if (workdir / "xlink_balance_summary.csv").is_file():
             command.extend(["--xlink-summary", "xlink_balance_summary.csv"])
         dry_qc_rc = _run_logged(command, workdir, dry_qc_stdout, env=env)
+    uniformity_qc = (
+        read_json(uniformity_audit_path) if uniformity_audit_path.is_file() else {}
+    )
 
     final_bond = geometry_qc.get("bond", {})
     final_detect = geometry_qc.get("detect", {})
@@ -5139,6 +5187,14 @@ def run_formal_post_crosslink_annealing(
         and int(production_membrane_qc.get("out_of_box_atom_count", -1)) == 0
         and dry_qc_rc == 0
         and scores_path.is_file()
+        and bool(uniformity_qc.get("accepted"))
+    )
+    current_mdrun_invocations = sum(
+        1
+        for record in annealing.get("mdrun_segment_records", [])
+        if isinstance(record, dict)
+        and isinstance(record.get("command"), list)
+        and "mdrun" in record["command"]
     )
     audit = {
         "created_at": utc_timestamp(),
@@ -5161,14 +5217,73 @@ def run_formal_post_crosslink_annealing(
         "pre_em": pre_em,
         "annealing": annealing,
         "post_em": post_em,
+        "formal_dynamics_reused": reuse_completed_dynamics,
+        "formal_dynamics_resume_assessment": dynamics_resume,
+        "formal_dynamics_mdrun_invocations_current_run": (
+            0 if reuse_completed_dynamics else current_mdrun_invocations
+        ),
         "post_em_xy_wrap": xy_wrap_audit,
         "xy_unwrapped_visualization": visualization_audit,
         "dry_qc_returncode": dry_qc_rc,
         "dry_qc_scores": str(scores_path),
+        "uniformity_qc": uniformity_qc,
+        "uniformity_qc_audit": str(uniformity_audit_path),
         "membrane_visual_geometry_qc": membrane_qc,
         "wrapped_production_geometry_qc": production_membrane_qc,
         "gpu_requested": request_gpu,
     }
+    dynamics_substage = {
+        "created_at": utc_timestamp(),
+        "phase": "dry2d_formal_annealing_dynamics",
+        "accepted": bool(
+            annealing.get("success")
+            and annealing.get("target_reached")
+            and (workdir / "formal_annealing.gro").is_file()
+            and (workdir / "formal_annealing.cpt").is_file()
+        ),
+        "status": "migrated_valid" if reuse_completed_dynamics else "completed_current_run",
+        "reused_existing_completed_stage": reuse_completed_dynamics,
+        "mdrun_invocations_current_run": audit[
+            "formal_dynamics_mdrun_invocations_current_run"
+        ],
+        "target_time_ps": annealing.get("target_time_ps"),
+        "last_checkpoint_time_ps": annealing.get("last_checkpoint_time_ps"),
+        "trajectory_gro": str(workdir / "formal_annealing.gro"),
+        "trajectory_gro_sha256": (
+            _sha256(workdir / "formal_annealing.gro")
+            if (workdir / "formal_annealing.gro").is_file()
+            else None
+        ),
+        "checkpoint": str(workdir / "formal_annealing.cpt"),
+        "checkpoint_sha256": (
+            _sha256(workdir / "formal_annealing.cpt")
+            if (workdir / "formal_annealing.cpt").is_file()
+            else None
+        ),
+        "resume_assessment": dynamics_resume,
+    }
+    post_em_substage = {
+        "created_at": utc_timestamp(),
+        "phase": "dry2d_formal_post_em",
+        "accepted": bool(
+            post_em.get("success")
+            and post_em.get("maximum_force") is not None
+            and float(post_em["maximum_force"]) < 500.0
+            and (workdir / "formal_post_em.gro").is_file()
+        ),
+        "status": "migrated_valid" if reuse_completed_dynamics else "completed_current_run",
+        "reused_existing_completed_stage": reuse_completed_dynamics,
+        "maximum_force": post_em.get("maximum_force"),
+        "maximum_force_limit": 500.0,
+        "structure": str(workdir / "formal_post_em.gro"),
+        "structure_sha256": (
+            _sha256(workdir / "formal_post_em.gro")
+            if (workdir / "formal_post_em.gro").is_file()
+            else None
+        ),
+    }
+    write_json(package_dir / "formal_annealing_dynamics_audit.json", dynamics_substage)
+    write_json(package_dir / "formal_post_em_audit.json", post_em_substage)
     write_json(package_dir / "formal_annealing_audit.json", audit)
     post_qc = {
         "created_at": utc_timestamp(),
@@ -5181,6 +5296,8 @@ def run_formal_post_crosslink_annealing(
         "wrapped_production_geometry_qc": production_membrane_qc,
         "dry_qc_returncode": dry_qc_rc,
         "dry_qc_scores": str(scores_path),
+        "uniformity_qc": uniformity_qc,
+        "uniformity_qc_audit": str(uniformity_audit_path),
         "final_structure": str(workdir / wrapped_post_em_name),
         "unwrapped_post_em_structure": str(workdir / "formal_post_em.gro"),
         "xy_unwrapped_visualization": visualization_audit,
@@ -6068,28 +6185,36 @@ def run_integrated_annealing_energy_search(
 
     scores_path = qc_dir / "best_observed_candidate_scores.tsv"
     dry_qc_stdout = qc_dir / "dry_membrane_qc.stdout"
-    dry_qc_script = MAINLINE_ROOT / "scripts" / "generalized_dry_membrane_qc.py"
+    uniformity_audit_path = qc_dir / "best_observed_uniformity_qc_audit.json"
     dry_qc_rc = -1
-    if dry_qc_script.is_file():
-        if scores_path.is_file():
-            scores_path.unlink()
-        env = os.environ.copy()
-        env["Num_of_Chain"] = str(chains)
-        command = [
-            sys.executable,
-            str(dry_qc_script),
-            "--gro",
-            best_gro.name,
-            "--label",
-            f"system{system}_best_observed_energy_minimum",
-            "--out",
-            scores_path.name,
-            "--crosslinker-resname",
-            "XLK",
-        ]
-        if (qc_dir / "xlink_balance_summary.csv").is_file():
-            command.extend(["--xlink-summary", "xlink_balance_summary.csv"])
-        dry_qc_rc = _run_logged(command, qc_dir, dry_qc_stdout, env=env)
+    if scores_path.is_file():
+        scores_path.unlink()
+    env = os.environ.copy()
+    env["Num_of_Chain"] = str(chains)
+    command = [
+        sys.executable,
+        "-m",
+        "crosspargen.dry_membrane_uniformity_qc",
+        "--gro",
+        best_gro.name,
+        "--label",
+        f"system{system}_best_observed_energy_minimum",
+        "--out",
+        scores_path.name,
+        "--crosslinker-resname",
+        "XLK",
+        "--num-chains",
+        str(chains),
+        "--audit",
+        uniformity_audit_path.name,
+        "--overwrite",
+    ]
+    if (qc_dir / "xlink_balance_summary.csv").is_file():
+        command.extend(["--xlink-summary", "xlink_balance_summary.csv"])
+    dry_qc_rc = _run_logged(command, qc_dir, dry_qc_stdout, env=env)
+    uniformity_qc = (
+        read_json(uniformity_audit_path) if uniformity_audit_path.is_file() else {}
+    )
 
     valid_cycles = [
         row
@@ -6120,6 +6245,7 @@ def run_integrated_annealing_energy_search(
         and int(production_membrane_qc.get("out_of_box_atom_count", -1)) == 0
         and dry_qc_rc == 0
         and scores_path.is_file()
+        and bool(uniformity_qc.get("accepted"))
     )
     post_qc = {
         "created_at": utc_timestamp(),
@@ -6137,6 +6263,8 @@ def run_integrated_annealing_energy_search(
         "wrapped_production_geometry_qc": production_membrane_qc,
         "dry_qc_returncode": dry_qc_rc,
         "dry_qc_scores": str(scores_path),
+        "uniformity_qc": uniformity_qc,
+        "uniformity_qc_audit": str(uniformity_audit_path),
         "final_structure": str(qc_dir / wrapped_name),
         "unwrapped_post_em_structure": str(best_gro),
         "xy_unwrapped_visualization": visualization_audit,
@@ -7965,6 +8093,7 @@ def run_one_system(
         formal_annealing, post_annealing_qc = run_formal_post_crosslink_annealing(
             package_dir,
             system=system,
+            chains=chains,
             gmx_executable=resolved_gmx,
             ntomp=gromacs_ntomp,
             execute=execute_formal_annealing,

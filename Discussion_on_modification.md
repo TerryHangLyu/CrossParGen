@@ -12781,3 +12781,29 @@ topology 只有在其文件 SHA256 等于旧 audit 记录值时才能参与旧�
 键图身份；恢复时重新计算三者，旧版本 checkpoint 或被修改的 topology 副本均不复用。
 正式 LAMMPS 输出发布时也记录 GROMACS 输入键图和 LAMMPS data 输出键图，并在两者
 同时可用但不一致时拒绝发布。最小镜像几何 QC 算法没有改变。
+
+## 2026-09-28: 退火后 uniformity QC 内置化与正式动力学子阶段续跑
+
+四套生产服务器 dry2d 运行均已完成 11 ns 正式 GROMACS 退火、checkpoint 转换、
+post-EM 和共价几何硬检查，却在最后的 uniformity QC 同时失败。直接原因是
+`scripts/generalized_dry_membrane_qc.py` 通过 `importlib` 从 CrossParGen 仓库外的
+`Algorithms_for_building_2D_membrane/dry_membrane_qc_v5.py` 加载实现。该文件只存在于
+开发机的历史目录，没有进入 GitHub、Python 包或 wheel，因此开发目录布局偶然掩盖了
+不可移植依赖。
+
+所需算法现固定在可安装模块 `crosspargen.dry_membrane_uniformity_qc` 中，脚本入口只做
+正常包内 import。运行审计绑定实现模块/路径/源码 SHA256、输入 GRO、可选 xlink
+summary、参数、输出 TSV 和有限数值检查；输入、实现、配置或输出任一变化都会使旧结果
+失效。`doctor` 的 dry2d profiles 现在实际导入该模块并运行最小自检，同时拒绝实现来源
+逃出 `crosspargen` 包目录。隔离测试只复制最小可安装包到没有任何兄弟项目的临时目录，
+并通过真实 subprocess 生成候选分数，防止开发机外部目录再次掩盖缺陷。
+
+正式退火的恢复证据也从单一 `accepted` 拆为动力学、post-EM、硬几何 QC、uniformity
+QC 和最终 acceptance。只要 11 ns 分段记录全部 `advanced=true`/`returncode=0`、达到
+目标时间，且 TPR/CPT/终态 GRO、输入 topology/坐标和 post-EM 证据兼容，恢复计划就把
+动力学标记为 `migrated_valid`，action 为
+`reuse_dynamics_and_rerun_post_qc`。执行器在该路径中不会重写退火输入，也不会调用
+pre-EM、分段退火或 post-EM `mdrun`，只重新包装终态并执行缺失的退火后 QC。审计显式
+记录 `formal_dynamics_reused=true` 和
+`formal_dynamics_mdrun_invocations_current_run=0`。均匀性 report-only 仍完整记录严格阈值
+结果，但阈值超限不成为硬失败；工具异常、缺失输出、NaN 或 provenance 错误仍然失败。

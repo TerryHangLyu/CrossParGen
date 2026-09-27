@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -32,8 +33,8 @@ from .fixed_z_box import (
 )
 
 
-RESUME_PLAN_SCHEMA_VERSION = 5
-RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v5"
+RESUME_PLAN_SCHEMA_VERSION = 6
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v6"
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _VALID_REUSE_STATES = {"valid", "migrated_valid"}
@@ -355,6 +356,153 @@ def _audit_stage(
         "audit_exists": audit_path.is_file(),
         "artifacts": artifact_rows,
         "reasons": [] if status == "valid" else ["audit_not_accepted_or_artifact_missing"],
+    }
+
+
+def assess_formal_annealing_dynamics(
+    package_dir: Path,
+    *,
+    expected_target_time_ps: float = 11000.0,
+) -> dict[str, Any]:
+    """Read-only validation of a completed formal trajectory and post-EM.
+
+    The overall formal audit may be rejected by a later uniformity-QC tool
+    failure.  That must not invalidate a trajectory that reached its physical
+    target and already produced a converged post-EM structure.
+    """
+
+    package_dir = package_dir.resolve()
+    audit_path = package_dir / "formal_annealing_audit.json"
+    final_qc_path = package_dir / "final_qc.json"
+    audit = read_json(audit_path) if audit_path.is_file() else {}
+    final_qc = read_json(final_qc_path) if final_qc_path.is_file() else {}
+    workdir = Path(str(audit.get("workdir") or package_dir / "formal_annealing")).resolve()
+    source_gro = Path(str(final_qc.get("final_structure") or "/nonexistent")).resolve()
+    source_topology = Path(str(final_qc.get("final_topology") or "/nonexistent")).resolve()
+    recorded_hashes = audit.get("input_sha256", {})
+    annealing = audit.get("annealing", {}) if isinstance(audit.get("annealing"), dict) else {}
+    pre_em = audit.get("pre_em", {}) if isinstance(audit.get("pre_em"), dict) else {}
+    post_em = audit.get("post_em", {}) if isinstance(audit.get("post_em"), dict) else {}
+    segmented_path = workdir / "formal_annealing_segmented_audit.json"
+    segmented = read_json(segmented_path) if segmented_path.is_file() else {}
+    records = annealing.get("mdrun_segment_records") or segmented.get("segments") or []
+    mdrun_records = [
+        row
+        for row in records
+        if isinstance(row, dict)
+        and isinstance(row.get("command"), list)
+        and "mdrun" in row["command"]
+    ]
+    segment_records_clean = bool(mdrun_records) and all(
+        row.get("returncode") == 0 and row.get("advanced") is True
+        for row in mdrun_records
+    )
+    target_time = annealing.get("target_time_ps")
+    checkpoint_time = annealing.get("last_checkpoint_time_ps")
+    try:
+        target_reached = bool(
+            annealing.get("target_reached")
+            and float(target_time) >= expected_target_time_ps - 1.0e-3
+            and float(checkpoint_time) >= expected_target_time_ps - 1.0e-3
+        )
+    except (TypeError, ValueError):
+        target_reached = False
+    try:
+        post_em_force_accepted = bool(
+            post_em.get("success")
+            and math.isfinite(float(post_em.get("maximum_force")))
+            and float(post_em.get("maximum_force")) < 500.0
+        )
+    except (TypeError, ValueError):
+        post_em_force_accepted = False
+
+    source_structure_hash = sha256_file(source_gro) if source_gro.is_file() else None
+    source_topology_hash = (
+        sha256_file(source_topology) if source_topology.is_file() else None
+    )
+    source_topology_semantic = (
+        topology_semantic_sha256(source_topology)
+        if source_topology.is_file()
+        else None
+    )
+    recorded_structure_hash = recorded_hashes.get("structure")
+    recorded_topology_hash = recorded_hashes.get("topology")
+    recorded_topology_semantic = recorded_hashes.get("topology_semantic")
+    input_hashes_compatible = bool(
+        recorded_structure_hash
+        and recorded_structure_hash == source_structure_hash
+        and (
+            recorded_topology_hash == source_topology_hash
+            or (
+                recorded_topology_semantic
+                and recorded_topology_semantic == source_topology_semantic
+            )
+        )
+    )
+    input_paths_compatible = bool(
+        source_gro.is_file()
+        and source_topology.is_file()
+        and Path(str(audit.get("input_structure") or "/nonexistent")).resolve()
+        == source_gro
+        and Path(str(audit.get("input_topology") or "/nonexistent")).resolve()
+        == source_topology
+    )
+    artifacts = {
+        "formal_pre_em_gro": workdir / "formal_pre_em.gro",
+        "formal_annealing_tpr": workdir / "formal_annealing.tpr",
+        "formal_annealing_cpt": workdir / "formal_annealing.cpt",
+        "formal_annealing_gro": workdir / "formal_annealing.gro",
+        "formal_post_em_gro": workdir / "formal_post_em.gro",
+        "formal_topology": workdir / "topol.top",
+    }
+    artifact_rows = {
+        key: {
+            "path": str(path),
+            "exists": path.is_file(),
+            "sha256": sha256_file(path) if path.is_file() else None,
+        }
+        for key, path in artifacts.items()
+    }
+    checks = {
+        "formal_audit_exists": audit_path.is_file(),
+        "accepted_pre_annealing_input": bool(final_qc.get("accepted")),
+        "input_paths_compatible": input_paths_compatible,
+        "input_hashes_compatible": input_hashes_compatible,
+        "pre_em_success": bool(pre_em.get("success")),
+        "annealing_success": bool(annealing.get("success")),
+        "annealing_target_reached": target_reached,
+        "segmented_audit_exists": segmented_path.is_file(),
+        "all_mdrun_segments_advanced_cleanly": segment_records_clean,
+        "post_em_success_and_force_accepted": post_em_force_accepted,
+        "required_artifacts_complete": all(
+            row["exists"] for row in artifact_rows.values()
+        ),
+    }
+    accepted = all(checks.values())
+    return {
+        "schema_version": 1,
+        "phase": "dry2d_formal_annealing_dynamics_resume_assessment",
+        "accepted": accepted,
+        "status": "migrated_valid" if accepted else "stale",
+        "action": "reuse_dynamics_and_rerun_post_qc" if accepted else "rerun",
+        "formal_annealing_audit": str(audit_path),
+        "final_qc": str(final_qc_path),
+        "workdir": str(workdir),
+        "expected_target_time_ps": expected_target_time_ps,
+        "checks": checks,
+        "failures": [name for name, passed in checks.items() if not passed],
+        "artifacts": artifact_rows,
+        "pre_em": pre_em,
+        "annealing": annealing,
+        "post_em": post_em,
+        "input_sha256": {
+            "structure": source_structure_hash,
+            "topology": source_topology_hash,
+            "topology_semantic": source_topology_semantic,
+        },
+        "completed_mdrun_segment_count": len(mdrun_records),
+        "overall_formal_acceptance_before_resume": bool(audit.get("accepted")),
+        "post_qc_only_failure_can_be_repaired_without_mdrun": accepted,
     }
 
 
@@ -1061,6 +1209,18 @@ def build_dry2d_resume_plan(
         audit_relative="formal_annealing_audit.json",
         accepted_keys=("accepted",),
     )
+    formal_dynamics = assess_formal_annealing_dynamics(package_dir)
+    if not formal.get("reusable") and formal_dynamics.get("accepted"):
+        formal = {
+            **formal,
+            "status": "migrated_valid",
+            "reusable": True,
+            "action": "reuse_dynamics_and_rerun_post_qc",
+            "dynamics_resume_assessment": formal_dynamics,
+            "reasons": [
+                "formal_dynamics_and_post_em_are_complete; only post-annealing QC remains"
+            ],
+        }
     post_qc = _audit_stage(
         package_dir,
         stage="post_annealing_qc",
@@ -1140,6 +1300,11 @@ def build_dry2d_resume_plan(
             invalidated_by = row["stage"]
     for row in stages:
         row["action"] = stage_action(row["status"])
+        if (
+            row["stage"] == "formal_annealing"
+            and row.get("dynamics_resume_assessment", {}).get("accepted")
+        ):
+            row["action"] = "reuse_dynamics_and_rerun_post_qc"
     boundary = next(
         (
             row["stage"]

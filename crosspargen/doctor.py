@@ -20,6 +20,10 @@ from .external_tools import resolve_executable
 from .lammps_acceleration import parse_lammps_help, probe_lammps_acceleration
 from .qm_resp_backend import resolve_qm_python, resolve_xtb
 from .selector_runtime import validate_selector_runtime
+from .dry_membrane_uniformity_qc import (
+    REQUIRED_RUNTIME_FUNCTIONS as UNIFORMITY_QC_REQUIRED_FUNCTIONS,
+    runtime_self_test as uniformity_qc_runtime_self_test,
+)
 
 
 PROFILE_REQUIREMENTS = {
@@ -36,6 +40,7 @@ PROFILE_REQUIREMENTS = {
         "intermol",
         "cleanup_runtime",
         "selector_runtime",
+        "uniformity_qc_runtime",
     },
     "gpu-dry2d": {
         "numpy",
@@ -47,6 +52,7 @@ PROFILE_REQUIREMENTS = {
         "intermol",
         "cleanup_runtime",
         "selector_runtime",
+        "uniformity_qc_runtime",
         "nvidia_smi",
     },
     "auto-dry2d": {
@@ -59,6 +65,7 @@ PROFILE_REQUIREMENTS = {
         "intermol",
         "cleanup_runtime",
         "selector_runtime",
+        "uniformity_qc_runtime",
         "qm_python",
         "xtb",
     },
@@ -77,8 +84,41 @@ PROFILE_REQUIREMENTS = {
         "mpiexec",
         "cleanup_runtime",
         "selector_runtime",
+        "uniformity_qc_runtime",
     },
 }
+
+
+def validate_uniformity_qc_runtime() -> dict[str, Any]:
+    from . import dry_membrane_uniformity_qc as implementation
+
+    source = Path(implementation.__file__).resolve()
+    package_dir = Path(__file__).resolve().parent
+    missing = [
+        name
+        for name in UNIFORMITY_QC_REQUIRED_FUNCTIONS
+        if not callable(getattr(implementation, name, None))
+    ]
+    try:
+        self_test = uniformity_qc_runtime_self_test()
+        probe_error = None
+    except Exception as exc:
+        self_test = {"accepted": False}
+        probe_error = f"{type(exc).__name__}: {exc}"
+    inside_package = source.parent == package_dir
+    accepted = bool(not missing and inside_package and self_test.get("accepted"))
+    return {
+        "accepted": accepted,
+        "implementation_module": implementation.__name__,
+        "implementation_source": str(source),
+        "package_dir": str(package_dir),
+        "inside_crosspargen_package": inside_package,
+        "required_functions": list(UNIFORMITY_QC_REQUIRED_FUNCTIONS),
+        "missing_functions": missing,
+        "self_test": self_test,
+        "probe_error": probe_error,
+        "external_reference_used": False,
+    }
 
 
 def _distribution_version(name: str) -> str | None:
@@ -316,9 +356,26 @@ def build_doctor_report(
             ),
         }
     )
+    uniformity_qc_runtime = validate_uniformity_qc_runtime()
+    uniformity_qc_runtime.update(
+        {
+            "key": "uniformity_qc_runtime",
+            "required": "uniformity_qc_runtime" in required,
+            "available": bool(uniformity_qc_runtime["accepted"]),
+            "origin": uniformity_qc_runtime["implementation_source"],
+            "status": (
+                "pass"
+                if uniformity_qc_runtime["accepted"]
+                else "fail"
+                if "uniformity_qc_runtime" in required
+                else "skip"
+            ),
+        }
+    )
     bundled_components = {
         "cleanup_runtime": cleanup_runtime,
         "selector_runtime": selector_runtime,
+        "uniformity_qc_runtime": uniformity_qc_runtime,
     }
     failures = [
         f"python:{key}" for key, value in packages.items() if value["status"] == "fail"
