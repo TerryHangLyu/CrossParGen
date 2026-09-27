@@ -190,6 +190,7 @@ def stage_action(status: str) -> str:
     return {
         "valid": "reuse",
         "migrated_valid": "migrate_then_reuse",
+        "superseded_valid": "reuse_downstream_terminal",
         "superseded_pending_validation": "validate_downstream_checkpoint",
         "resumable": "resume_next_iteration",
         "migrated_pending_validation": "run_fresh_pre_em_qc",

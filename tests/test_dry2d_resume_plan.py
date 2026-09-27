@@ -8,6 +8,7 @@ import pytest
 
 import crosspargen.dry2d_integrated as dry2d
 from crosspargen.dry2d_resume import (
+    _accepted_post_cleanup_terminal,
     build_dry2d_resume_plan,
     evaluate_completed_first_dry,
     evaluate_first_dry_checkpoint,
@@ -16,8 +17,10 @@ from crosspargen.dry2d_resume import (
 )
 from crosspargen.dry2d_stage_resume import (
     COUNTERION_INSERTION_POLICY_VERSION,
+    gromacs_bond_graph_identity,
     lammps_topology_semantic_sha256,
     stable_sha256,
+    write_geometry_checkpoint,
 )
 from crosspargen.fixed_z_box import (
     DRY2D_LAMMPS_WALL_MODEL_VERSION,
@@ -28,6 +31,130 @@ from crosspargen.fixed_z_box import (
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _three_atom_gro(path: Path, *, shift: float = 0.0) -> None:
+    path.write_text(
+        "probe\n3\n"
+        f"{1:5d}{'POL':<5}{'C1':>5}{1:5d}{0.1 + shift:8.3f}{0.1:8.3f}{5.0:8.3f}\n"
+        f"{1:5d}{'POL':<5}{'C2':>5}{2:5d}{0.2 + shift:8.3f}{0.1:8.3f}{5.0:8.3f}\n"
+        f"{1:5d}{'POL':<5}{'C3':>5}{3:5d}{0.3 + shift:8.3f}{0.1:8.3f}{5.0:8.3f}\n"
+        "3.0 3.0 10.0\n",
+        encoding="ascii",
+    )
+
+
+def _three_atom_topology(path: Path) -> None:
+    path.write_text(
+        "[ moleculetype ]\nPOL 3\n[ atoms ]\n"
+        "1 C 1 POL C1 1 0 12\n"
+        "2 C 1 POL C2 2 0 12\n"
+        "3 C 1 POL C3 3 0 12\n"
+        "[ bonds ]\n1 2 1\n2 3 1\n"
+        "[ system ]\nprobe\n[ molecules ]\nPOL 1\n",
+        encoding="ascii",
+    )
+
+
+def test_accepted_post_cleanup_terminal_supersedes_mutated_counterion_output(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    post_dir = package / "cleanup_profiles" / "post_crosslink_product"
+    workdir = post_dir / "workdir"
+    workdir.mkdir(parents=True)
+    source = workdir / "cleanup_pre_em_box_restored.gro"
+    final = package / "crosslinked_full_2d_raw" / "neutral_final.gro"
+    final.parent.mkdir()
+    topology = workdir / "topol.top"
+    final_topology = final.parent / "topol.top"
+    _three_atom_gro(source)
+    _three_atom_gro(final, shift=0.01)
+    _three_atom_topology(topology)
+    final_topology.write_bytes(topology.read_bytes())
+    topology_semantic = lammps_topology_semantic_sha256(topology)
+    topology_graph = gromacs_bond_graph_identity(topology)
+    counterion_audit = package / "system091_counterion_insertion_audit.json"
+    counterion_audit.write_text(json.dumps({"passed": True}), encoding="utf-8")
+    physical_context = {
+        "pbc_dimensions": "xy",
+        "target_box_height_nm": 10.0,
+        "wall_model_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        "counterion_count": 0,
+        "counterion_source_gro_sha256": "original-counterion-output",
+        "topology_lammps_semantic_sha256": topology_semantic,
+        "topology_bond_graph_sha256": topology_graph["bond_graph_sha256"],
+    }
+    checkpoint = write_geometry_checkpoint(
+        post_dir / "geometry_repair",
+        iteration=0,
+        input_gro=source,
+        output_gro=source,
+        topology=topology,
+        qc={"accepted": True},
+        accepted=True,
+        kind="geometry_repair_round",
+        physical_context=physical_context,
+        runtime_resources={"lammps_ranks": 12},
+        previous_checkpoint_id=None,
+    )
+    (post_dir / "pre_em_geometry_repair_audit.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "status": "valid",
+                "source_gro": str(source),
+                "source_gro_sha256": _sha256(source),
+                "topology": str(topology),
+                "topology_semantic_sha256": topology_semantic,
+                "fresh_validation": {"accepted": True},
+                "counterion_provenance": {
+                    "accepted": True,
+                    "audit": str(counterion_audit),
+                    "audit_sha256": _sha256(counterion_audit),
+                    "counterion_count": 0,
+                    "output_gro_sha256": "original-counterion-output",
+                    "policy_version": COUNTERION_INSERTION_POLICY_VERSION,
+                    "wall_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+                },
+                "checkpoint": checkpoint,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (package / "final_qc.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "bond_fail_count": 0,
+                "angle_fail_count": 0,
+                "piercing_count": 0,
+                "network_connectivity_accepted": True,
+                "network_component_count": 1,
+                "final_structure": str(final),
+                "final_topology": str(final_topology),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    accepted = _accepted_post_cleanup_terminal(
+        package,
+        expected_counterions=0,
+        expected_pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+    )
+    assert accepted["accepted"] is True
+
+    final.write_text("mutated\n0\n3 3 10\n", encoding="ascii")
+    rejected = _accepted_post_cleanup_terminal(
+        package,
+        expected_counterions=0,
+        expected_pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+    )
+    assert rejected["accepted"] is False
+    assert "final_structure_identity" in rejected["failures"]
 
 
 def test_mdp_semantics_ignore_format_and_comments_but_not_physics(

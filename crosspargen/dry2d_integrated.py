@@ -7314,6 +7314,15 @@ def run_one_system(
         str(row["stage"]): str(row.get("action") or "rerun")
         for row in resume_plan.get("stages", [])
     }
+    reuse_post_cleanup_terminal = (
+        resume_stage_actions.get("final_gromacs_em_and_qc")
+        in {"reuse", "migrate_then_reuse"}
+        and resume_stage_actions.get("counterion_insertion")
+        == "reuse_downstream_terminal"
+        and resume_stage_actions.get("post_crosslink_lammps_cleanup")
+        == "reuse_downstream_terminal"
+    )
+    cleanup_runtime_required = bool(execute_cleanup and not reuse_post_cleanup_terminal)
     if reuse is None:
         # Existing run directories are not staged or otherwise mutated until
         # the complete resume decision has been written and accepted.
@@ -7348,8 +7357,8 @@ def run_one_system(
             or execute_formal_annealing
             or first_relaxation_requested
         ),
-        "lammps": bool(execute_cleanup),
-        "mpiexec": bool(execute_cleanup),
+        "lammps": cleanup_runtime_required,
+        "mpiexec": cleanup_runtime_required,
     }
     runtime_tools = resolve_md_runtime(
         gmx=gmx_executable,
@@ -7382,7 +7391,7 @@ def run_one_system(
     }
     runtime_tools["compatibility_failures"] = []
     if (
-        execute_cleanup
+        cleanup_runtime_required
         and any(managed_membership.values())
         and (
             not all(managed_membership.values())
@@ -7411,7 +7420,7 @@ def run_one_system(
         or mpiexec_command
         or "mpiexec"
     )
-    if execute_cleanup and resolved_lammps:
+    if cleanup_runtime_required and resolved_lammps:
         acceleration_probe_executable = (
             resolved_lammps_cpu
             if lammps_acceleration == "cpu" and resolved_lammps_cpu
@@ -7838,7 +7847,11 @@ def run_one_system(
                 pbc_dimensions=pbc_dimensions,
                 target_system_fingerprint=target.fingerprint,
             )
-    if (execute_topology or execute_cleanup) and topology.get("success"):
+    if (
+        not reuse_post_cleanup_terminal
+        and (execute_topology or execute_cleanup)
+        and topology.get("success")
+    ):
         verify_target("counterion_insertion_before_cleanup")
         counterions = add_chloride_counterions_with_retries(
             package_dir,
@@ -7856,7 +7869,12 @@ def run_one_system(
                 topology,
                 pbc_dimensions=pbc_dimensions,
             )
-    if execute_cleanup and topology.get("success") and counterions.get("passed"):
+    if (
+        not reuse_post_cleanup_terminal
+        and execute_cleanup
+        and topology.get("success")
+        and counterions.get("passed")
+    ):
         verify_target("cleanup")
         post_crosslink_workdir = Path(topology["coordinates"]).resolve().parents[1]
         cleanup = run_cleanup_profile(
@@ -7905,7 +7923,7 @@ def run_one_system(
                 "passed": bool(neutral_final.get("counterions", {}).get("passed")),
                 **neutral_final.get("counterions", {}),
             }
-    elif execute_cleanup:
+    elif execute_cleanup and not reuse_post_cleanup_terminal:
         cleanup = {
             "executed": False,
             "accepted": False,

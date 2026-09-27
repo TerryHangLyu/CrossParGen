@@ -32,13 +32,14 @@ from .fixed_z_box import (
 )
 
 
-RESUME_PLAN_SCHEMA_VERSION = 4
-RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v4"
+RESUME_PLAN_SCHEMA_VERSION = 5
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v5"
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _VALID_REUSE_STATES = {"valid", "migrated_valid"}
 _NONINVALID_STAGE_STATES = {
     *_VALID_REUSE_STATES,
+    "superseded_valid",
     "superseded_pending_validation",
 }
 
@@ -360,6 +361,161 @@ def _audit_stage(
 def _find_counterion_audit(package_dir: Path) -> Path | None:
     matches = sorted(package_dir.glob("system*_counterion_insertion_audit.json"))
     return matches[0] if len(matches) == 1 else None
+
+
+def _accepted_post_cleanup_terminal(
+    package_dir: Path,
+    *,
+    expected_counterions: int,
+    expected_pbc_dimensions: str,
+    target_box_height_nm: float | None,
+) -> dict[str, Any]:
+    """Validate the accepted pre-EM checkpoint and final GROMACS QC together.
+
+    A successful post-cleanup run legitimately overwrites the originally
+    published counterion coordinates while preserving their composition and
+    topology.  The accepted transactional geometry checkpoint plus the final
+    GROMACS QC therefore supersede an earlier output-GRO byte mismatch, but
+    only when their complete physical identity still validates.
+    """
+
+    def int_equals(value: Any, expected: int) -> bool:
+        try:
+            return int(value) == int(expected)
+        except (TypeError, ValueError):
+            return False
+
+    def float_equals(value: Any, expected: float | None) -> bool:
+        if expected is None:
+            return value is None
+        try:
+            return float(value) == float(expected)
+        except (TypeError, ValueError):
+            return False
+
+    post_dir = package_dir / "cleanup_profiles" / "post_crosslink_product"
+    audit_path = post_dir / "pre_em_geometry_repair_audit.json"
+    final_qc_path = package_dir / "final_qc.json"
+    audit = read_json(audit_path) if audit_path.is_file() else {}
+    final_qc = read_json(final_qc_path) if final_qc_path.is_file() else {}
+    source_gro = Path(str(audit.get("source_gro") or "/nonexistent"))
+    topology = Path(str(audit.get("topology") or "/nonexistent"))
+    checkpoint = audit.get("checkpoint") if isinstance(audit.get("checkpoint"), dict) else {}
+    physical = (
+        checkpoint.get("physical_context")
+        if isinstance(checkpoint.get("physical_context"), dict)
+        else {}
+    )
+    counterion = (
+        audit.get("counterion_provenance")
+        if isinstance(audit.get("counterion_provenance"), dict)
+        else {}
+    )
+    counterion_audit = Path(str(counterion.get("audit") or "/nonexistent"))
+    valid_checkpoints = completed_geometry_checkpoints(post_dir / "geometry_repair")
+    checkpoint_id = checkpoint.get("checkpoint_id")
+    checkpoint_valid = any(
+        row.get("checkpoint_id") == checkpoint_id for row in valid_checkpoints
+    )
+    topology_semantic = (
+        lammps_topology_semantic_sha256(topology) if topology.is_file() else None
+    )
+    topology_graph = gromacs_bond_graph_identity(topology) if topology.is_file() else None
+    final_structure = Path(str(final_qc.get("final_structure") or "/nonexistent"))
+    final_topology = Path(str(final_qc.get("final_topology") or "/nonexistent"))
+    source_identity = gro_identity_payload(source_gro)
+    final_identity = gro_identity_payload(final_structure)
+    final_topology_semantic = (
+        lammps_topology_semantic_sha256(final_topology)
+        if final_topology.is_file()
+        else None
+    )
+    expected_wall_model = (
+        DRY2D_LAMMPS_WALL_MODEL_VERSION
+        if expected_pbc_dimensions == "xy"
+        else None
+    )
+    checks = {
+        "pre_em_audit_accepted": bool(
+            audit.get("accepted") and audit.get("status") in _VALID_REUSE_STATES
+        ),
+        "fresh_validation_accepted": bool(
+            isinstance(audit.get("fresh_validation"), dict)
+            and audit["fresh_validation"].get("accepted")
+        ),
+        "source_gro_hash": bool(
+            source_gro.is_file()
+            and audit.get("source_gro_sha256") == sha256_file(source_gro)
+        ),
+        "checkpoint_transaction_valid": bool(
+            checkpoint_valid
+            and checkpoint.get("accepted")
+            and checkpoint.get("completed")
+            and checkpoint.get("next_action") == "enter_gromacs_em"
+            and checkpoint.get("output_gro_sha256")
+            == audit.get("source_gro_sha256")
+        ),
+        "topology_semantics": bool(
+            topology_semantic
+            and topology_semantic == audit.get("topology_semantic_sha256")
+            and topology_semantic == physical.get("topology_lammps_semantic_sha256")
+        ),
+        "topology_bond_graph": bool(
+            topology_graph
+            and topology_graph.get("bond_graph_sha256")
+            == physical.get("topology_bond_graph_sha256")
+        ),
+        "physical_context": bool(
+            physical.get("pbc_dimensions") == expected_pbc_dimensions
+            and int_equals(physical.get("counterion_count"), expected_counterions)
+            and physical.get("wall_model_version") == expected_wall_model
+            and float_equals(
+                physical.get("target_box_height_nm"), target_box_height_nm
+            )
+        ),
+        "counterion_provenance": bool(
+            counterion.get("accepted")
+            and int_equals(counterion.get("counterion_count"), expected_counterions)
+            and counterion.get("policy_version")
+            == COUNTERION_INSERTION_POLICY_VERSION
+            and counterion.get("wall_policy_version")
+            == DRY2D_WALL_CLEARANCE_POLICY_VERSION
+            and physical.get("counterion_source_gro_sha256")
+            == counterion.get("output_gro_sha256")
+            and counterion_audit.is_file()
+            and counterion.get("audit_sha256") == sha256_file(counterion_audit)
+        ),
+        "final_qc_accepted": bool(final_qc.get("accepted")),
+        "final_qc_hard_geometry": bool(
+            int_equals(final_qc.get("bond_fail_count"), 0)
+            and int_equals(final_qc.get("angle_fail_count"), 0)
+            and int_equals(final_qc.get("piercing_count"), 0)
+            and final_qc.get("network_connectivity_accepted") is True
+            and int_equals(final_qc.get("network_component_count"), 1)
+        ),
+        "final_structure_identity": bool(
+            source_identity.get("valid")
+            and final_identity.get("valid")
+            and source_identity.get("atom_count") == final_identity.get("atom_count")
+            and source_identity.get("atom_identity_sha256")
+            == final_identity.get("atom_identity_sha256")
+        ),
+        "final_topology_semantics": bool(
+            final_topology_semantic
+            and final_topology_semantic == topology_semantic
+        ),
+    }
+    accepted = all(checks.values())
+    return {
+        "accepted": accepted,
+        "pre_em_audit": str(audit_path),
+        "final_qc_audit": str(final_qc_path),
+        "source_gro": str(source_gro),
+        "final_structure": str(final_structure),
+        "final_topology": str(final_topology),
+        "checks": checks,
+        "failures": [name for name, passed in checks.items() if not passed],
+    }
 
 
 def evaluate_first_dry_checkpoint(package_dir: Path) -> dict[str, Any]:
@@ -846,6 +1002,59 @@ def build_dry2d_resume_plan(
         audit_relative="final_qc.json",
         accepted_keys=("accepted",),
     )
+    terminal_resume = _accepted_post_cleanup_terminal(
+        package_dir,
+        expected_counterions=(
+            int(expected_counterions)
+            if expected_counterions is not None
+            else crosslinks * 2
+        ),
+        expected_pbc_dimensions=(
+            "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
+        ),
+        target_box_height_nm=(
+            None if geometry_mode == "periodic_3d_bulk" else target_box_height_nm
+        ),
+    )
+    if terminal_resume["accepted"]:
+        counterions = {
+            **counterions,
+            "status": "superseded_valid",
+            "reusable": False,
+            "superseded_by": "accepted_post_cleanup_terminal",
+            "terminal_resume_validation": terminal_resume,
+            "reasons": [
+                "original_counterion_output_bytes_were_superseded_by_a_"
+                "validated_post_cleanup_terminal"
+            ],
+        }
+        post_lammps = {
+            **post_lammps,
+            "status": "superseded_valid",
+            "reusable": False,
+            "superseded_by": "accepted_post_cleanup_terminal",
+            "terminal_resume_validation": terminal_resume,
+            "reasons": [
+                "post_cleanup_terminal_preserves_the_validated_lammps_"
+                "topology_and_geometry_lineage"
+            ],
+        }
+        pre_em = {
+            **pre_em,
+            "status": "valid",
+            "reusable": True,
+            "audit": terminal_resume["pre_em_audit"],
+            "artifact": terminal_resume["source_gro"],
+            "terminal_resume_validation": terminal_resume,
+            "reasons": [],
+        }
+        final_qc = {
+            **final_qc,
+            "status": "valid",
+            "reusable": True,
+            "terminal_resume_validation": terminal_resume,
+            "reasons": [],
+        }
     formal = _audit_stage(
         package_dir,
         stage="formal_annealing",
