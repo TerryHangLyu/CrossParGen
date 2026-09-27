@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -4790,6 +4791,33 @@ def run_counterion_final_validation(
     return audit
 
 
+def _stage_formal_annealing_topology_bundle(
+    source_topology: Path,
+    workdir: Path,
+    forcefield_dir: Path,
+) -> dict[str, Any]:
+    """Materialize the complete local include closure for formal annealing."""
+
+    # Historical topologies may still include ``10Q5.ff`` even when the
+    # package-qualified force-field directory has another name.  Supply a
+    # short-lived resolver alias so the bundle materializer can copy the
+    # dependency as ordinary files instead of leaving a runtime symlink.
+    with tempfile.TemporaryDirectory(
+        prefix="crosspargen_formal_topology_resolver_"
+    ) as resolver_dir:
+        resolver_root = Path(resolver_dir)
+        (resolver_root / "10Q5.ff").symlink_to(
+            forcefield_dir.resolve(), target_is_directory=True
+        )
+        return materialize_topology_bundle(
+            source_topology,
+            workdir / "topol.top",
+            resolver_roots=[forcefield_dir.parent, resolver_root],
+            audit_path=workdir / "topology_bundle_staging_audit.json",
+            stage="formal_annealing_topology_bundle_staging",
+        )
+
+
 def run_formal_post_crosslink_annealing(
     package_dir: Path,
     *,
@@ -4974,12 +5002,12 @@ def run_formal_post_crosslink_annealing(
     _write_formal_em_mdp(workdir / "formal_em.mdp")
     _write_formal_annealing_mdp(workdir / "formal_annealing.mdp")
     _center_gro_z(source_gro, workdir / "input_centered.gro")
-    shutil.copy2(source_top, workdir / "topol.top")
     forcefield_dir = _single_forcefield_dir(package_dir)
-    try:
-        _ensure_workdir_forcefield_alias(workdir, forcefield_dir)
-    except FileExistsError:
-        pass
+    topology_bundle_staging = _stage_formal_annealing_topology_bundle(
+        source_top,
+        workdir,
+        forcefield_dir,
+    )
     wall_atomtype_overlay = _ensure_wall_atomtype_overlay(
         workdir / "topol.top", forcefield_dir
     )
@@ -5128,6 +5156,7 @@ def run_formal_post_crosslink_annealing(
             "topology_semantic": topology_semantic_sha256(source_top),
         },
         "centered_input": str(workdir / "input_centered.gro"),
+        "topology_bundle_staging": topology_bundle_staging,
         "wall_atomtype_overlay": wall_atomtype_overlay,
         "pre_em": pre_em,
         "annealing": annealing,

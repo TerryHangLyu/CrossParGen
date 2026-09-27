@@ -97,7 +97,12 @@ def test_post_crosslink_formal_annealing_restores_wall_atomtype(
 
     assert observed == {"include": True, "definition": True, "ntomp": 12}
     assert audit["wall_atomtype_overlay"]["accepted"] is True
+    assert audit["topology_bundle_staging"]["accepted"] is True
     assert (package / "formal_annealing" / "10Q5.ff").exists()
+    assert not (package / "formal_annealing" / "10Q5.ff").is_symlink()
+    assert (
+        package / "formal_annealing" / "10Q5.ff" / "forcefield.itp"
+    ).is_file()
     assert audit["gromacs_ntmpi"] == 1
     assert audit["gromacs_ntomp"] == 12
 

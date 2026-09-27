@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 
 from crosspargen.cleanup_engine import stage_topology_workspace
+from crosspargen.dry2d_integrated import (
+    _stage_formal_annealing_topology_bundle,
+)
 from crosspargen.gromacs_topology_bundle import (
     assess_topology_bundle_migration,
     inspect_topology_bundle,
@@ -68,6 +71,31 @@ def test_cleanup_staging_materializes_nested_dependencies_as_regular_files(
     assert inspect_topology_bundle(workdir / "topol.top")["accepted"] is True
     assert not (workdir / "restraints" / "posre.itp").is_symlink()
     assert not (workdir / "restraints" / "nested" / "constants.itp").is_symlink()
+
+
+def test_formal_annealing_staging_materializes_complete_include_closure(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    source = package / "crosslinked_full_2d_raw"
+    workdir = package / "formal_annealing"
+    forcefield = package / "generated_forcefield" / "TEST.ff"
+    forcefield.mkdir(parents=True)
+    topology = _write_nested_bundle(source)
+
+    audit = _stage_formal_annealing_topology_bundle(
+        topology,
+        workdir,
+        forcefield,
+    )
+
+    assert audit["accepted"] is True
+    assert audit["phase"] == "formal_annealing_topology_bundle_staging"
+    assert (workdir / "topol.top").is_file()
+    assert (workdir / "restraints" / "posre.itp").is_file()
+    assert (workdir / "restraints" / "nested" / "constants.itp").is_file()
+    assert (workdir / "topology_bundle_staging_audit.json").is_file()
+    assert inspect_topology_bundle(workdir / "topol.top")["accepted"] is True
 
 
 @pytest.mark.parametrize("system", ["091", "181", "271", "361"])
