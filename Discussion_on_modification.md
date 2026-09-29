@@ -13380,3 +13380,21 @@ GRO 执行 selector 可行性验证，再决定是否投入完整交联、清理
 等分合同。组合容量可行仍不等于任意实际 relaxed GRO 必然可解；80、100 和 140 是新增条件，
 正式计算前仍应分别对 system091/181/271/361 执行 selector 可行性检查，失败时保留硬门槛
 并报告具体距离、墙面、branch、链对或空间均匀性阻塞项。
+
+## 2026-09-29: 确认四套可重复制膜的迁移包仍在共享盘
+
+用户询问此前整理的可用于制膜的文件。现场重新定位确认，四套目录及其压缩归档仍位于
+`/scratch/shared/terry/work/membrane_project/membrane_simulation/Crosslink_everything/`：
+`system091_crosspargen_dry2d_transfer_20260924`、`system181_...`、`system271_...` 和
+`system361_...`，每套同时有同名 `.tar.gz`。四个目录内的正式不可变输入分别为
+`PYRIDINE_091_LIGPARGEN_RESP.cpgpkg`、`PYRIDINE_181_LIGPARGEN_RESP.cpgpkg`、
+`PYRIDINE_271_LIGPARGEN_RESP.cpgpkg` 和 `PYRIDINE_361_LIGPARGEN_RESP.cpgpkg`。
+
+`.cpgpkg` 是当前 CrossParGen 直接用于重复 dry2d/bulk3d 构建的核心交付物，包含经过哈希
+固定的化学输入、LigParGen-full/BOSS 力场、RESP 电荷、残基状态、PolyConf 单链模板和
+provenance，不需要重跑 LigParGen、BOSS 或 QM。外层 transfer 目录是便于人工检查和跨机器
+传输的展开交付包，还包含 `chemistry_package/`、独立 force-field 副本、README、逐文件
+`SHA256SUMS`、参数化/coverage/topology probe 审计以及 `run_system*_dry2d.sh` 示例。
+压缩包用于搬运整个交付目录；在新版 CrossParGen 中只启动构建时，应优先把对应 `.cpgpkg`
+作为 `--chemistry-package` 输入，并由新命令显式给出链数、DP、交联量和目标几何，避免沿用
+2026-09-24 示例脚本中固定的 120-XLK 参数。
