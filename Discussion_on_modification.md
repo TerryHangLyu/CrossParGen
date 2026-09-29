@@ -13851,3 +13851,51 @@ SHA256，并在恢复时验证 include closure、顶层哈希、bundle 哈希、
 `588 passed, 8 skipped`；compileall 和 `git diff --check` 通过。作业 `2010402` 在 completed audit
 原子写入前退出，因此其本轮局部修复属于未完成 iteration；下一版本允许只重做该局部轮次，
 仍不得退回已完成的 20 万步 formal precleanup。
+
+## 2026-09-30: 先稳定 bundle，再审计全局状态复杂度
+
+用户要求继续审视 CrossParGen 是否还存在类似把内部部署状态暴露成用户选项、重复状态变量或
+多余兼容分支的问题，但当前先集中处理 Slurm bundle 和真实 dry2d 生产链。范围决定是：不在
+生产验证中途同时做无关的全项目接口重构；先证明统一事务工作区、相对审计路径、完整拓扑闭包
+和退出回传在真实节点上能够连续工作，任务跑通后再单独建立全局简洁性清单并按风险分批处理。
+
+bundle 专项复核确认，科学命令没有共享机械盘、节点 scratch 或全本地 SSD 的运行模式选项。
+所有服务器都执行同一个生命周期：wrapper 自动选择可写临时根、创建唯一工作区、暂存 bundle
+与任务、执行科学命令、退出时回传并在回传成功后删除。`CROSSPARGEN_WORK_JOB_DIR` 是当前通用
+名称；`CROSSPARGEN_SCRATCH_JOB_DIR` 只作为旧提交脚本的内部兼容别名，不构成用户选项。另有
+少量 `_xpoly_*` 内部变量命名可在生产链稳定后清理，但不值得为表面重命名打断当前不可变 bundle
+验证。
+
+完整拓扑检查点修复提交为 `c2985070713268a53ff91c2316bf4c088974ee73`
+（`Publish complete geometry checkpoint topologies`）。对应不可变 bundle 为
+`dist/crosspargen-slurm-bundle-c298507.tar`，大小 `2,551,101,440` 字节，SHA256
+`7c0c2f98f9e996491471ad292511d23dd0ad27a7a2840b69e752ca4fdb11afda`；release 位于
+`dist/server-releases/c298507/crosspargen-slurm-bundle`。八套 80/100 提交脚本已经统一指向
+该 release。
+
+system091/80 作业 `2010416` 在 v006 上用该 bundle 恢复。它识别旧的未完成
+`geometry_repair/iteration_000`，从 `iteration_001` 重做必要局部轮次，没有重跑已完成的正式
+20 万步 LAMMPS precleanup。局部修复再次把键长 hard fail 从 157 降为 0，最大偏差为
+`0.049480 Angstrom`，穿环为 0；随后成功越过上次的 checkpoint topology-closure 故障并进入
+first-dry 11 ns GROMACS 分段。观测到前五段均 `advanced=True, returncode=0`，时间推进到
+`2048.9/11000 ps`。这说明当前 bundle 的节点临时工作区、相对路径和完整 topology bundle
+已经在真实移动工作目录中协同生效；仍需继续监控直至整个任务和退出回传完成。
+
+`2010416` 随后完成 first-dry 11 ns 的全部 27 个 GROMACS 分段，每段均
+`advanced=True, returncode=0`，终态精确达到 `11000.0 ps`。pre-crosslink 局部修复也将键长
+hard fail 从 154 降为 0、穿环从 1 降为 0，最大键长偏差为 `0.056118 Angstrom`；selector
+随后成功选择完整的 `80/80` 个交联对。这些结果均已由 wrapper 在失败退出时同步回持久目录，
+因此后续续跑必须复用 first-dry 终态和已验证上游阶段。
+
+本轮最终错误发生在 counterion 力场确认：portable `.cpgpkg` 内容按设计以 `0444` 解包，运行
+副本中的 `ffnonbonded.itp`、`atomtypes.atp` 和 `ions.itp` 已完整包含预期 BOSS 5.1 Cl- 记录，
+但 `ensure_boss51_chloride_forcefield()` 在确认现有 `ions.itp` 字节完全一致后仍无条件调用
+`write_text()`，因此对只读文件触发 `PermissionError`。这不是 Slurm rsync 权限错误，也不应通过
+递归 chmod 整个 package 解决；不可变输入和参数文件只读本来就是有效完整性边界。
+
+修复把 counterion 安装器落实为真正幂等：`ions.itp` 缺失时才创建；已存在且字节一致时只读
+复用、不改变权限、不更新时间或哈希；内容冲突仍硬失败。新增回归先生成完整 Cl- 力场，再把
+三个参数文件设为 `0444`，确认第二次调用成功、`atomtype_added=false`、
+`ions_itp_added=false` 且三个 SHA256 全部不变。counterion、portable package 和 first-dry
+针对性测试为 `46 passed`，完整测试为 `589 passed, 8 skipped`；compileall 和
+`git diff --check` 通过。

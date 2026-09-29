@@ -88,12 +88,13 @@ def ensure_boss51_chloride_forcefield(
         f"1 {atom_type} 1 CL CL 1 -1.00000000 "
         f"{float(BOSS51_CHLORIDE['mass']):.5f}\n"
     )
-    if ions_path.is_file() and ions_path.read_text(encoding="ascii") != expected_ions:
+    ions_added = not ions_path.is_file()
+    if ions_added:
+        ions_path.write_text(expected_ions, encoding="ascii")
+    elif ions_path.read_text(encoding="ascii") != expected_ions:
         raise ValueError(
             f"Existing ions.itp conflicts with the audited BOSS 5.1 chloride model: {ions_path}"
         )
-    ions_added = not ions_path.is_file()
-    ions_path.write_text(expected_ions, encoding="ascii")
 
     audit = {
         "created_at": utc_timestamp(),
