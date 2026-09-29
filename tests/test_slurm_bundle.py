@@ -306,6 +306,18 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert '$_xpoly_bundle_root/$_xpoly_runtime_recorded' in activation
 
 
+def test_bundle_guidance_requires_explicit_cpu_for_cuda_linked_lammps() -> None:
+    from crosspargen.slurm_bundle import _bundle_readme, _job_command_script
+
+    readme = _bundle_readme()
+    job_command = _job_command_script()
+
+    for text in (readme, job_command):
+        assert "--lammps-acceleration cpu" in text
+        assert "fails closed" in text
+    assert "GROMACS and LAMMPS acceleration are independent" in readme
+
+
 def _write_fake_node_local_bundle(bundle: Path) -> None:
     bundle.mkdir()
     fake_python = bundle / "fake-python"

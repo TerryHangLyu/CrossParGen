@@ -120,6 +120,31 @@ def test_explicit_cpu_mode_accepts_cuda_linked_executable_without_gpu_flags() ->
     assert plan["explicit_cpu_cuda_linked_allowed"] is True
 
 
+def test_explicit_cpu_missing_soft_style_is_not_reported_as_auto_failure() -> None:
+    capabilities = parse_lammps_help("")
+    capabilities["cuda_linked"] = True
+
+    plan = select_lammps_acceleration("cpu", capabilities, cpu_ranks=12)
+
+    assert plan["accepted"] is False
+    assert plan["blocker"] == "lammps_cpu_soft_not_available"
+
+
+def test_explicit_cpu_reports_nonzero_help_probe() -> None:
+    capabilities = parse_lammps_help("")
+    capabilities.update(
+        {
+            "cuda_linked": True,
+            "help_probe_returncode": 127,
+        }
+    )
+
+    plan = select_lammps_acceleration("cpu", capabilities, cpu_ranks=12)
+
+    assert plan["accepted"] is False
+    assert plan["blocker"] == "lammps_cpu_help_probe_failed:returncode=127"
+
+
 def test_auto_mode_does_not_silently_use_cuda_linked_cpu_path() -> None:
     capabilities = parse_lammps_help(CPU_HELP)
     capabilities.update(

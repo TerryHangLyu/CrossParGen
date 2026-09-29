@@ -384,11 +384,25 @@ def select_lammps_acceleration(
 
     blocker: str | None = None
     if not accepted:
-        if selected == "cpu" and capabilities.get("cuda_linked") is True:
+        if (
+            selected == "cpu"
+            and requested == "auto"
+            and capabilities.get("cuda_linked") is True
+        ):
             blocker = (
                 "lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_"
                 "cpu_only_executable"
             )
+        elif (
+            selected == "cpu"
+            and capabilities.get("help_probe_returncode") not in (None, 0)
+        ):
+            blocker = (
+                "lammps_cpu_help_probe_failed:returncode="
+                f"{capabilities['help_probe_returncode']}"
+            )
+        elif selected == "cpu" and not capabilities.get("soft_style"):
+            blocker = "lammps_cpu_soft_not_available"
         elif selected in {"gpu", "kokkos"} and capabilities.get(
             "gpu_runtime_safe"
         ) is False:

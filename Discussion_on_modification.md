@@ -13548,3 +13548,36 @@ system091、181、271、361 的 80 和 100 XLK 共八个 `submit_from_w000.sh`�
 `--partition=gpu`，不含 `--nodelist`、`--node`、`--constraint`、`--exclude` 或 `-w` 等节点
 选择参数。因此脚本无需修改，提交后由 Slurm 在 GPU 分区内自动选择可用节点；w000 只作为
 提交主机，不是被请求的计算节点。
+
+## 2026-09-29: 091/80 与 091/100 首次 Slurm 运行的 LAMMPS 模式诊断
+
+用户提交了 `2010271`（`cpg091_xl80`）和 `2010272`（`cpg091_xl100`）。Slurm 分别自动分配
+v006 和 v007；两者均获得 12 CPU、32 GiB、1 GPU，`ReqNodeList` 与 `ExcNodeList` 为空，证明
+partition-only 调度按设计工作。node-local bundle/runtime 安装、`auto-dry2d` doctor、
+`gromacs-gpu-dry2d` doctor 和 `.cpgpkg` 验证均成功，stderr 为空。两个任务随后在运行期工具
+兼容性预检处快速 fail closed，尚未执行初始装箱、LAMMPS 或 GROMACS；wrapper 已把审计和
+`run/` 同步回持久目录，作业随后离开队列。用户又取消了当时其余所有排队任务，复查 terry
+队列为空。
+
+两份 `dry2d_completion_audit.json` 的共同 blocker 为
+`lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_cpu_only_executable`。bundle 中的 LAMMPS
+没有已验证的 GPU soft/Kokkos style，所以 `auto` 选择 CPU；但该 `lmp` 本身链接 CUDA，bundle
+又没有配置独立 CPU-only executable。CrossParGen 的安全合同禁止 `auto` 静默把这种 executable
+当作 CPU fallback。正确配置是显式 `--lammps-acceleration cpu`：CPU probe 会清除
+`CUDA_VISIBLE_DEVICES`、禁用 MPI CUDA support，使用无 GPU flags 的 12-rank CPU 路径，同时
+GROMACS 仍独立使用 Slurm 分配的 GPU。没有放宽该安全门槛。
+
+已将 system091、181、271、361 的 80/100 XLK 八份持久 `job_command.sh` 全部由 `auto` 改为
+显式 `cpu`，保留 `--lammps-cpu-ranks 12` 和 affinity 审计；README 同步说明“GROMACS GPU、
+LAMMPS 12-rank CPU”。八份脚本均通过 `bash -n` 和参数矩阵检查。091 的两个失败 `run/` 不需
+删除：target fingerprint 只包含物理体系，不包含运行资源模式；下一次执行同一提交脚本可复用
+已回传目录并从最早缺失阶段开始，且没有昂贵产物需要重算。没有自动重新提交任何作业。
+
+代码层同时修复了 blocker 分类：只有 `auto` 选择 CUDA-linked CPU 路径时才报告上述 auto
+安全错误；显式 CPU 的非零 help probe 现在报告
+`lammps_cpu_help_probe_failed:returncode=<N>`，缺少基础 soft style 则报告
+`lammps_cpu_soft_not_available`。Slurm bundle 内置 README、示例 job command 和正式文档不再
+声称这种 bundle 可无条件使用 `auto` fallback，而是明确要求显式 CPU。新增回归覆盖该分类和
+bundle guidance；LAMMPS acceleration、external-tools、cleanup audit、make-dry precleanup 与
+Slurm bundle 相关测试共 `65 passed, 3 skipped`。随后完整测试集为
+`581 passed, 8 skipped`，`compileall` 与 `git diff --check` 均通过。

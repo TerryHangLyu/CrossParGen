@@ -148,9 +148,13 @@ CROSSPARGEN_CUDA_MODULE=CUDA/12.4 \
 
 The batch script performs strict compute-node doctor checks before running the
 job. By default, `gromacs-gpu-dry2d` requires a visible allocated GPU and a
-CUDA-enabled GROMACS build, while allowing `--lammps-acceleration auto` to use
-the audited multi-rank CPU fallback when the bundled LAMMPS does not contain a
-native cubin for the allocated GPU. Set
+CUDA-enabled GROMACS build. GROMACS and LAMMPS acceleration are independent. If
+the bundle has a CUDA-linked LAMMPS executable but no verified GPU soft style or
+separate CPU-only executable, the production command must request
+`--lammps-acceleration cpu`. The explicit CPU mode applies stage-local CUDA
+isolation and uses the audited multi-rank CPU path while GROMACS still uses the
+allocated GPU. `auto` fails closed in this configuration instead of silently
+using a CUDA-linked executable as a CPU fallback. Set
 `CROSSPARGEN_GPU_DOCTOR_PROFILE=gpu-dry2d` only when LAMMPS GPU acceleration is
 also mandatory. Set `CROSSPARGEN_REQUIRE_GPU=0` only for an intentional CPU-only
 job and update the `#SBATCH` resources. A successful login-node check does not

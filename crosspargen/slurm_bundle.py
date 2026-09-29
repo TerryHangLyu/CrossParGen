@@ -591,6 +591,10 @@ set -euo pipefail
 # Use paths relative to this staged job directory. The Slurm wrapper copies the
 # directory to node-local /scratch and synchronizes every result back to the
 # persistent submission directory, including after a handled termination.
+# If the bundle has a CUDA-linked LAMMPS executable but no verified GPU soft
+# style or separate CPU-only executable, request --lammps-acceleration cpu
+# explicitly. Auto mode fails closed instead of silently using that binary as
+# a CPU fallback. GROMACS can still use the allocated GPU independently.
 crosspargen doctor \
   --profile auto-dry2d \
   --require-managed-env-tools \
@@ -666,7 +670,12 @@ CROSSPARGEN_CUDA_MODULE=CUDA/12.4 \
 ```
 
 The batch template requires a visible GPU and a CUDA-enabled GROMACS build by
-default. LAMMPS may still use the audited CPU fallback selected by `auto`. Set
+default. GROMACS and LAMMPS acceleration are independent. If the bundle has a
+CUDA-linked LAMMPS executable but no verified GPU soft style or separate
+CPU-only executable, use `--lammps-acceleration cpu`; this applies stage-local
+CUDA isolation and keeps the audited multi-rank CPU path while GROMACS uses the
+allocated GPU. `auto` deliberately fails closed instead of silently treating a
+CUDA-linked executable as a CPU fallback. Set
 `CROSSPARGEN_GPU_DOCTOR_PROFILE=gpu-dry2d` only when both GROMACS and LAMMPS
 must pass their GPU capability gates. For an intentional CPU-only allocation,
 submit with `CROSSPARGEN_REQUIRE_GPU=0` and adjust the Slurm resource lines.
