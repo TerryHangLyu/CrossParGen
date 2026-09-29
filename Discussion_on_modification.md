@@ -12935,3 +12935,21 @@ Slurm bundle 面向具有 Slurm 且通过 `/store` 访问共享存储的服务�
 改变部署方式，不改变 dry2d 命令本身的资源参数；`zjts-l40s` 的 nohup 启动脚本仍应负责
 GPU选择、CPU affinity、日志重定向和退出状态记录。目前状态：服务器角色划分已确认，
 `zjts-l40s` 的 bundle 部署取消。
+
+## 2026-09-29: zjts-l40s 更新后的 doctor 结果解释
+
+用户在 `zjts-l40s` 将 `/home/hlyu/CrossParGen` 从 `c902308` 快进到 `20c2209`，并在
+`crosspargen-gpu` 中成功重新执行 editable installation。`pip show` 确认 editable
+project location 为 `/home/hlyu/CrossParGen`。随后 strict `auto-dry2d` doctor 完整通过：
+GROMACS、LAMMPS/OpenMPI sidecar、QM、xTB、cleanup runtime、pinned selector 和包内
+uniformity QC 均为 pass，`success=True`、`failures=0`。因此常规 dry2d 安装本身已经可用。
+
+同一交互式 shell 的 strict `gpu-dry2d` doctor 显示 `failures=3`。该 profile 的含义不是
+“主机存在 NVIDIA GPU”，而是要求当前进程已有外部分配的 `CUDA_VISIBLE_DEVICES`，同时
+要求 GROMACS CUDA build 以及 LAMMPS soft GPU/Kokkos 的 native cubin 与声明的
+`CROSSPARGEN_GPU_ARCH` 全部通过。此前该主机已实测 LAMMPS Kokkos CUDA 架构不匹配并
+由 `auto` 模式正确回退到多 rank CPU，因此 GPU-only profile 失败可能是已知能力边界，
+不能据此判定整个安装失败。下一步应从 `crosspargen_gpu_doctor.json` 读取精确 `failures`
+和 `capabilities`，并区分未设置 GPU 可见性与 LAMMPS binary 架构不兼容；不得盲目重装
+整个 CrossParGen 环境。生产 nohup 仍应使用资源分配脚本设置 GPU 可见性，并采用
+`--lammps-acceleration auto` 保留经验证的 CPU fallback。
