@@ -13721,3 +13721,20 @@ v006、8 个 CPU 和 1 张 GPU；任务在 1 分钟后 `COMPLETED 0:0`。节点�
 回共享目录。八套 system091/181/271/361 的 80/100 提交脚本现均指向 `c48dd89` release，
 资源和科学参数保持 8 核限制及原设置不变。system091/80 现在可以用原脚本重新提交；程序应
 迁移 `2010288` 留下的旧 scratch 路径并复用既有 10 链装箱，而不是重新装箱。
+
+## 2026-09-29: system091/80 作业 2010366 启动检查与旧错误解释
+
+用户用 `c48dd89` release 重新提交 system091/80，作业号为 `2010366`。任务由 Slurm 分配到
+v006，申请 8 个 CPU；节点本地 bundle 安装及三个环境归档校验通过，`auto-dry2d` 和
+`gromacs-gpu-dry2d` strict doctor 均通过，`.cpgpkg` 验证为 `accepted=True`。包验证输出的三个
+warning 均属于已知旧 chain-source schema/历史装箱元数据，新版会忽略旧盒长，不是运行错误。
+任务运行时间已经超过旧作业约 71 秒出现 PDB 错误的边界，主作业和 batch step 仍为 RUNNING、
+`ExitCode=0:0`，stderr 为空，说明新版已越过旧绝对路径故障点。一次由检查操作创建的附加
+`2010366.0` Slurm step 被取消，不是生产 batch 任务失败，也未取消主任务。
+
+再次向用户说明旧错误链：`2010288` 在其节点本地 `/scratch` 成功生成 10 链 PDB/GRO，wrapper
+也把文件正确同步回持久 run-dir，但旧 audit 内仍保留已清理临时目录的绝对路径；`2010339`
+先在标准位置验证了产物，却把带旧路径的 audit 返回给 first-dry 阶段，后者按已不存在的旧
+路径打开 PDB，因而报 `Accepted uncrosslinked build does not provide an existing PDB`。
+这不是结构、力场、MPI、bundle 解包或数据丢失。`c48dd89` 仅在标准位置产物通过配置和 SHA256
+验证后重定位 audit 路径，因此既能安全复用装箱，也不会误用任意同名文件。
