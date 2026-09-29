@@ -13440,3 +13440,37 @@ exporter 会主动排除这种临时 staging 审计。
 旧包配合最新版代码可安全投入构建；若要制作完全自解释的新一代正式归档，应先统一最终
 readiness provenance，再以新文件名重导出，不能覆盖原 immutable package 后宣称 package ID
 未变化。
+
+## 2026-09-29: 核实 GROMACS `W` 墙类型不属于 `.cpgpkg` 化学缺陷
+
+用户转述非共享服务器关于历史 `W` 原子类型故障的解释并要求核实。当前源码和四个实际
+归档支持其核心结论：`W` 是 GROMACS dry2d 平面 12-6 墙使用的非分子伪 atomtype，不会分配
+给膜、XLK 或 Cl 原子，不属于 LigParGen-full/RESP 应参数化的真实化学力场。四个现存
+`PYRIDINE_*_LIGPARGEN_RESP.cpgpkg` 的 force-field `ffnonbonded.itp` 中均有 0 个 `W` 定义，
+归档也均不含 `crosspargen_wall_atomtypes.itp` 或旧 `xpoly_wall_atomtypes.itp`；这是预期的
+几何无关 package 边界，而不是缺参证据。
+
+当前运行期合同定义于 `crosspargen/gromacs_wall.py`，policy 为
+`crosspargen_gromacs_dry2d_wall_v1`。dry2d 需要墙时动态写入
+`crosspargen_wall_atomtypes.itp`，其中 `W W 0.0 0.0 A 0.3190 0.6500` 分别使用
+sigma 0.3190 nm 和 epsilon 0.6500 kJ/mol；它明确不同于临时 LAMMPS WCA cleanup 墙。
+include 被幂等地置于最后一个 `forcefield.itp` include 之后、第一个 `[ moleculetype ]`
+之前。递归 preflight 要求 W 恰好定义一次、参数完全匹配、所有 include 存在；缺失、重复、
+冲突或顺序错误均 fail closed。旧 `xpoly_wall_atomtypes.itp` 可确定性迁移。cleanup、first-dry、
+make_dry、formal/adaptive annealing 相关路径均通过 provision/preflight 或携带已验证的完整
+staged topology 使用该合同；xyz bulk3d 的 `nwall=0` 路径不生成或要求 W。
+
+需要修正转述中的两处历史精度。第一，`Specified wall atom type W is not defined` 或
+`missing_atomtypes=[W]` 才是墙 overlay 生命周期缺陷；后来出现的
+`missing_atomtypes=none ... missing_includes=1` 是递归 closure 发现 `posre.itp` 等本地依赖
+未发布，属于 topology bundle 缺失，不能也归为 W 缺失。第二，统一墙合同的主要修复提交是
+`48fd43c`（Fix dry2d GROMACS wall topology lifecycle）；完整 pdb2gmx include closure/
+`posre.itp` 发布是 `ad4862e`（Publish complete GROMACS topology bundles）；`c902308` 又加固
+最终 bundle 和周期 uniformity QC。当前主线已包含全部修复。
+
+专项回归 `tests/test_gromacs_wall_contract.py`、`tests/test_gromacs_topology_bundle.py` 和
+`tests/test_cleanup_engine.py` 共 `33 passed`，覆盖唯一/有序 provision、冲突和缺失硬失败、
+legacy 名称迁移、递归 include、bundle materialization 以及 bulk3d 无墙行为。由此确认：
+不能因 `.cpgpkg` 未含 W 判断其 LigParGen/RESP 力场不完整；历史 W 故障是 CrossParGen
+dry2d runtime topology staging/lifecycle 缺陷，当前版本已修复。把 W 永久写入四套通用
+chemistry package 反而会污染 dry2d/bulk3d 的职责边界。
