@@ -13023,3 +13023,16 @@ AVX2_256。归档中的 submission wrapper 已抽查确认包含 compute bundle/
 `auto-dry2d` doctor。安装 release 为
 `.../dist/server-releases/7e80066`。当前状态：脚本已生成但尚未提交；必须先观察安装作业
 成功，再建立 GPU compute-node smoke job，smoke 通过前仍不得启动正式制膜。
+
+用户纠正了目标节点约束：新 bundle 的安装验收和后续正式制膜必须在 `w000` 上执行，
+不能由 `gpu` 分区任意选择 `v005` 至 `v008`。用户当前已直接登录 `w000`，工作目录为
+`/store/users/terry/work/membrane_project/membrane_simulation/Crosslink_everything/
+CrossParGen_to_github_0/dist`，因此这里已经是计算节点的正确 `/store` 路径视图，可以直接
+解包并运行 `install_on_server.sh`，无需经过 `u002` 的 `/scratch/shared` 映射。若仍通过
+Slurm 执行安装或 smoke，必须显式指定 `--partition=gpu --nodelist=w000`。
+
+资源审计显示 `w000` 有 24 个 effective CPU、`ThreadsPerCore=2`、12 个物理核心、1 块
+GPU 和约 63.2 GB Slurm RealMemory。因此正式单任务采用 `--cpus-per-task=12`、
+`--threads-per-core=1`、`--gres=gpu:1` 和 `--mem=32G`，与 CrossParGen 的
+`--gromacs-ntomp 12 --lammps-cpu-ranks 12` 对齐。站点安装脚本已相应从 `normal` 分区
+改为 `gpu` 并固定 `w000`；此前关于任意 GPU 节点调度的建议由本条约束取代。
