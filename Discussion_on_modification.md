@@ -13630,3 +13630,28 @@ Open MPI 5/PRRTE 在 Slurm 管理环境中的 RAS slot 结果：CrossParGen 正�
 主机仍使用默认 MPI resource discovery。程序仍先执行 cpuset/物理核数量验证，仍显式限制为
 当前节点和请求 rank 数，仍不使用 `OVERSUBSCRIBE`，所以这不是用 mapper 选项掩盖资源不足。
 `mpi_slot_contract` 新增 `slurm_ras_excluded`，测试覆盖 Slurm 与非 Slurm 两条命令构造路径。
+
+正式修复提交为 `3f46600dcddaad5bd2d07aa23de5518b92e6eb86`（`Use validated local slots
+for Slurm MPI`），已推送 GitHub。针对性测试为 `49 passed, 4 skipped`，完整测试为
+`584 passed, 8 skipped`，compileall 和 diff whitespace 检查均通过。由该 clean commit 生成
+最终归档 `dist/crosspargen-slurm-bundle-3f46600.tar`，大小 `2,551,091,200` 字节，SHA256 为
+`88123a79b262352d42d7e937b6f18d007cb9a23843048b20ba4bf96c9e5727c8`；manifest 中完整 commit
+匹配且 `tracked_worktree_dirty=false`。共享不可变发布目录为
+`dist/server-releases/3f46600/crosspargen-slurm-bundle`，旧 `3b20388`、`5557ce6` 归档/release
+均未覆盖，后者只作为首次 slot 诊断的中间版本保留。
+
+最终 bundle 自身的无临时覆写 smoke 为作业 `2010335`：从 w000 提交到 GPU partition，由
+Slurm 自动分配 v006，申请 1 GPU、8 CPU、4 GiB，59 秒后 `COMPLETED 0:0`。bundle/runtime/work
+均在该作业的节点本地 `/scratch`，`auto-dry2d` 与 `gromacs-gpu-dry2d` strict doctor 全部
+通过。正式公共 launcher 构造
+`mpiexec --mca ras ^slurm --host v006:8 --bind-to none --map-by slot -n 8 ...`；审计记录
+8/8 rank、8 个不同 CPU、8 个不同物理核心，每个 rank 的静态和 live allowed list 分别为
+`[0] [2] [4] [6] [8] [10] [12] [14]`，stderr 为 0，结果正常回传且临时 scratch 被清理。
+
+验证完成后，system091、181、271、361 的 80/100 XLK 八份 `submit_from_w000.sh` 全部从旧
+`server-releases/3b20388` 切换到 `server-releases/3f46600`；091 的两份 README 取消命令同步
+更新。八份任务继续严格使用 `--cpus-per-task=8`、`--gromacs-ntomp 8`、
+`--lammps-cpu-ranks 8 --lammps-acceleration cpu`，只指定 `--partition=gpu` 而不固定节点。
+system091/80 的旧 `run/` 保留：其 10 链初始装箱已完成，新版本重复提交同一任务脚本时应由
+CrossParGen 审计自动复用，并从首次未完成的 pre-anneal cleanup 继续。没有自动重新提交任何
+正式制膜任务。
