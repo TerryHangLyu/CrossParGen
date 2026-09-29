@@ -13754,3 +13754,29 @@ PDB 绝对路径失败边界。科学子阶段文件当前位于该作业节点�
 失败或收到终止信号时同步完整工作目录；主 Python 输出也可能缓冲，因此仅凭共享 stdout 不能
 进一步断言正在 LAMMPS 还是相邻准备阶段。当前没有失败、死锁或资源配置异常的证据。此前
 显示的 `2010366.0 CANCELLED` 仍只是检查操作创建的附加 step，生产主作业不受影响。
+
+## 2026-09-29: 作业 2010366 的 LAMMPS 成功与系统命名力场 QC 缺口
+
+作业 `2010366` 最终运行 9 分 01 秒后以状态 1 退出，wrapper 正常把节点 scratch 结果同步回
+持久目录。正式 pre-anneal LAMMPS 已实际运行并成功：200000 步、8 MPI ranks、每 rank 绑定
+不同物理核心 `0,2,4,6,8,10,12,14`，launcher returncode 0，engine health 通过，Lost atoms、
+missing bond atoms、非数值错误和 LAMMPS error 均为 0，总 LAMMPS wall time 约 6 分 13 秒。
+因此本轮尚未进入 GROMACS mdrun；失败位于 LAMMPS 后局部几何修复的键长 QC。
+
+真实 topology bundle 正确发布了
+`PYRIDINE_091_LIGPARGEN_FULL.ff/{forcefield,ffnonbonded,ffbonded}.itp`，topol.top 也正确 include
+该系统命名 force field。旧 cleanup runtime 的 `bond_length_param_qc.py` 及若干关联修复脚本却
+仍把默认参数写死为 `10Q5.ff/ffnonbonded.itp` 和 `10Q5.ff/ffbonded.itp`，导致 QC 在不存在的
+历史目录处报 FileNotFoundError。这不是 topology bundle 缺文件，也不是 LAMMPS 或结构失败。
+
+修复新增统一 `resolve_forcefield_parameter_paths()`：显式同时提供两个参数时严格验证；未提供时
+只解析当前 topology 声明的 `.../forcefield.itp` include，并要求该目录内两个参数文件完整；
+多个完整 force field 会因歧义硬失败，不扫描任意目录，也不创建 `10Q5.ff` 兼容别名。键长、
+键角、bond/angle relief、combined relax、rigid endpoint repair、topology soft relax、local
+bonded repair 和 LAMMPS prepare 均改为共用该解析器。QC summary 记录最终解析路径。
+
+新增真实 subprocess 回归在仅含 `PYRIDINE_091_LIGPARGEN_FULL.ff`、没有 `10Q5.ff` 的临时
+工作区执行键长和键角 QC，二者均成功并记录系统命名参数路径；同时测试半套显式 override
+硬失败。针对性测试 `36 passed`，完整测试 `586 passed, 8 skipped`。`2010366` 的
+`make_dry_precleanup_audit.json` 已记录 success、输入/输出哈希、拓扑语义、200000 步和墙模型；
+下一版本续跑应复用该 LAMMPS 输出，直接重新执行失败的几何修复/QC。

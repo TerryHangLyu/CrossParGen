@@ -14,6 +14,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from bond_length_param_qc import resolve_forcefield_parameter_paths
 from crosspargen.fixed_z_box import dry2d_lammps_wall_fix_block
 
 
@@ -726,11 +727,14 @@ def write_gro_from_lammps(
 
 def prepare(args: argparse.Namespace) -> None:
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     title, gro_atoms, box = parse_gro(workdir / args.gro)
     top_atoms, bonds, angles, topology_angle_audit = parse_topology_with_angles(
         workdir / args.top,
-        workdir / args.ffnonbonded,
-        workdir / args.ffbonded,
+        ffnonbonded,
+        ffbonded,
     )
     lammps_atoms, lammps_box, coordinate_fix = make_lammps_box_atoms(gro_atoms, box, args.padding_nm)
     (workdir / "lammps_coordinate_fix.json").write_text(json.dumps(coordinate_fix, indent=2) + "\n", encoding="utf-8")
@@ -869,8 +873,8 @@ def main() -> None:
     p_prepare.add_argument("--workdir", default=".")
     p_prepare.add_argument("--gro", default="conf.gro")
     p_prepare.add_argument("--top", default="topol.top")
-    p_prepare.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    p_prepare.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    p_prepare.add_argument("--ffnonbonded", default=None)
+    p_prepare.add_argument("--ffbonded", default=None)
     p_prepare.add_argument("--data", default="conf_converted.lmp")
     p_prepare.add_argument("--input", default="soft_eq.input")
     p_prepare.add_argument("--lammps-profile", choices=("production_20260702", "smoke", "xy_min"), default="production_20260702")

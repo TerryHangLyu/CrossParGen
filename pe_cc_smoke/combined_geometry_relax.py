@@ -19,6 +19,7 @@ from bond_length_param_qc import (
     parse_atom_bond_types,
     parse_bondtypes,
     parse_topology as parse_param_topology,
+    resolve_forcefield_parameter_paths,
 )
 from geometry_untangle import (
     GroAtom,
@@ -164,8 +165,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--out", default="combined_relaxed.gro")
     parser.add_argument("--summary", default="combined_relax_summary.json")
     parser.add_argument("--cycles-csv", default="combined_relax_cycles.csv")
@@ -188,11 +189,14 @@ def main() -> None:
     args = parser.parse_args()
 
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     title, atoms, box = parse_gro(workdir / args.gro)
     top_atoms, simple_bonds = parse_topology(workdir / args.top)
     param_atoms, param_bonds = parse_param_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    bondtypes = parse_bondtypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    bondtypes = parse_bondtypes(ffbonded)
     bond_targets, missing = resolve_bond_targets(param_atoms, param_bonds, bonded_type, bondtypes)
     exclusions = build_exclusions(param_bonds, args.exclude_depth)
     atom_order = sorted(atom.atomid for atom in atoms)

@@ -9,7 +9,15 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from bond_length_param_qc import AtomRec, clean, mic_delta, parse_atom_bond_types, parse_gro, parse_topology
+from bond_length_param_qc import (
+    AtomRec,
+    clean,
+    mic_delta,
+    parse_atom_bond_types,
+    parse_gro,
+    parse_topology,
+    resolve_forcefield_parameter_paths,
+)
 from relieve_angle_param_deviations import AngleRec, parse_angles, parse_angletypes
 
 
@@ -58,8 +66,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--warn-delta-deg", type=float, default=25.0)
     parser.add_argument("--fail-delta-deg", type=float, default=45.0)
     parser.add_argument("--out", default="angle_param_qc.csv")
@@ -67,10 +75,13 @@ def main() -> None:
     args = parser.parse_args()
 
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     gro_atoms, box = parse_gro(workdir / args.gro)
     top_atoms, _bonds = parse_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    angletypes = parse_angletypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    angletypes = parse_angletypes(ffbonded)
     angles, missing_params = parse_angles(workdir / args.top, top_atoms, bonded_type, angletypes)
     coords = {atom_id: atom.xyz_nm for atom_id, atom in gro_atoms.items()}
 
@@ -141,6 +152,8 @@ def main() -> None:
     summary = {
         "source_gro": args.gro,
         "top": args.top,
+        "ffnonbonded": str(ffnonbonded),
+        "ffbonded": str(ffbonded),
         "checked": checked,
         "skipped": skipped,
         "missing_params": missing_params,

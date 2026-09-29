@@ -19,7 +19,13 @@ import math
 from collections import deque
 from pathlib import Path
 
-from bond_length_param_qc import parse_atom_bond_types, parse_bondtypes, parse_gro, parse_topology
+from bond_length_param_qc import (
+    parse_atom_bond_types,
+    parse_bondtypes,
+    parse_gro,
+    parse_topology,
+    resolve_forcefield_parameter_paths,
+)
 
 Vec3 = tuple[float, float, float]
 
@@ -159,10 +165,13 @@ def choose_mobile_side(graph, atoms_by_id, ai: int, aj: int, max_component_atoms
 
 def repair(args: argparse.Namespace) -> None:
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     gro_atoms, box = parse_gro(workdir / args.gro)
     top_atoms, bonds = parse_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    bondtypes = parse_bondtypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    bondtypes = parse_bondtypes(ffbonded)
     graph = graph_from_bonds(bonds)
     coords: dict[int, Vec3] = {atom_id: atom.xyz_nm for atom_id, atom in gro_atoms.items()}
 
@@ -331,8 +340,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--out", required=True)
     parser.add_argument("--summary", required=True)
     parser.add_argument("--trigger-a", type=float, default=2.5)

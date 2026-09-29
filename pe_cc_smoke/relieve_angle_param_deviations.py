@@ -10,7 +10,15 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from bond_length_param_qc import AtomRec, clean, mic_delta, parse_atom_bond_types, parse_gro, parse_topology
+from bond_length_param_qc import (
+    AtomRec,
+    clean,
+    mic_delta,
+    parse_atom_bond_types,
+    parse_gro,
+    parse_topology,
+    resolve_forcefield_parameter_paths,
+)
 from relieve_bond_param_deviations import OutAtom, Vec3, build_atom_graph, normalize, scale, write_gro
 
 
@@ -173,8 +181,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--out", default="angle_relief.gro")
     parser.add_argument("--summary", default="angle_relief_summary.json")
     parser.add_argument("--cycles-csv", default="angle_relief_cycles.csv")
@@ -189,10 +197,13 @@ def main() -> None:
     args = parser.parse_args()
 
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     gro_atoms, box = parse_gro(workdir / args.gro)
     top_atoms, bonds = parse_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    angletypes = parse_angletypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    angletypes = parse_angletypes(ffbonded)
     angles, missing = parse_angles(workdir / args.top, top_atoms, bonded_type, angletypes)
     graph = build_atom_graph(bonds)
     coords = {atom_id: atom.xyz_nm for atom_id, atom in gro_atoms.items()}

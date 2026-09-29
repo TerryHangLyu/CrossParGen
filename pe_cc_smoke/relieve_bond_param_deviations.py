@@ -16,6 +16,7 @@ from bond_length_param_qc import (
     parse_bondtypes,
     parse_gro,
     parse_topology,
+    resolve_forcefield_parameter_paths,
 )
 
 Vec3 = tuple[float, float, float]
@@ -277,8 +278,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--out", default="bond_param_relieved.gro")
     parser.add_argument("--summary", default="bond_param_relief_summary.json")
     parser.add_argument("--cycles-csv", default="bond_param_relief_cycles.csv")
@@ -313,11 +314,14 @@ def main() -> None:
         raise SystemExit("--positive-only and --negative-only are mutually exclusive")
 
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     title = read_gro_title(workdir / args.gro)
     gro_atoms, box = parse_gro(workdir / args.gro)
     top_atoms, bonds = parse_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    bondtypes = parse_bondtypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    bondtypes = parse_bondtypes(ffbonded)
     focus_resnames = {x.strip() for x in args.focus_resnames.split(",") if x.strip()} or None
     focus_bond_ids = {int(x.strip()) for x in args.focus_bond_ids.split(",") if x.strip()} or None
 

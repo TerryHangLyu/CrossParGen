@@ -23,6 +23,7 @@ from bond_length_param_qc import (
     parse_bondtypes,
     parse_gro,
     parse_topology,
+    resolve_forcefield_parameter_paths,
 )
 
 Vec3 = tuple[float, float, float]
@@ -262,8 +263,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--out", default="topology_soft_relaxed.gro")
     parser.add_argument("--summary", default="topology_soft_relax_summary.json")
     parser.add_argument("--cycles-csv", default="topology_soft_relax_cycles.csv")
@@ -280,12 +281,15 @@ def main() -> None:
     args = parser.parse_args()
 
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir, Path(args.top), args.ffnonbonded, args.ffbonded
+    )
     lines = (workdir / args.gro).read_text(encoding="utf-8", errors="ignore").splitlines()
     title = lines[0].strip() if lines else args.gro
     gro_atoms, box = parse_gro(workdir / args.gro)
     top_atoms, bonds = parse_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    bondtypes = parse_bondtypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    bondtypes = parse_bondtypes(ffbonded)
     bond_targets, missing = resolve_bond_targets(top_atoms, bonds, bonded_type, bondtypes)
     exclusions = build_exclusions(bonds, args.exclude_depth)
     pbc = parse_pbc(args.pbc)

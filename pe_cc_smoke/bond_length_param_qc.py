@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -144,6 +145,66 @@ def parse_bondtypes(ffbonded: Path) -> dict[tuple[str, str], tuple[float, float]
     return bondtypes
 
 
+def resolve_forcefield_parameter_paths(
+    workdir: Path,
+    topology: Path,
+    ffnonbonded: str | Path | None = None,
+    ffbonded: str | Path | None = None,
+) -> tuple[Path, Path]:
+    """Resolve bonded parameter files from explicit paths or the topology include."""
+
+    workdir = workdir.resolve()
+    topology = topology if topology.is_absolute() else workdir / topology
+    topology = topology.resolve()
+
+    if (ffnonbonded is None) != (ffbonded is None):
+        raise ValueError("--ffnonbonded and --ffbonded must be provided together")
+    if ffnonbonded is not None and ffbonded is not None:
+        paths = []
+        for value in (ffnonbonded, ffbonded):
+            path = Path(value)
+            paths.append((path if path.is_absolute() else workdir / path).resolve())
+        missing = [str(path) for path in paths if not path.is_file()]
+        if missing:
+            raise FileNotFoundError(
+                "Explicit force-field parameter files do not exist: "
+                + ", ".join(missing)
+            )
+        return paths[0], paths[1]
+
+    if not topology.is_file():
+        raise FileNotFoundError(f"Topology does not exist: {topology}")
+
+    candidates: list[tuple[Path, Path]] = []
+    include_pattern = re.compile(r'^\s*#include\s+["<]([^">]+)[">]')
+    for raw in topology.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = include_pattern.match(raw)
+        if not match or not match.group(1).endswith("/forcefield.itp"):
+            continue
+        forcefield = Path(match.group(1))
+        if not forcefield.is_absolute():
+            forcefield = topology.parent / forcefield
+        forcefield_dir = forcefield.resolve().parent
+        pair = (
+            forcefield_dir / "ffnonbonded.itp",
+            forcefield_dir / "ffbonded.itp",
+        )
+        if all(path.is_file() for path in pair) and pair not in candidates:
+            candidates.append(pair)
+
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        raise RuntimeError(
+            "Topology declares multiple force fields with complete bonded parameter "
+            "files: " + ", ".join(str(pair[0].parent) for pair in candidates)
+        )
+    raise FileNotFoundError(
+        "Could not resolve ffnonbonded.itp and ffbonded.itp from topology include: "
+        f"{topology}"
+    )
+
+
 def mic_delta(delta: float, box: float) -> float:
     if box <= 0:
         return delta
@@ -162,8 +223,8 @@ def main() -> None:
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--gro", required=True)
     parser.add_argument("--top", default="topol.top")
-    parser.add_argument("--ffnonbonded", default="10Q5.ff/ffnonbonded.itp")
-    parser.add_argument("--ffbonded", default="10Q5.ff/ffbonded.itp")
+    parser.add_argument("--ffnonbonded", default=None)
+    parser.add_argument("--ffbonded", default=None)
     parser.add_argument("--warn-delta-a", type=float, default=0.15)
     parser.add_argument("--fail-delta-a", type=float, default=0.25)
     parser.add_argument("--out", default="bond_length_param_qc.csv")
@@ -171,10 +232,16 @@ def main() -> None:
     args = parser.parse_args()
 
     workdir = Path(args.workdir)
+    ffnonbonded, ffbonded = resolve_forcefield_parameter_paths(
+        workdir,
+        Path(args.top),
+        args.ffnonbonded,
+        args.ffbonded,
+    )
     gro_atoms, box_nm = parse_gro(workdir / args.gro)
     top_atoms, bonds = parse_topology(workdir / args.top)
-    bonded_type = parse_atom_bond_types(workdir / args.ffnonbonded)
-    bondtypes = parse_bondtypes(workdir / args.ffbonded)
+    bonded_type = parse_atom_bond_types(ffnonbonded)
+    bondtypes = parse_bondtypes(ffbonded)
 
     rows: list[dict[str, str | int | float]] = []
     missing_params = 0
@@ -266,6 +333,8 @@ def main() -> None:
     summary = {
         "source_gro": args.gro,
         "source_top": args.top,
+        "ffnonbonded": str(ffnonbonded),
+        "ffbonded": str(ffbonded),
         "bond_count_checked": len(rows),
         "missing_param_count": missing_params,
         "warn_delta_a": args.warn_delta_a,
