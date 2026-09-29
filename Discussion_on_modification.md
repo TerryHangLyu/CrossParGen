@@ -13899,3 +13899,35 @@ hard fail 从 154 降为 0、穿环从 1 降为 0，最大键长偏差为 `0.056
 `ions_itp_added=false` 且三个 SHA256 全部不变。counterion、portable package 和 first-dry
 针对性测试为 `46 passed`，完整测试为 `589 passed, 8 skipped`；compileall 和
 `git diff --check` 通过。
+
+只读 counterion 力场复用修复提交为
+`e956b5d64b95e05f3cf42cf6b515aa0bf9aac6de`（`Reuse immutable counterion force fields`）。
+对应不可变 bundle 为 `dist/crosspargen-slurm-bundle-e956b5d.tar`，大小
+`2,551,101,440` 字节，SHA256
+`9f0465a3f5c47a1430cf9fdbf996a1dd93d3fe4a735c952264bf5712fac1b553`；八套 80/100
+提交脚本均已切换到该 release。
+
+system091/80 作业 `2010500` 使用该 bundle 在 v006 恢复，但在约一分钟内、进入任何新昂贵计算
+前由 GROMACS wall contract 拦截。first-dry `topol.top` 的分子 `.itp` 与墙 overlay 均存在，
+唯一缺失依赖是 `forcefield.itp`：pdb2gmx 在作业 `2010416` 中写入了带该次私有工作区前缀的
+绝对 include：
+`/scratch/terry/CrossParGen-2010416.../package/generated_forcefield/PYRIDINE_091_LIGPARGEN_FULL.ff/forcefield.itp`。
+旧工作区按事务规则已在成功回传后删除，因此下一作业不能解析该路径。这与先前 JSON 中旧 PDB
+绝对路径属于同一可移植性问题，但载体是 GROMACS topology 文本。
+
+修复在统一 wall contract provision 前增加受管理 force-field include rebinding。只有拓扑中
+恰好存在一个 `.ff/forcefield.itp` include、当前 package 恰好提供预期力场、且旧 include 已经
+失效时，才将其改写为相对于当前 topology 的路径；如果旧 include 仍可解析且内容与包内力场
+一致，则原样保留；现有内容冲突、未知力场目录名或 include 数量异常均硬失败。历史 `10Q5.ff`
+只作为已知旧别名接受，不扩展成任意目录搜索。迁移审计记录旧路径是否存在、旧/新哈希、相对
+路径和策略版本。该迁移发生在 completed first-dry 语义复用判定中，因此不会因临时目录变化
+重跑已经完成的 11 ns。
+
+用 `2010500` 回传的真实 topology 在 `/tmp` 做隔离验证后，旧绝对 include 被改写为
+`../generated_forcefield/PYRIDINE_091_LIGPARGEN_FULL.ff/forcefield.itp`，其他 include 未改变。
+墙合同、first-dry、topology bundle 和 resume 针对性测试为 `57 passed`，完整测试为
+`591 passed, 8 skipped`；compileall 与 `git diff --check` 通过。
+
+用户再次强调，当前阶段只处理 bundle 生产链，随后再系统审视 CrossParGen 是否存在过多状态、
+兼容别名、重复 validator 或把内部部署差异暴露为用户选项的累赘。当前修复不增加任何服务器
+架构选项；共享机械盘、节点 scratch 或全本地 SSD 仍由同一 Slurm wrapper 生命周期适配。

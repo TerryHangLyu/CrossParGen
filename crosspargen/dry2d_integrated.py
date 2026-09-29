@@ -1085,10 +1085,12 @@ def write_first_relaxation_plan(
             "reason": "periodic_3d_bulk_has_no_walls",
         }
         if not bulk3d_mode:
+            ff_dir = _single_forcefield_dir(package_dir)
             wall_migration = provision_gromacs_wall_contract(
                 Path(str(completed_stage["topology"])),
                 mdp_paths=[em_mdp, anneal_mdp],
                 require_wall=True,
+                forcefield_dir=ff_dir,
                 audit_path=out_dir / "first_dry_resume_wall_migration_audit.json",
                 stage="first_dry_completed_stage_resume_migration",
             )
@@ -1221,6 +1223,8 @@ def write_first_relaxation_plan(
     if input_pdb is None or input_pdb_sha256 is None:
         raise FileNotFoundError("Accepted uncrosslinked build does not provide an existing PDB")
 
+    ff_dir = _single_forcefield_dir(package_dir)
+
     input_hash_path = out_dir / "uncrosslinked_input_pdb.sha256"
     stored_input_hash = (
         input_hash_path.read_text(encoding="utf-8").strip()
@@ -1304,7 +1308,6 @@ def write_first_relaxation_plan(
         if effective_installation_path.is_file()
         else {}
     )
-    ff_dir = _single_forcefield_dir(package_dir)
     wall_atomtype_overlay: dict[str, Any] = {
         "accepted": False,
         "applied": False,
@@ -1900,10 +1903,10 @@ def _ensure_workdir_forcefield_alias(workdir: Path, ff_dir: Path) -> None:
 
 def _ensure_wall_atomtype_overlay(topology: Path, ff_dir: Path) -> dict[str, Any]:
     """Compatibility wrapper around the shared GROMACS wall contract."""
-    del ff_dir
     return provision_gromacs_wall_contract(
         topology,
         require_wall=True,
+        forcefield_dir=ff_dir,
         audit_path=topology.parent / "gromacs_wall_contract_audit.json",
         stage="dry2d_integrated",
     )

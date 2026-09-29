@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from pathlib import Path
 from typing import Any, Iterable
@@ -25,6 +26,10 @@ GROMACS_WALL_EPSILON_KJ_MOL = 0.6500
 GROMACS_WALL_PARAMETER_SOURCE = (
     "validated legacy make_dry GROMACS 12-6 wall definition retained unchanged"
 )
+GROMACS_FORCEFIELD_INCLUDE_REBIND_POLICY_VERSION = (
+    "crosspargen_gromacs_forcefield_include_rebind_v1"
+)
+LEGACY_GROMACS_FORCEFIELD_DIRECTORY_NAMES = ("10Q5.ff",)
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _SECTION_RE = re.compile(r"^\s*\[\s*([^]]+)\s*]\s*(?:;.*)?$")
@@ -99,6 +104,107 @@ def _collect_includes(
         files.extend(child_files)
         missing.extend(child_missing)
     return files, missing
+
+
+def rebind_managed_forcefield_include(
+    topology: Path,
+    forcefield_dir: Path,
+    *,
+    audit_path: Path | None = None,
+) -> dict[str, Any]:
+    """Replace a stale absolute force-field include with its package-relative path."""
+
+    topology = topology.resolve()
+    forcefield_dir = forcefield_dir.resolve()
+    expected = forcefield_dir / "forcefield.itp"
+    if not topology.is_file():
+        raise FileNotFoundError(topology)
+    if not expected.is_file():
+        raise FileNotFoundError(expected)
+
+    lines = topology.read_text(encoding="utf-8", errors="ignore").splitlines(True)
+    candidates: list[tuple[int, str, re.Match[str]]] = []
+    for line_number, raw in enumerate(lines, start=1):
+        match = _INCLUDE_RE.match(raw)
+        if not match:
+            continue
+        include = match.group(1)
+        include_path = Path(include)
+        if include_path.name == "forcefield.itp" and include_path.parent.name.endswith(
+            ".ff"
+        ):
+            candidates.append((line_number, raw, match))
+    if len(candidates) != 1:
+        raise RuntimeError(
+            "managed_gromacs_forcefield_include_count_mismatch: "
+            f"expected=1 observed={len(candidates)} topology={topology}"
+        )
+
+    line_number, raw, match = candidates[0]
+    original_include = match.group(1)
+    original_path = _resolve_include(topology.parent, original_include)
+    original_exists = original_path.is_file()
+    original_sha256 = _sha256(original_path) if original_exists else None
+    expected_sha256 = _sha256(expected)
+    if (
+        original_exists
+        and original_path != expected
+        and original_sha256 != expected_sha256
+    ):
+        raise RuntimeError(
+            "managed_gromacs_forcefield_include_content_conflict: "
+            f"recorded={original_path} expected={expected}"
+        )
+
+    recorded_forcefield_name = Path(original_include).parent.name
+    accepted_names = {
+        forcefield_dir.name,
+        *LEGACY_GROMACS_FORCEFIELD_DIRECTORY_NAMES,
+    }
+    if not original_exists and recorded_forcefield_name not in accepted_names:
+        raise RuntimeError(
+            "managed_gromacs_forcefield_include_name_mismatch: "
+            f"recorded={recorded_forcefield_name} expected={forcefield_dir.name}"
+        )
+
+    portable_include = (
+        original_include
+        if original_exists
+        else Path(os.path.relpath(expected, start=topology.parent)).as_posix()
+    )
+    applied = not original_exists
+    if applied:
+        lines[line_number - 1] = (
+            raw[: match.start(1)]
+            + portable_include
+            + raw[match.end(1) :]
+        )
+        topology.write_text("".join(lines), encoding="utf-8")
+
+    audit = {
+        "created_at": utc_timestamp(),
+        "phase": "managed_gromacs_forcefield_include_rebind",
+        "policy_version": GROMACS_FORCEFIELD_INCLUDE_REBIND_POLICY_VERSION,
+        "accepted": True,
+        "applied": applied,
+        "topology": str(topology),
+        "line_number": line_number,
+        "original_include": original_include,
+        "original_resolved_path": str(original_path),
+        "original_exists": original_exists,
+        "original_sha256": original_sha256,
+        "resolution": (
+            "already_resolvable_equivalent"
+            if original_exists
+            else "stale_include_rebound_to_managed_forcefield"
+        ),
+        "expected_forcefield_dir": str(forcefield_dir),
+        "expected_forcefield_sha256": expected_sha256,
+        "portable_include": portable_include,
+    }
+    if audit_path is not None:
+        write_json(audit_path, audit)
+    return audit
 
 
 def _atomtype_definitions(files: Iterable[Path], atomtype: str) -> list[dict[str, Any]]:
@@ -344,6 +450,7 @@ def provision_gromacs_wall_contract(
     *,
     mdp_paths: Iterable[Path] = (),
     require_wall: bool = True,
+    forcefield_dir: Path | None = None,
     audit_path: Path | None = None,
     stage: str | None = None,
 ) -> dict[str, Any]:
@@ -351,6 +458,15 @@ def provision_gromacs_wall_contract(
     mdp_paths = tuple(Path(path) for path in mdp_paths)
     if not topology.is_file():
         raise FileNotFoundError(topology)
+
+    forcefield_include_rebind = None
+    if forcefield_dir is not None:
+        forcefield_include_rebind = rebind_managed_forcefield_include(
+            topology,
+            forcefield_dir,
+            audit_path=topology.parent
+            / "gromacs_forcefield_include_rebind_audit.json",
+        )
 
     files, _missing = _collect_includes(topology)
     definitions = _atomtype_definitions(files, GROMACS_WALL_ATOMTYPE)
@@ -436,6 +552,7 @@ def provision_gromacs_wall_contract(
         "include_edit": include_edit,
         "helper_sha256": _sha256(Path(__file__).resolve()),
         "molecular_atom_assignment_count": 0,
+        "forcefield_include_rebind": forcefield_include_rebind,
     }
     if audit_path is not None:
         write_json(audit_path, audit)

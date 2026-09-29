@@ -225,10 +225,18 @@ def test_first_dry_plan_records_requested_z_wall_planes(tmp_path: Path) -> None:
 
 def test_first_dry_plan_reuses_completed_accepted_stage(tmp_path: Path) -> None:
     workdir = tmp_path / "first_dry_relaxation"
+    forcefield = tmp_path / "generated_forcefield" / "TEST.ff"
     relaxed = workdir / "first_dry_post_em.gro"
     topology = workdir / "topol.top"
     input_pdb = tmp_path / "uncrosslinked.pdb"
     workdir.mkdir(parents=True)
+    forcefield.mkdir(parents=True)
+    (forcefield / "ffnonbonded.itp").write_text(
+        "[ atomtypes ]\nC C 12.0 0.0 A 0.35 0.28\n", encoding="utf-8"
+    )
+    (forcefield / "forcefield.itp").write_text(
+        '#include "ffnonbonded.itp"\n', encoding="utf-8"
+    )
     input_pdb.write_text("END\n", encoding="utf-8")
     relaxed.write_text("relaxed\n0\n1 1 1\n", encoding="utf-8")
     legacy_overlay = workdir / "xpoly_wall_atomtypes.itp"
@@ -237,6 +245,7 @@ def test_first_dry_plan_reuses_completed_accepted_stage(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     topology.write_text(
+        '#include "../generated_forcefield/TEST.ff/forcefield.itp"\n'
         '#include "xpoly_wall_atomtypes.itp"\n[ system ]\ntest\n',
         encoding="utf-8",
     )
@@ -754,6 +763,12 @@ def test_first_dry_relaxation_accepts_package_without_effective_torsion_spec(
 ) -> None:
     forcefield = tmp_path / "generated_forcefield" / "test.ff"
     forcefield.mkdir(parents=True)
+    (forcefield / "ffnonbonded.itp").write_text(
+        "[ atomtypes ]\nC C 12.0 0.0 A 0.35 0.28\n", encoding="utf-8"
+    )
+    (forcefield / "forcefield.itp").write_text(
+        '#include "ffnonbonded.itp"\n', encoding="utf-8"
+    )
     input_pdb = tmp_path / "uncrosslinked.pdb"
     input_pdb.write_text("END\n", encoding="utf-8")
 
@@ -765,7 +780,11 @@ def test_first_dry_relaxation_accepts_package_without_effective_torsion_spec(
     ) -> int:
         log_path.write_text("completed\n", encoding="utf-8")
         if "pdb2gmx" in command:
-            (workdir / "topol.top").write_text("[ system ]\ntest\n", encoding="utf-8")
+            (workdir / "topol.top").write_text(
+                '#include "../generated_forcefield/test.ff/forcefield.itp"\n'
+                "[ system ]\ntest\n",
+                encoding="utf-8",
+            )
             (workdir / "uncrosslinked_pdb2gmx.gro").write_text(
                 "test\n0\n1 1 1\n", encoding="utf-8"
             )

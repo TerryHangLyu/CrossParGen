@@ -62,6 +62,60 @@ def test_wall_contract_is_idempotent_unique_and_ordered(tmp_path: Path) -> None:
     assert second["missing_atomtypes"] == []
 
 
+def test_wall_contract_rebinds_stale_absolute_forcefield_include(
+    tmp_path: Path,
+) -> None:
+    current = tmp_path / "package" / "generated_forcefield" / "TEST.ff"
+    current.mkdir(parents=True)
+    (current / "forcefield.itp").write_text(
+        "[ defaults ]\n1 3 yes 0.5 0.5\n"
+        '#include "ffnonbonded.itp"\n',
+        encoding="ascii",
+    )
+    (current / "ffnonbonded.itp").write_text(
+        "[ atomtypes ]\nC C 12.0 0.0 A 0.35 0.28\n",
+        encoding="ascii",
+    )
+    workdir = tmp_path / "package" / "first_dry_relaxation"
+    workdir.mkdir()
+    (workdir / "chain.itp").write_text(
+        "[ moleculetype ]\nCHAIN 3\n[ atoms ]\n1 C 1 RES C1 1 0.0 12.0\n",
+        encoding="ascii",
+    )
+    topology = workdir / "topol.top"
+    topology.write_text(
+        '#include "/scratch/old-job/package/generated_forcefield/TEST.ff/forcefield.itp"\n'
+        '#include "chain.itp"\n'
+        "[ system ]\ntest\n[ molecules ]\nCHAIN 1\n",
+        encoding="ascii",
+    )
+
+    audit = provision_gromacs_wall_contract(
+        topology,
+        forcefield_dir=current,
+    )
+
+    expected = '../generated_forcefield/TEST.ff/forcefield.itp'
+    assert f'#include "{expected}"' in topology.read_text(encoding="ascii")
+    assert audit["accepted"] is True
+    assert audit["forcefield_include_rebind"]["applied"] is True
+    assert audit["missing_include_files"] == []
+
+
+def test_wall_contract_rejects_forcefield_name_mismatch(tmp_path: Path) -> None:
+    topology, _mdp = _write_topology_fixture(tmp_path)
+    (tmp_path / "TEST.ff" / "forcefield.itp").unlink()
+    other = tmp_path / "OTHER.ff"
+    other.mkdir()
+    (other / "forcefield.itp").write_text("[ defaults ]\n", encoding="ascii")
+
+    with pytest.raises(
+        RuntimeError,
+        match="managed_gromacs_forcefield_include_name_mismatch",
+    ):
+        provision_gromacs_wall_contract(topology, forcefield_dir=other)
+
+
 def test_legacy_xpoly_wall_overlay_is_migrated(tmp_path: Path) -> None:
     topology, mdp = _write_topology_fixture(tmp_path)
     legacy = tmp_path / "xpoly_wall_atomtypes.itp"
