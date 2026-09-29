@@ -144,6 +144,7 @@ def _accepted_affinity(cpu_ids: list[int]) -> dict[str, object]:
 def test_bulk_mpi_failure_restarts_same_input_in_serial(
     monkeypatch, tmp_path: Path
 ) -> None:
+    monkeypatch.delenv("SLURMD_NODENAME", raising=False)
     cpu_ids = _patch_eight_core_plan(monkeypatch)
     serial_calls: list[list[str]] = []
     mpi_calls: list[dict[str, object]] = []

@@ -277,6 +277,7 @@ def test_local_mpi_slot_host_rejects_slot_syntax(monkeypatch) -> None:
 def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
     monkeypatch,
 ) -> None:
+    monkeypatch.delenv("SLURMD_NODENAME", raising=False)
     monkeypatch.setattr(MODULE, "probe_lammps_acceleration", lambda *args, **kwargs: {})
     monkeypatch.setattr(
         MODULE,
@@ -321,6 +322,47 @@ def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
     assert slot_contract["host"] == host
     assert slot_contract["declared_slots"] == 8
     assert "cpus-per-task" in slot_contract["reason"]
+    assert slot_contract["slurm_ras_excluded"] is False
+
+
+def test_lammps_cpu_launch_excludes_slurm_ras_after_core_validation(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("SLURMD_NODENAME", "v006")
+    monkeypatch.setattr(
+        AFFINITY,
+        "plan_lammps_cpu_affinity",
+        lambda ranks: {
+            "required": True,
+            "rank_count": ranks,
+            "selected_cpu_ids": list(range(ranks)),
+        },
+    )
+
+    command, plan = AFFINITY.build_lammps_cpu_mpi_command(
+        "/opt/mpirun",
+        8,
+        ["/opt/lmp", "-in", "soft.input"],
+    )
+
+    assert command[:12] == [
+        "/opt/mpirun", "--mca", "ras", "^slurm", "--host", "v006:8",
+        "--bind-to", "none", "--map-by", "slot", "-n", "8",
+    ]
+    assert "OVERSUBSCRIBE" not in command
+    assert plan["mpi_slot_contract"] == {
+        "mode": "explicit_single_node_slots",
+        "host": "v006",
+        "host_source": "SLURMD_NODENAME",
+        "declared_slots": 8,
+        "slurm_ras_excluded": True,
+        "reason": (
+            "Slurm cpus-per-task reserves cores but Open MPI may expose only "
+            "ntasks-per-node slots; on a Slurm compute node its RAS slot "
+            "inference is excluded and local slots are declared only after "
+            "affinity planning verifies distinct physical cores"
+        ),
+    }
 
 
 def test_lammps_cpu_launch_honors_twelve_rank_request(monkeypatch) -> None:

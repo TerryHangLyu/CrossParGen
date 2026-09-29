@@ -142,10 +142,12 @@ and candidate-repair soft runs. Formal cleanup writes
 or out-of-reservation rank layout fails immediately instead of silently running
 on one CPU. For a single-node Slurm allocation expressed as one task with
 multiple CPUs per task, CrossParGen declares exactly the validated local core
-count as Open MPI host slots before launching ranks. This is not oversubscription:
-the declaration is emitted only after the current cpuset has been shown to
-contain enough distinct physical cores, and the rank wrapper still confines
-every process to that cpuset.
+count as Open MPI host slots before launching ranks. Open MPI's Slurm RAS
+component reports task slots rather than CPUs per task, so it is excluded for
+this validated single-node launch. This is not oversubscription: the explicit
+slot contract is emitted only after the current cpuset has been shown to contain
+enough distinct physical cores, and the rank wrapper still confines every
+process to that cpuset.
 
 Once a GPU or Kokkos LAMMPS process has started, a nonzero return code is a
 hard failure. CrossParGen never starts an immediate CPU retry in the same run;

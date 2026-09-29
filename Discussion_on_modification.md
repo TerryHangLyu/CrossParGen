@@ -13613,3 +13613,20 @@ slot 数和合同理由；非法 hostname/slot 语法直接失败。该公共路
 后续仍需完成完整回归、制作包含该提交的新不可变 Slurm bundle，并用不超过 8 核的最小 MPI
 smoke 验证后，才能重新提交正式 system091/80。旧 `3b20388` bundle 不含本修复，不能用于
 这次续跑。
+
+第一次真实 8-rank smoke `2010323` 随后证明，单独传递 `--host v006:8` 仍不足以覆盖
+Open MPI 5/PRRTE 在 Slurm 管理环境中的 RAS slot 结果：CrossParGen 正确识别到分配内的 8 个
+不同物理核心 `0,2,4,6,8,10,12,14`，但 mapper 在任何 rank 启动前仍以
+`Out of resource` 退出，审计观察到 0 个 rank。该失败继续确认问题只是 MPI resource mapper，
+不是 cpuset、膜结构或 LAMMPS。
+
+第二次最小对照 smoke `2010325` 在相同 v006、`1 task x 8 cpus-per-task` 分配上，为 mpiexec
+增加 `--mca ras ^slurm`，使已经通过物理核验证的显式 `v006:8` slots 成为映射来源。作业在
+59 秒内 `COMPLETED 0:0`，两个 strict doctor 均通过；8 个 rank 的实际 CPU 分别为
+`0,2,4,6,8,10,12,14`，每份记录的 `cpus_allowed` 和运行时 `live_cpus_allowed` 都恰好只含
+对应单核，distinct CPU/physical-core 均为 8，stderr 为空，scratch 结果成功回传并清理。
+
+据此把 Slurm RAS 排除正式限定在检测到 `SLURMD_NODENAME` 的单节点 CPU-MPI 路径；非 Slurm
+主机仍使用默认 MPI resource discovery。程序仍先执行 cpuset/物理核数量验证，仍显式限制为
+当前节点和请求 rank 数，仍不使用 `OVERSUBSCRIBE`，所以这不是用 mapper 选项掩盖资源不足。
+`mpi_slot_contract` 新增 `slurm_ras_excluded`，测试覆盖 Slurm 与非 Slurm 两条命令构造路径。

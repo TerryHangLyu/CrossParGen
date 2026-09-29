@@ -120,9 +120,10 @@ The template uses one Slurm task with `--cpus-per-task=8`. Open MPI otherwise
 may expose only the single Slurm task as one launch slot even though the process
 cpuset contains eight reserved physical cores. CPU LAMMPS therefore first
 validates eight distinct physical cores in the current affinity set, then
-declares exactly eight slots on `SLURMD_NODENAME` and starts eight wrapped ranks.
-It does not use `OVERSUBSCRIBE`; each rank is subsequently pinned and audited,
-and any request exceeding the allocated physical cores fails before launch.
+excludes Open MPI's Slurm RAS task-slot inference, declares exactly eight slots
+on `SLURMD_NODENAME`, and starts eight wrapped ranks. It does not use
+`OVERSUBSCRIBE`; each rank is subsequently pinned and audited, and any request
+exceeding the allocated physical cores fails before launch.
 
 Use the bundle's graceful cancellation command for a user-requested stop:
 

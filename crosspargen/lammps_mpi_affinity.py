@@ -158,19 +158,23 @@ def build_lammps_cpu_mpi_command(
 ) -> tuple[list[str], dict[str, Any]]:
     plan = plan_lammps_cpu_affinity(ranks)
     host, host_source = local_mpi_slot_host()
+    slurm_ras_excluded = host_source == "SLURMD_NODENAME"
     plan["mpi_slot_contract"] = {
         "mode": "explicit_single_node_slots",
         "host": host,
         "host_source": host_source,
         "declared_slots": ranks,
+        "slurm_ras_excluded": slurm_ras_excluded,
         "reason": (
             "Slurm cpus-per-task reserves cores but Open MPI may expose only "
-            "ntasks-per-node slots; slots are declared only after affinity "
-            "planning verifies distinct local physical cores"
+            "ntasks-per-node slots; on a Slurm compute node its RAS slot "
+            "inference is excluded and local slots are declared only after "
+            "affinity planning verifies distinct physical cores"
         ),
     }
     command = [
         str(mpiexec_command),
+        *(["--mca", "ras", "^slurm"] if slurm_ras_excluded else []),
         "--host",
         f"{host}:{ranks}",
         "--bind-to",
