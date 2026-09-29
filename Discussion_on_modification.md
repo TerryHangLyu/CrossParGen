@@ -13508,3 +13508,35 @@ LigParGen、BOSS 或 RESP。已验证的前提是消费端使用当前主线或�
 `crosspargen package-validate`，四包均 `accepted=True`，package ID 与原包一致；仅保留已知
 的三条 legacy chain-source warning，当前 CrossParGen 会忽略旧盒长。后续任务目录和命令
 布局等待用户进一步指定。
+
+## 2026-09-29: 为四体系 80/100 XLK dry2d 准备 w000 Slurm 任务
+
+用户指定先开展 system091、181、271 和 361 的 80 与 100 条交联剂二维膜构建。在共享研究
+目录 `Different_Degree_of_Crosslinking/<system>/<crosslinks>/` 中为八个条件分别部署
+`job_command.sh`、`submit_from_w000.sh`、`README.md`，并把对应不可变
+`PYRIDINE_<system>_LIGPARGEN_RESP.cpgpkg` 复制进每个任务目录。package 必须位于任务目录
+内部，因为 Slurm wrapper 会把该目录作为一个整体暂存到计算节点本地 `/scratch`；依赖父目录
+文件或跨目录符号链接会破坏节点本地执行和结果回传的自包含性。
+
+每个 `job_command.sh` 先核对该体系 package 的固定 SHA256，再执行 `package-validate`，然后
+以独立 `run/` 调用完整 `dry2d-build`。共同科学输入为 10 条链、每链 150 CU、10.0 nm 盒高、
+单候选和 uniformity report-only；交联量按目录显式设为 80 或 100。正式阶段包括 topology、
+cleanup、11 ns formal annealing 与 energy-saturation continuation，资源参数为 GROMACS
+`1 rank x 12 OpenMP threads`、LAMMPS CPU fallback `12 MPI ranks x 1 thread`，GPU LAMMPS
+尝试为 1 rank，acceleration 保持 `auto`。体系标签与 Slurm job name 同时包含 system 编号和
+`xl80`/`xl100`，防止八个任务的审计与日志混淆。
+
+每个 `submit_from_w000.sh` 固定使用已验证 release
+`dist/server-releases/3b20388/crosspargen-slurm-bundle`，要求从 w000 的 `/store/users/terry/...`
+视图提交，并请求 gpu partition、1 GPU、12 个物理 CPU、32 GiB 和 3 天 walltime。wrapper 会
+把 bundle/runtime 与整个任务目录放入分配节点的本地 `/scratch`，在正常完成、工作流错误或
+受控取消时把结果同步回原任务目录，并在同步成功后删除临时目录；同一提交脚本再次执行时，
+CrossParGen 使用 `run/` 审计自动从最后一个安全阶段恢复。没有为这八个条件调用 `sbatch`。
+
+部署后八个 shell 文件组合均通过 `bash -n`，脚本均为可执行权限。每个任务内 package 与
+父目录源包 SHA256 完全一致；在 `xpoly-gpu` 环境中对四个不同 package 实际执行验证，全部
+`accepted=True`。每包仅报告三条已知 legacy chain-source warning；当前 bundle 会忽略历史
+顶层 `box_nm` 和 packing context，不会把 system271 的旧 15.12 nm 盒长用于新 dry2d
+装箱。检查过程中发现四份 100-XLK README 的示例 `cd` 路径最初仍指向 `/80`，已在交付前
+修正为各自 `/100` 并重新核对；实际作业脚本从一开始即使用 100 XLK，没有受到该文档错误
+影响。
