@@ -95,10 +95,13 @@ def test_wall_contract_rebinds_stale_absolute_forcefield_include(
         forcefield_dir=current,
     )
 
-    expected = '../generated_forcefield/TEST.ff/forcefield.itp'
+    expected = 'TEST.ff/forcefield.itp'
     assert f'#include "{expected}"' in topology.read_text(encoding="ascii")
+    assert (workdir / "TEST.ff" / "forcefield.itp").is_file()
+    assert (workdir / "TEST.ff" / "ffnonbonded.itp").is_file()
     assert audit["accepted"] is True
     assert audit["forcefield_include_rebind"]["applied"] is True
+    assert audit["forcefield_include_rebind"]["forcefield_bundle"]["accepted"] is True
     assert audit["missing_include_files"] == []
 
 

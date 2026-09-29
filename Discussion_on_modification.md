@@ -13931,3 +13931,27 @@ system091/80 作业 `2010500` 使用该 bundle 在 v006 恢复，但在约一分
 用户再次强调，当前阶段只处理 bundle 生产链，随后再系统审视 CrossParGen 是否存在过多状态、
 兼容别名、重复 validator 或把内部部署差异暴露为用户选项的累赘。当前修复不增加任何服务器
 架构选项；共享机械盘、节点 scratch 或全本地 SSD 仍由同一 Slurm wrapper 生命周期适配。
+
+上述第一版 force-field include 修复提交为
+`79bd59c3e6002f0eb237e108a1e1a6d8c0485563`（`Rebind stale GROMACS forcefield
+includes`）。对应 clean bundle 为 `dist/crosspargen-slurm-bundle-79bd59c.tar`，大小
+`2,551,111,680` 字节，SHA256
+`7e610881a4f66eba84df2748c64b2b59b36560b857e47c7942a2a6f232f0259f`。
+
+system091/80 验证作业 `2010509` 在 v006 上通过 bundle 安装、两套 doctor 和 portable package
+验证后，于 74 秒内被 topology materializer 拦截，没有启动昂贵计算。第一版迁移已把失效绝对
+路径改成 `../generated_forcefield/PYRIDINE_091_LIGPARGEN_FULL.ff/forcefield.itp`，wall contract
+因此不再报告 missing include；但 cleanup bundle 以 topology 所在目录作为发布安全根，正确把
+跨出该根的 `..` 标为 `unsafe_relative`。这说明“相对路径”还必须绑定明确的自包含发布边界，
+不能仅以 `..` 代替绝对路径，更不能为了本例放宽路径穿越保护。
+
+第二版修复改为在 wall/force-field 合同迁移时调用统一 `materialize_topology_bundle()`，将包内
+受管理力场的完整 include closure 发布到 topology 同目录下的系统命名 `.ff` 目录，并把顶层
+include 写成 `PYRIDINE_091_LIGPARGEN_FULL.ff/forcefield.itp`。目标均为普通文件，不依赖旧
+Slurm 工作区、包外 sibling 或符号链接。已有本地且内容等价的力场闭包保持不变；外部但等价的
+include 和失效旧 include 才迁移；内容冲突、未知目录名和多重 forcefield include 继续硬失败。
+
+使用 `2010509` 回传的真实拓扑在隔离目录验证后，force-field closure 本地化成功；随后不提供
+任何 resolver root 再次 materialize topology，结果 `accepted=true`、
+`portable_without_resolver_roots=true`、`unsafe_include_paths=0`。相关针对性测试为 `67 passed`，
+完整测试仍为 `591 passed, 8 skipped`；compileall 与 `git diff --check` 通过。

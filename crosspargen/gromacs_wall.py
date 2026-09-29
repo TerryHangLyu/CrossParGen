@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from pathlib import Path
 from typing import Any, Iterable
 
 from .audit import utc_timestamp, write_json
+from .gromacs_topology_bundle import materialize_topology_bundle
 
 
 GROMACS_DRY2D_WALL_POLICY_VERSION = "crosspargen_gromacs_dry2d_wall_v1"
@@ -142,6 +142,17 @@ def rebind_managed_forcefield_include(
 
     line_number, raw, match = candidates[0]
     original_include = match.group(1)
+    recorded_forcefield_name = Path(original_include).parent.name
+    accepted_names = {
+        forcefield_dir.name,
+        *LEGACY_GROMACS_FORCEFIELD_DIRECTORY_NAMES,
+    }
+    if recorded_forcefield_name not in accepted_names:
+        raise RuntimeError(
+            "managed_gromacs_forcefield_include_name_mismatch: "
+            f"recorded={recorded_forcefield_name} expected={forcefield_dir.name}"
+        )
+
     original_path = _resolve_include(topology.parent, original_include)
     original_exists = original_path.is_file()
     original_sha256 = _sha256(original_path) if original_exists else None
@@ -156,23 +167,24 @@ def rebind_managed_forcefield_include(
             f"recorded={original_path} expected={expected}"
         )
 
-    recorded_forcefield_name = Path(original_include).parent.name
-    accepted_names = {
-        forcefield_dir.name,
-        *LEGACY_GROMACS_FORCEFIELD_DIRECTORY_NAMES,
-    }
-    if not original_exists and recorded_forcefield_name not in accepted_names:
-        raise RuntimeError(
-            "managed_gromacs_forcefield_include_name_mismatch: "
-            f"recorded={recorded_forcefield_name} expected={forcefield_dir.name}"
-        )
-
-    portable_include = (
-        original_include
-        if original_exists
-        else Path(os.path.relpath(expected, start=topology.parent)).as_posix()
+    original_is_local = bool(
+        original_exists
+        and original_path.is_relative_to(topology.parent.resolve())
     )
-    applied = not original_exists
+    forcefield_bundle = None
+    portable_include = original_include
+    applied = not original_is_local
+    if applied:
+        portable_forcefield_dir = topology.parent / forcefield_dir.name
+        forcefield_bundle = materialize_topology_bundle(
+            expected,
+            portable_forcefield_dir / "forcefield.itp",
+            resolver_roots=[forcefield_dir],
+            audit_path=topology.parent
+            / "gromacs_forcefield_bundle_staging_audit.json",
+            stage="gromacs_forcefield_bundle_staging",
+        )
+        portable_include = f"{forcefield_dir.name}/forcefield.itp"
     if applied:
         lines[line_number - 1] = (
             raw[: match.start(1)]
@@ -195,12 +207,17 @@ def rebind_managed_forcefield_include(
         "original_sha256": original_sha256,
         "resolution": (
             "already_resolvable_equivalent"
-            if original_exists
-            else "stale_include_rebound_to_managed_forcefield"
+            if original_is_local
+            else (
+                "external_include_materialized_as_local_bundle"
+                if original_exists
+                else "stale_include_materialized_as_local_bundle"
+            )
         ),
         "expected_forcefield_dir": str(forcefield_dir),
         "expected_forcefield_sha256": expected_sha256,
         "portable_include": portable_include,
+        "forcefield_bundle": forcefield_bundle,
     }
     if audit_path is not None:
         write_json(audit_path, audit)
