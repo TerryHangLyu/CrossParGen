@@ -6,7 +6,14 @@ installation for an offline Slurm server. It includes relocatable copies of:
 - the main CrossParGen/GROMACS Conda environment;
 - the xTB/GPU4PySCF/PySCF QM sidecar;
 - the LAMMPS/OpenMPI sidecar;
-- the current CrossParGen source, configurations, and runtime scripts.
+- the current CrossParGen source, bundled cleanup runtime, compatibility entry
+  point, configurations, and runtime scripts.
+
+`bundle_manifest.json` records the complete and short Git commit plus whether
+the tracked source worktree was dirty at packaging time. The runtime source
+payload includes both `crosspargen/` and its required `pe_cc_smoke/` package;
+because editable packages are intentionally omitted by `conda-pack`, neither
+runtime may be inferred from the build host's source path.
 
 It deliberately excludes user run directories, LigParGen/BOSS, and ORCA.
 BOSS and ORCA have separate licensing/distribution requirements. A workflow

@@ -12877,3 +12877,25 @@ doctor 和最小任务验证，再切换提交脚本；旧 `xpoly-slurm-bundle` 
 若用户在代码工作进行期间插入问题，该问题及答复形成的有效工程结论同样需要记录。每次
 记录应明确日期和上下文，并区分已经实现、仅达成共识、仍待验证三种状态，避免后续把
 讨论建议误当成已发布行为。
+
+## 2026-09-29: 当前 CrossParGen Slurm bundle 的重建与运行时闭包检查
+
+用户要求当前 `CrossParGen_to_github_0` 也具备与旧 xpoly 服务器部署等价的 Slurm
+bundle。已达成的部署方案是：保留旧 `xpoly-slurm-bundle` 作为回滚点，在当前仓库
+`dist/` 生成按 Git commit 命名的新归档，并只在服务器侧按 `/store` 的真实路径展开；
+不得在本机 `/scratch/shared` 映射路径执行 `conda-unpack`，否则绝对前缀会绑定到错误的
+挂载名称。新版先在独立目录通过计算节点 strict doctor 和最小 Slurm 任务，再切换正式
+提交脚本。12 核生产任务可在提交时覆盖 Slurm CPU 参数，任务命令仍显式传递
+`--gromacs-ntomp 12 --lammps-ranks 12`。
+
+首次生成的候选归档在安装前内容审计中被判定不可发布：`conda-pack` 使用
+`--ignore-editable-packages`，但 runtime source copier 只复制了 `crosspargen/`、
+`configs/` 和 `scripts/`，遗漏 doctor 与正式 cleanup 要求的 `pe_cc_smoke/`。这会导致
+服务器 strict doctor 在没有开发机 editable checkout 时失败。该问题不是环境依赖故障，
+而是 bundle 应用源码闭包不完整；缺陷候选归档不得部署。
+
+实现决定是把 `pe_cc_smoke/` 和兼容入口 `xpoly_mainline/` 纳入 `app/`，仍排除
+`__pycache__` 和字节码，并在测试中直接检查 tar 成员。manifest 同时新增源码 Git 完整
+commit、短 commit 和 tracked-worktree dirty 状态，避免版本身份只存在于人工文件名中。
+修复后的归档必须重新打包、核对外层 SHA256、检查内部 manifest 和源码成员后，才进入
+服务器安装验证。目前状态：代码修改中，旧服务器 bundle 尚未删除，缺陷候选尚未部署。

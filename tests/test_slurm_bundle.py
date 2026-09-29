@@ -43,7 +43,13 @@ def _fake_environment(root: Path, kind: str) -> Path:
 
 def _fake_source(root: Path) -> Path:
     source = root / "source"
-    for directory in ("crosspargen", "configs", "scripts"):
+    for directory in (
+        "crosspargen",
+        "pe_cc_smoke",
+        "xpoly_mainline",
+        "configs",
+        "scripts",
+    ):
         (source / directory).mkdir(parents=True)
         (source / directory / "asset.txt").write_text(directory, encoding="utf-8")
     (source / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
@@ -126,6 +132,8 @@ def test_create_slurm_bundle_materializes_offline_payload(
         assert "crosspargen-slurm-bundle/submit_crosspargen_job.sh" in names
         assert "crosspargen-slurm-bundle/job_command.sh" in names
         assert "crosspargen-slurm-bundle/app/crosspargen/asset.txt" in names
+        assert "crosspargen-slurm-bundle/app/pe_cc_smoke/asset.txt" in names
+        assert "crosspargen-slurm-bundle/app/xpoly_mainline/asset.txt" in names
         manifest_member = handle.extractfile(
             "crosspargen-slurm-bundle/bundle_manifest.json"
         )
@@ -134,6 +142,7 @@ def test_create_slurm_bundle_materializes_offline_payload(
         assert manifest["server_requirements"]["conda_required"] is False
         assert manifest["server_requirements"]["gromacs_simd"] == "AVX2_256"
         assert set(manifest["environments"]) == {"main", "qm", "lammps"}
+        assert manifest["source_revision"]["available"] is False
 
 
 def test_create_slurm_bundle_rejects_incomplete_environment(tmp_path: Path) -> None:

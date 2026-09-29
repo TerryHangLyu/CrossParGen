@@ -151,7 +151,13 @@ def _gromacs_build_metadata(executable: Path) -> dict[str, Any]:
 
 def _copy_runtime_source(source_root: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
-    for directory in ("crosspargen", "configs", "scripts"):
+    for directory in (
+        "crosspargen",
+        "pe_cc_smoke",
+        "xpoly_mainline",
+        "configs",
+        "scripts",
+    ):
         source = source_root / directory
         if not source.is_dir():
             raise RuntimeError(f"Required runtime source directory is missing: {source}")
@@ -164,6 +170,36 @@ def _copy_runtime_source(source_root: Path, destination: Path) -> None:
         source = source_root / name
         if source.is_file():
             shutil.copy2(source, destination / name)
+
+
+def _source_revision_metadata(source_root: Path) -> dict[str, Any]:
+    def run_git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(source_root), *args],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+
+    revision = run_git("rev-parse", "HEAD")
+    if revision.returncode != 0:
+        return {
+            "available": False,
+            "commit": None,
+            "short_commit": None,
+            "tracked_worktree_dirty": None,
+            "reason": revision.stderr.strip() or "git_revision_unavailable",
+        }
+    commit = revision.stdout.strip()
+    status = run_git("status", "--porcelain", "--untracked-files=no")
+    return {
+        "available": True,
+        "commit": commit,
+        "short_commit": commit[:7],
+        "tracked_worktree_dirty": bool(status.stdout.strip()),
+        "status_probe_returncode": status.returncode,
+    }
 
 
 def _install_script() -> str:
@@ -535,6 +571,7 @@ def create_slurm_bundle(
     _validate_prefixes(prefixes)
     pack_executable = _conda_pack_executable(conda_pack)
     gromacs = _gromacs_build_metadata(prefixes["main"] / "bin" / "gmx")
+    source_revision = _source_revision_metadata(source_root)
     if gromacs["returncode"] != 0:
         raise RuntimeError(
             "The main environment GROMACS executable failed its local "
@@ -571,6 +608,7 @@ def create_slurm_bundle(
             "created_at": utc_timestamp(),
             "crosspargen_version": __version__,
             "source_root": str(source_root),
+            "source_revision": source_revision,
             "build_host": platform.node(),
             "build_platform": platform.platform(),
             "machine": platform.machine(),
