@@ -13977,3 +13977,31 @@ materializer 复制完整 `.ff/.itp` 闭包，并同样写相对终态路径。�
 
 first-dry、resume、cleanup、ordinary mode、wall 和 topology bundle 针对性测试为 `80 passed`；
 完整测试为 `591 passed, 8 skipped`，compileall 与 `git diff --check` 通过。
+
+用户进一步要求将工作边界收紧：当前先集中把 Slurm bundle 的真实生产链路跑通，不在同一轮中
+顺手重构整个 CrossParGen。bundle 和主程序仍保持单一运行语义；是否把作业暂存到节点本地
+`/scratch`、退出时如何回传及清理，全部由 Slurm wrapper 处理，不向 CrossParGen CLI 暴露
+服务器架构模式。待 091/181/271/361 的 80/100 八套任务稳定后，再单独审查全仓库中重复状态、
+兼容别名、重复 validator、重复恢复判定和不必要选项，先形成可验证的减负清单，再做有限修改。
+
+使用 `f56ab18d167a144c359f386e17591881b0957078` bundle 的 system091/80 作业
+`2010524` 在 v006 上完整成功，Slurm 状态为 `COMPLETED`、退出码 `0:0`、耗时 `03:47:54`。
+它不仅越过此前所有 bundle 可移植性故障，还完成 first-dry、80 条交联、post-crosslink cleanup、
+正式退火及自适应能量搜索。搜索在第 6 轮因连续两轮无显著改善而正常饱和，最佳结构来自第 4 轮，
+最佳势能为 `-529223.88 kJ/mol`。`dry2d_completion_audit.json`、
+`formal_annealing_audit.json`、能量搜索及其 post-QC、post-crosslink cleanup 和最终 QC 均为
+`accepted=true`；最终 `Fmax=69.720764`，bond/angle/piercing fail count 均为 0。
+
+wrapper 的 `slurm-workspace-2010524.txt` 证明 bundle、runtime 和 work directory 均位于节点本地
+`/scratch/terry/CrossParGen-2010524...`，生命周期为
+`transactional_private_workspace_v1`；退出时完整同步回 `/store`，随后节点临时目录已经删除。
+因此 `f56ab18` bundle 已达到单套端到端生产验证门槛，可以开始提交其余七套 80/100 任务。
+
+确认队列中没有同名残留任务后，其余七套均从 w000 提交：091/100=`2010691`、
+181/80=`2010692`、181/100=`2010693`、271/80=`2010694`、271/100=`2010695`、
+361/80=`2010696`、361/100=`2010697`。所有脚本都使用同一 `f56ab18` release、`gpu`
+partition、8 个物理核心和 1 张 GPU，不指定具体节点。首批 091/100、181/80、181/100、271/80
+分别在 w000、v005、v006、v007 启动，全部完成 10/10 链初始装箱且 stderr 为空；271 没有复现
+旧包中 15.12 nm 历史盒长造成的装箱停滞。w000 的 Slurm 拓扑为 12 physical cores × 2
+threads/core；该任务 `ReqTRES=cpu=8`、`CPUs/Task=8`，但 core 粒度分配显示
+`AllocTRES=cpu=16`，这是 8 个物理核心对应的 16 个硬件线程，而不是申请了 16 个物理核心。
