@@ -13474,3 +13474,20 @@ legacy 名称迁移、递归 include、bundle materialization 以及 bulk3d 无�
 不能因 `.cpgpkg` 未含 W 判断其 LigParGen/RESP 力场不完整；历史 W 故障是 CrossParGen
 dry2d runtime topology staging/lifecycle 缺陷，当前版本已修复。把 W 永久写入四套通用
 chemistry package 反而会污染 dry2d/bulk3d 的职责边界。
+
+## 2026-09-29: 四套旧 `.cpgpkg` 可作为后续制膜输入
+
+用户在 legacy-box、陈旧 provenance 和 GROMACS W 墙类型核实后确认这些 package 是否可以
+继续用于制膜。结论是可以：四个 `PYRIDINE_091/181/271/361_LIGPARGEN_RESP.cpgpkg` 可作为
+后续 10 链、DP150、80/100/120/140 XLK dry2d 构建的不可变化学输入，不需要重新运行
+LigParGen、BOSS 或 RESP。已验证的前提是消费端使用当前主线或后续包含动态装箱、统一墙合同、
+完整 topology bundle、counterion/selector 和 portable uniformity-QC 修复的版本，并先运行
+`package-validate`；旧版 CrossParGen 不在支持范围内。
+
+生产组织应为四个 chemistry system 与四个交联量建立 16 个独立 run-dir，命令显式给出
+`--chains 10 --cus-per-chain 150 --crosslinks 80|100|120|140 --box-height-nm 10`，不要直接
+沿用固定 120 XLK 的旧示例脚本，也不要在没有科学意图时显式传历史 xy `--box-nm`。同一个
+`.cpgpkg` 可以被多个 run-dir 只读复用。package 可用只证明化学/力场和构建输入完整，不保证
+每个实际 relaxed geometry 的 selector 都有解；尤其高交联点若被距离、墙面、branch、链对
+或均匀性硬门槛拒绝，应作为该候选的科学/几何结果处理，不能归因于 W 缺失或旧 source box，
+也不能自动放宽门槛。
