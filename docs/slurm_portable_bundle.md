@@ -80,6 +80,18 @@ cp "$CROSSPARGEN_BUNDLE_ROOT/job_command.sh" /store/users/$USER/crosspargen-jobs
   /store/users/$USER/crosspargen-jobs/system181
 ```
 
+If the submit host and compute node expose the same shared filesystem under
+different mount points, give the wrapper both views. The wrapper validates the
+submit-host paths locally, passes the compute-node paths as explicit batch
+arguments, and sets Slurm's working directory to the compute-node job path:
+
+```bash
+CROSSPARGEN_COMPUTE_BUNDLE_ROOT=/store/users/$USER/path/to/crosspargen-slurm-bundle \
+CROSSPARGEN_COMPUTE_JOB_DIR=/store/users/$USER/crosspargen-jobs/system181 \
+  /scratch/shared/$USER/path/to/crosspargen-slurm-bundle/submit_crosspargen_job.sh \
+  /scratch/shared/$USER/crosspargen-jobs/system181
+```
+
 The generated template requests one GPU and eight physical CPU threads. It
 copies the persistent job directory to a unique `/scratch/$USER` directory,
 runs CrossParGen there, and synchronizes all outputs back with `rsync` on normal

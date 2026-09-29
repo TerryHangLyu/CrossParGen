@@ -269,9 +269,13 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert '--profile "$gpu_doctor_profile"' in script
     assert "module load GROMACS" not in script
     assert 'bundle_root_requested="${1:-${CROSSPARGEN_BUNDLE_ROOT:-}}"' in script
+    assert 'persistent_job_dir="${2:-${CROSSPARGEN_JOB_DIR:-${SLURM_SUBMIT_DIR:-}}}"' in script
     assert "BASH_SOURCE[0]" not in script
     wrapper = _submission_wrapper()
+    assert 'compute_bundle_root="${CROSSPARGEN_COMPUTE_BUNDLE_ROOT:-$bundle_root}"' in wrapper
+    assert 'compute_job_dir="${CROSSPARGEN_COMPUTE_JOB_DIR:-$job_dir}"' in wrapper
+    assert '--chdir="$compute_job_dir"' in wrapper
     assert '"$bundle_root/submit_crosspargen.slurm"' in wrapper
-    assert wrapper.rstrip().endswith('"$bundle_root"')
+    assert wrapper.rstrip().endswith('"$compute_job_dir"')
     activation = _activation_script()
     assert '$_xpoly_bundle_root/$_xpoly_runtime_recorded' in activation

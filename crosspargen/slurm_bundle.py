@@ -346,7 +346,7 @@ command -v setsid >/dev/null 2>&1 || {
   exit 2
 }
 
-persistent_job_dir="${CROSSPARGEN_JOB_DIR:-${SLURM_SUBMIT_DIR:-}}"
+persistent_job_dir="${2:-${CROSSPARGEN_JOB_DIR:-${SLURM_SUBMIT_DIR:-}}}"
 if [[ -z "$persistent_job_dir" ]]; then
   echo "CrossParGen: set CROSSPARGEN_JOB_DIR or submit from a persistent job directory" >&2
   exit 2
@@ -468,11 +468,24 @@ if [[ ! -f "$job_dir/job_command.sh" ]]; then
   exit 2
 fi
 
+compute_bundle_root="${CROSSPARGEN_COMPUTE_BUNDLE_ROOT:-$bundle_root}"
+compute_job_dir="${CROSSPARGEN_COMPUTE_JOB_DIR:-$job_dir}"
+case "$compute_bundle_root" in
+  /*) ;;
+  *) echo "CrossParGen: compute-node bundle path must be absolute" >&2; exit 2 ;;
+esac
+case "$compute_job_dir" in
+  /*) ;;
+  *) echo "CrossParGen: compute-node job path must be absolute" >&2; exit 2 ;;
+esac
+
 cd "$job_dir"
 exec sbatch \
+  --chdir="$compute_job_dir" \
   "$@" \
   "$bundle_root/submit_crosspargen.slurm" \
-  "$bundle_root"
+  "$compute_bundle_root" \
+  "$compute_job_dir"
 '''
 
 
@@ -519,6 +532,17 @@ mkdir -p /store/users/$USER/crosspargen-jobs/system181
 cp job_command.sh /store/users/$USER/crosspargen-jobs/system181/
 "$CROSSPARGEN_BUNDLE_ROOT/submit_crosspargen_job.sh" \
   /store/users/$USER/crosspargen-jobs/system181
+```
+
+When the submit host and compute nodes mount the same filesystem under
+different prefixes, keep the first argument in the submit-host view and set
+the compute-node views explicitly. For example:
+
+```bash
+CROSSPARGEN_COMPUTE_BUNDLE_ROOT=/store/users/$USER/path/to/crosspargen-slurm-bundle \
+CROSSPARGEN_COMPUTE_JOB_DIR=/store/users/$USER/crosspargen-jobs/system181 \
+  /scratch/shared/$USER/path/to/crosspargen-slurm-bundle/submit_crosspargen_job.sh \
+  /scratch/shared/$USER/crosspargen-jobs/system181
 ```
 
 If the cluster requires a CUDA module:

@@ -12997,3 +12997,13 @@ LAMMPS 都能通过 GPU gate，不符合“GROMACS GPU + LAMMPS 可安全 CPU fa
 显式要求全 GPU。doctor 终端现在直接列出 capability failures，不再只显示失败计数。
 针对 doctor 和 bundle 的测试为 `19 passed`；全量回归、提交、新 bundle 重建以及实际
 计算节点安装/smoke 尚待完成，当前不得提交正式制膜任务。
+
+在生成首个混合预检候选包后，安装规划进一步暴露 submit-host/compute-node 路径不一致：
+原 submission wrapper 会把 `u002` 解析出的 `/scratch/shared/...` bundle 和 job 路径直接
+传给计算节点，而节点只存在 `/store/users/...`，同时 Slurm 默认工作目录也可能指向节点
+不可见的提交端路径。该候选虽然内容完整，但不应作为当前集群最终发布包。实现已继续
+修改为分别接受 `CROSSPARGEN_COMPUTE_BUNDLE_ROOT` 和
+`CROSSPARGEN_COMPUTE_JOB_DIR`：wrapper 在提交端验证本地视图，随后把计算节点视图作为
+两个显式 batch 参数传入，并通过 `sbatch --chdir` 设置计算节点工作目录。相同挂载路径的
+集群仍无需设置这两个变量。路径映射专项测试连同 doctor 测试仍为 `19 passed`；需要从
+包含该修复的新干净 commit 再生成最终归档。
