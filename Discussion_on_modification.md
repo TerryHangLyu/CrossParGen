@@ -13491,3 +13491,20 @@ LigParGen、BOSS 或 RESP。已验证的前提是消费端使用当前主线或�
 每个实际 relaxed geometry 的 selector 都有解；尤其高交联点若被距离、墙面、branch、链对
 或均匀性硬门槛拒绝，应作为该候选的科学/几何结果处理，不能归因于 W 缺失或旧 source box，
 也不能自动放宽门槛。
+
+## 2026-09-29: 将四套 `.cpgpkg` 布置到交联度研究目录
+
+用户指定后续 80/100 XLK 工作位于
+`/scratch/shared/terry/work/membrane_project/membrane_simulation/Different_Degree_of_Crosslinking`，
+其中已有 `091/`、`181/`、`271/` 和 `361/` 四个体系目录。按用户要求，分别只复制对应的
+不可变归档 `PYRIDINE_091/181/271/361_LIGPARGEN_RESP.cpgpkg`，没有复制固定 120 XLK 的旧
+运行脚本、展开 chemistry package 或历史 run-dir，也没有创建或提交计算任务。
+
+复制后逐项比较源和目标 SHA256，四套完全一致：091 为
+`a2329194e779c86c45425e78439fb588743ac8f8312c0d68e5ddbe4a12d73e59`，181 为
+`8f4a227762302b0d2be96cb0e0c92569debeaf5608944dc5e66c1d7b0525eb49`，271 为
+`3246e4d0ef37972f9a616ab9310b6652181fc2e04923af3e9c8c742ba5d2eee4`，361 为
+`cf701e409e398dbf11efd31f86c643b5c8cb3173c5a98f94bb660ae81af5f78e`。在目标路径再次运行
+`crosspargen package-validate`，四包均 `accepted=True`，package ID 与原包一致；仅保留已知
+的三条 legacy chain-source warning，当前 CrossParGen 会忽略旧盒长。后续任务目录和命令
+布局等待用户进一步指定。
