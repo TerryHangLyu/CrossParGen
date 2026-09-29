@@ -13581,3 +13581,35 @@ LAMMPS 12-rank CPU”。八份脚本均通过 `bash -n` 和参数矩阵检查。
 bundle guidance；LAMMPS acceleration、external-tools、cleanup audit、make-dry precleanup 与
 Slurm bundle 相关测试共 `65 passed, 3 skipped`。随后完整测试集为
 `581 passed, 8 skipped`，`compileall` 与 `git diff --check` 均通过。
+
+## 2026-09-29: 按站点规定将制膜任务限制为 8 个物理核心
+
+用户补充说明，导师规定 GPU 队列计算节点上的单个任务最多只能申请 8 个物理核心。已据此
+统一修改 `Different_Degree_of_Crosslinking` 下 system091、181、271、361 的 80/100 XLK
+共八套持久任务：Slurm 申请均为 `--cpus-per-task=8`，CrossParGen 参数均为
+`--gromacs-ntomp 8 --lammps-cpu-ranks 8 --lammps-acceleration cpu`。GROMACS 使用
+`1 thread-MPI rank x 8 OpenMP threads`，CPU LAMMPS 使用 `8 MPI ranks x 1 thread`；没有通过
+超额订阅、逻辑线程或额外 Slurm task 绕过物理核上限。八套 shell 脚本均重新通过语法和参数
+矩阵检查。此前申请 12 核的作业均已由用户取消，后续正式提交必须使用更新后的脚本和新 bundle。
+
+用户随后提交的 system091/80 作业 `2010288` 使用修改前已提交的 12 核资源，在 v006 上通过
+bundle doctor、package 验证和运行期兼容性预检，并成功完成 10 条链的初始 dry2d 装箱。作业在
+首次 pre-anneal make-dry LAMMPS 启动前失败：Slurm 使用 `1 task x 12 cpus-per-task`，进程
+affinity 中确有 12 个不同物理核心，但 Open MPI/PRRTE 只把一个 Slurm task 计为一个 slot，
+所以 `mpirun -n 12` 以 `not enough slots` 退出；没有 LAMMPS rank 启动，也不是结构、力场、
+墙模型或 LAMMPS 数值故障。wrapper 已将 `run/` 和审计同步回持久目录，初始装箱结果不应删除。
+
+代码修复集中在公共 `lammps_mpi_affinity` 启动层。构造多 rank CPU LAMMPS 命令时，程序先按
+现有逻辑从 `sched_getaffinity`/cpuset 选择并验证所请求数量的不同物理核心；只有验证通过后，
+才以 `SLURMD_NODENAME`（非 Slurm 环境退回本机 hostname）向 Open MPI 显式声明
+`host:ranks` 个本地 slots。该声明解决 `cpus-per-task` 与 Open MPI slot 计数不一致，不使用
+`OVERSUBSCRIBE`，不会扩大 Slurm cpuset；现有 rank wrapper 仍逐 rank 执行 `sched_setaffinity`
+并生成 `Cpus_allowed_list` 审计。计划中新增 `mpi_slot_contract`，记录 hostname 来源、声明的
+slot 数和合同理由；非法 hostname/slot 语法直接失败。该公共路径同时覆盖 dry2d、bulk3d 和
+实验性 multi-rank LAMMPS helper。
+
+针对性回归更新了正式 cleanup、bulk3d fallback、真实 Open MPI wrapper 命令和单核坍缩场景，
+并新增 `SLURMD_NODENAME` 优先及非法 host 拒绝测试；初步结果为 `48 passed, 4 skipped`。
+后续仍需完成完整回归、制作包含该提交的新不可变 Slurm bundle，并用不超过 8 核的最小 MPI
+smoke 验证后，才能重新提交正式 system091/80。旧 `3b20388` bundle 不含本修复，不能用于
+这次续跑。

@@ -183,8 +183,10 @@ def test_bulk_mpi_failure_restarts_same_input_in_serial(
     )
 
     mpi_command = mpi_calls[0]["command"]
-    assert mpi_command[:7] == [
-        "mpiexec", "--bind-to", "none", "--map-by", "slot", "-n", "8",
+    host, _ = AFFINITY.local_mpi_slot_host()
+    assert mpi_command[:9] == [
+        "mpiexec", "--host", f"{host}:8", "--bind-to", "none",
+        "--map-by", "slot", "-n", "8",
     ]
     wrapper = str(Path(AFFINITY.__file__).with_name("lammps_rank_affinity.py"))
     assert wrapper in mpi_command

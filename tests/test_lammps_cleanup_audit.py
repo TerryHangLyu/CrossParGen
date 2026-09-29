@@ -258,6 +258,22 @@ def test_lammps_cpu_affinity_plan_uses_distinct_reserved_physical_cores(
     assert len({tuple(item) for item in plan["selected_physical_cores"]}) == 3
 
 
+def test_local_mpi_slot_host_prefers_slurm_node_name(monkeypatch) -> None:
+    monkeypatch.setenv("SLURMD_NODENAME", "v006")
+
+    host, source = AFFINITY.local_mpi_slot_host()
+
+    assert host == "v006"
+    assert source == "SLURMD_NODENAME"
+
+
+def test_local_mpi_slot_host_rejects_slot_syntax(monkeypatch) -> None:
+    monkeypatch.setenv("SLURMD_NODENAME", "v006:8")
+
+    with pytest.raises(RuntimeError, match="Invalid local MPI slot host"):
+        AFFINITY.local_mpi_slot_host()
+
+
 def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
     monkeypatch,
 ) -> None:
@@ -293,11 +309,18 @@ def test_lammps_cpu_launch_uses_rank_wrapper_without_oversubscribe(
     command, plan = MODULE._lammps_launch(args)
 
     assert "OVERSUBSCRIBE" not in command
-    assert command[:7] == [
-        "/opt/mpirun", "--bind-to", "none", "--map-by", "slot", "-n", "8",
+    host, _ = AFFINITY.local_mpi_slot_host()
+    assert command[:9] == [
+        "/opt/mpirun", "--host", f"{host}:8", "--bind-to", "none",
+        "--map-by", "slot", "-n", "8",
     ]
     assert str(Path(MODULE.__file__).with_name("lammps_rank_affinity.py")) in command
     assert plan["cpu_affinity_plan"]["selected_cpu_ids"] == list(range(8))
+    slot_contract = plan["cpu_affinity_plan"]["mpi_slot_contract"]
+    assert slot_contract["mode"] == "explicit_single_node_slots"
+    assert slot_contract["host"] == host
+    assert slot_contract["declared_slots"] == 8
+    assert "cpus-per-task" in slot_contract["reason"]
 
 
 def test_lammps_cpu_launch_honors_twelve_rank_request(monkeypatch) -> None:
@@ -625,6 +648,7 @@ def test_openmpi_rank_wrapper_pins_twelve_distinct_cores(tmp_path: Path) -> None
     )
     command = [
         mpirun,
+        "--host", f"{AFFINITY.local_mpi_slot_host()[0]}:12",
         "--bind-to", "none",
         "--map-by", "slot",
         "-n", "12",
@@ -682,6 +706,7 @@ def test_real_lammps_keeps_twelve_rank_affinities(tmp_path: Path) -> None:
     )
     command = [
         mpirun,
+        "--host", f"{AFFINITY.local_mpi_slot_host()[0]}:12",
         "--bind-to", "none",
         "--map-by", "slot",
         "-n", "12",
@@ -731,6 +756,7 @@ def test_openmpi_single_cpu_collapse_fails_fast(tmp_path: Path) -> None:
     )
     command = [
         mpirun,
+        "--host", f"{AFFINITY.local_mpi_slot_host()[0]}:8",
         "--bind-to", "none",
         "--map-by", "slot",
         "-n", "8",

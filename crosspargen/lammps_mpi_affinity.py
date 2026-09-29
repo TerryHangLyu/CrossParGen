@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -16,6 +17,16 @@ from typing import Any
 
 AFFINITY_AUDIT_TIMEOUT_S = 30.0
 AFFINITY_FAILURE_RETURN_CODE = 97
+
+
+def local_mpi_slot_host() -> tuple[str, str]:
+    """Return the allocated local host used to declare validated MPI slots."""
+
+    slurm_host = os.environ.get("SLURMD_NODENAME", "").strip()
+    host = slurm_host or socket.gethostname().strip()
+    if not host or any(token in host for token in (",", ":", " ", "\t", "\n")):
+        raise RuntimeError(f"Invalid local MPI slot host: {host!r}")
+    return host, "SLURMD_NODENAME" if slurm_host else "socket.gethostname()"
 
 
 def parse_cpu_id_list(value: str) -> list[int]:
@@ -146,8 +157,22 @@ def build_lammps_cpu_mpi_command(
     lammps_command: list[str],
 ) -> tuple[list[str], dict[str, Any]]:
     plan = plan_lammps_cpu_affinity(ranks)
+    host, host_source = local_mpi_slot_host()
+    plan["mpi_slot_contract"] = {
+        "mode": "explicit_single_node_slots",
+        "host": host,
+        "host_source": host_source,
+        "declared_slots": ranks,
+        "reason": (
+            "Slurm cpus-per-task reserves cores but Open MPI may expose only "
+            "ntasks-per-node slots; slots are declared only after affinity "
+            "planning verifies distinct local physical cores"
+        ),
+    }
     command = [
         str(mpiexec_command),
+        "--host",
+        f"{host}:{ranks}",
         "--bind-to",
         "none",
         "--map-by",

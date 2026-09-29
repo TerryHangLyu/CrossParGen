@@ -140,7 +140,12 @@ and candidate-repair soft runs. Formal cleanup writes
 `lammps_rank_affinity_audit.json`; reusable cleanup runs write a prefix-specific
 `*_mpi_affinity_audit.json` without overwriting earlier attempts. A collapsed
 or out-of-reservation rank layout fails immediately instead of silently running
-on one CPU.
+on one CPU. For a single-node Slurm allocation expressed as one task with
+multiple CPUs per task, CrossParGen declares exactly the validated local core
+count as Open MPI host slots before launching ranks. This is not oversubscription:
+the declaration is emitted only after the current cpuset has been shown to
+contain enough distinct physical cores, and the rank wrapper still confines
+every process to that cpuset.
 
 Once a GPU or Kokkos LAMMPS process has started, a nonzero return code is a
 hard failure. CrossParGen never starts an immediate CPU retry in the same run;
