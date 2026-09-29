@@ -13702,3 +13702,22 @@ first-relaxation plan；相关 dry2d resume、PolyConf builder 和 first-dry 测
 因此当前 `3f46600` bundle 仍不能重新提交正式任务。需要先完成全量回归、提交代码、生成新的
 不可变 bundle、验证 bundle 内容并将八套提交脚本切换到新 release；之后用户才能用同一
 system091/80 脚本续跑，且已有装箱结果应被自动复用。
+
+上述修复随后完成全部验收并提交为
+`c48dd8966f6b936037300201e51a8ca562bbf91b`（`Rebase packed membrane paths during
+resume`），已推送 GitHub。针对性测试为 `54 passed`，完整测试为
+`584 passed, 8 skipped`，compileall 与 `git diff --check` 均通过。由该 clean commit 生成
+`dist/crosspargen-slurm-bundle-c48dd89.tar`，大小 `2,551,091,200` 字节，SHA256 为
+`8b64f2c24fb60c8a2edcc2e61d5ff18c212e539a6a6ba2bc9f5eabae8467c680`；manifest 中完整
+commit 匹配且 `tracked_worktree_dirty=false`。不可变共享发布目录为
+`dist/server-releases/c48dd89/crosspargen-slurm-bundle`，发布副本中的
+`dry2d_integrated.py` 已直接核对包含 `resume_path_migration` 修复。
+
+新 bundle 的最小 Slurm 验证为作业 `2010362`：由 w000 提交到 GPU partition，Slurm 分配
+v006、8 个 CPU 和 1 张 GPU；任务在 1 分钟后 `COMPLETED 0:0`。节点本地 bundle/runtime
+安装通过，`auto-dry2d`、`gromacs-gpu-dry2d` 和作业自身的 `auto-dry2d` strict doctor 均为
+`success=True`。8-rank 审计为 `accepted=True`，rank 分别绑定 CPU
+`0,2,4,6,8,10,12,14`，静态和运行时 allowed list 均为对应单核，stderr 为空，结果成功同步
+回共享目录。八套 system091/181/271/361 的 80/100 提交脚本现均指向 `c48dd89` release，
+资源和科学参数保持 8 核限制及原设置不变。system091/80 现在可以用原脚本重新提交；程序应
+迁移 `2010288` 留下的旧 scratch 路径并复用既有 10 链装箱，而不是重新装箱。
