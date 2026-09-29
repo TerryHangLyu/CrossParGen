@@ -12830,3 +12830,41 @@ QC implementation version 因此升级。旧版本均匀性/选择审计不会�
 但 formal dynamics、post-EM 和其他兼容阶段仍按独立审计复用，只重跑便宜的 uniformity
 QC 与最终发布。`--uniformity-report-only` 继续保留全部严格检查结果，超阈值只报告；
 缺输入、非有限数值、provenance 错误和 topology bundle 不完整仍为硬错误。
+
+## 2026-09-29: 服务器便携部署身份与升级边界澄清
+
+本次讨论纠正了“源码仓库等同于服务器安装”的错误判断。用户此前提供 `gmx.sh` 作为
+集群任务脚本范例，随后形成的是面向 Slurm 的离线便携 bundle，而不是在服务器 Conda
+中针对当前 Git checkout 执行的 editable installation。服务器上的历史运行时实际位于：
+
+```text
+/store/users/terry/work/membrane_project/membrane_simulation/Crosslink_everything/
+xpoly_mainline_20260921/dist/xpoly-slurm-bundle
+```
+
+本机通过挂载盘看到的同一目录为：
+
+```text
+/scratch/shared/terry/work/membrane_project/membrane_simulation/Crosslink_everything/
+xpoly_mainline_20260921/dist/xpoly-slurm-bundle
+```
+
+该目录的 `.runtime_path` 为 `./`，表示环境原地展开；主环境、QM sidecar 和
+LAMMPS/OpenMPI sidecar 分别位于 `envs/main`、`envs/qm` 和 `envs/lammps`，冻结的运行
+源码位于 `app/`。入口是 `activate_xpoly.sh`，Slurm 提交由
+`submit_xpoly_job.sh`、`submit_xpoly.slurm` 和 `job_command.sh` 共同完成。服务器 smoke
+任务目录 `/store/users/terry/xpoly-jobs/bundle_smoke` 及作业 `1980757` 的输出进一步证明
+了该部署路径。manifest 显示此 bundle 创建于 2026-09-21，打包来源是当时的
+`xpoly-gpu`、`xpoly-qm`、`xpoly-lammps`，因此它是旧 xpoly 时代的不可变运行快照。
+
+当前 GitHub 源码仓库在服务器上的路径
+`/store/users/terry/work/.../CrossParGen_to_github_0`，以及本机映射
+`/scratch/shared/terry/work/.../CrossParGen_to_github_0`，只代表同一 Git 工作树的两种
+挂载路径；更新该工作树不会更新旧 bundle 内的 `app/` 或三个已打包环境。反过来，直接
+在旧 bundle 中执行 `pip install -e` 也会破坏其离线、可审计和可回滚的部署合同。
+
+后续升级策略应是：由当前已验证的 CrossParGen checkout 重新生成带版本/commit 身份的
+`crosspargen-slurm-bundle`，在 `/store` 的新目录中并行安装，先通过计算节点 strict
+doctor 和最小任务验证，再切换提交脚本；旧 `xpoly-slurm-bundle` 在确认没有运行中作业
+且新版验证完成前保留为回滚点。不得先删除旧运行时，也不得把源码仓库路径误报为已部署
+环境路径。
