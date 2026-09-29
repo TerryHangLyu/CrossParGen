@@ -2022,6 +2022,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 print(f"{item['status']:>4} {key}: {location}{suffix}")
     for warning in report["warnings"]:
         print(f"warn {warning}: {identity['message']}")
+    for failure in report["failures"]:
+        print(f"failure {failure}")
     print(
         f"success={report['success']} profile={report['profile']} "
         f"failures={len(report['failures'])} warnings={len(report['warnings'])} "

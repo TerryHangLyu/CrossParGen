@@ -12969,3 +12969,31 @@ LAMMPS 12-rank CPU fallback；生产 nohup 任务使用 `--lammps-acceleration a
 LAMMPS GPU 在内全部 GPU 能力必须通过”的 profile，在当前 binary 上保持失败是正确行为，
 不应通过伪造 `CROSSPARGEN_GPU_ARCH` 或放宽安全检查来强制通过。只有重新构建包含
 `sm_89` native cubin 的 LAMMPS 后，才应重新验收该 profile。
+
+## 2026-09-29: 共享存储 Slurm 制膜提交路径与混合 GPU/CPU 预检
+
+用户决定下一阶段专门建立具有共享硬盘的 Slurm 服务器制膜流程。现场证据确认登录机
+`u002` 将 NFS 映射为 `/scratch/shared/terry`，而计算节点将同一目录映射为
+`/store/users/terry`；旧 bundle smoke job `1980757` 在 `v005` 上也记录了 `/store` 前缀。
+因此 relocatable Conda 环境必须由计算节点按 `/store` 视图运行 `conda-unpack`，不得在
+`u002` 的 `/scratch/shared` 视图直接安装。Slurm `gpu` 分区当前包含 `v005` 至 `v008`
+及 `w000`，每节点提供 GPU，24 个 effective CPU；现有制膜资源目标仍为每任务 1 GPU、
+12 个物理 CPU 和 32 GiB 内存，并保持 `--threads-per-core=1`。
+
+旧服务器 `gmx.sh` 与当前 bundle 都采用持久目录到 `/scratch/$USER` 的 staging 模式；新
+bundle 额外在正常完成、失败、TERM 和 Slurm 的 USR1 预警时 rsync 回共享存储。四套
+`system091/181/271/361_crosspargen_dry2d_transfer_20260924` 及其 `.cpgpkg` 已在共享盘，
+正式任务应为每个体系建立独立 job directory，使用相对 `.cpgpkg` 和 run-dir，避免共享
+scratch 运行间相互覆盖。旧 transfer 脚本仍使用 legacy `--annealing-ntomp` 且没有显式
+12-rank LAMMPS 参数；新的 Slurm job command 应改用 `--gromacs-ntomp 12` 和
+`--lammps-cpu-ranks 12`，并保留 `--lammps-acceleration auto`。
+
+检查还发现 bundle 原模板默认执行 strict `gpu-dry2d`，该 profile 要求 GROMACS 和
+LAMMPS 都能通过 GPU gate，不符合“GROMACS GPU + LAMMPS 可安全 CPU fallback”的正式
+策略。已实现新的 `gromacs-gpu-dry2d` profile：它仍要求计算节点实际分配
+`CUDA_VISIBLE_DEVICES` 且 GROMACS 为 CUDA build，同时继续检查 LAMMPS/OpenMPI 工具
+完整性，但不把 LAMMPS GPU cubin 不匹配作为失败；完整 `gpu-dry2d` 不放宽。Slurm
+模板默认使用新 profile，也允许通过 `CROSSPARGEN_GPU_DOCTOR_PROFILE=gpu-dry2d`
+显式要求全 GPU。doctor 终端现在直接列出 capability failures，不再只显示失败计数。
+针对 doctor 和 bundle 的测试为 `19 passed`；全量回归、提交、新 bundle 重建以及实际
+计算节点安装/smoke 尚待完成，当前不得提交正式制膜任务。

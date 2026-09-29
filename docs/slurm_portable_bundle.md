@@ -95,11 +95,15 @@ CROSSPARGEN_CUDA_MODULE=CUDA/12.4 \
   /store/users/$USER/crosspargen-jobs/system181
 ```
 
-The batch script performs a strict compute-node doctor check before running the
-job. It requires a visible, usable GPU by default. Set `CROSSPARGEN_REQUIRE_GPU=0`
-only for an intentional CPU fallback job and update the `#SBATCH` resources.
-This is important because a successful login-node check does not establish GPU
-visibility inside a Slurm allocation.
+The batch script performs strict compute-node doctor checks before running the
+job. By default, `gromacs-gpu-dry2d` requires a visible allocated GPU and a
+CUDA-enabled GROMACS build, while allowing `--lammps-acceleration auto` to use
+the audited multi-rank CPU fallback when the bundled LAMMPS does not contain a
+native cubin for the allocated GPU. Set
+`CROSSPARGEN_GPU_DOCTOR_PROFILE=gpu-dry2d` only when LAMMPS GPU acceleration is
+also mandatory. Set `CROSSPARGEN_REQUIRE_GPU=0` only for an intentional CPU-only
+job and update the `#SBATCH` resources. A successful login-node check does not
+establish GPU visibility inside a Slurm allocation.
 
 The default `--mem=32G` mirrors a GROMACS-only production job. A one-command
 workflow that also performs large RESP/QM models may require 64--128 GB; adjust

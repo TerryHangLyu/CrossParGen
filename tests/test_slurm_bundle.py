@@ -265,6 +265,8 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert 'rsync -a --partial "$persistent_job_dir/" "$scratch_work/"' in script
     assert 'rsync -a --partial "$scratch_work/" "$persistent_job_dir/"' in script
     assert "trap sync_back EXIT" in script
+    assert 'CROSSPARGEN_GPU_DOCTOR_PROFILE:-gromacs-gpu-dry2d' in script
+    assert '--profile "$gpu_doctor_profile"' in script
     assert "module load GROMACS" not in script
     assert 'bundle_root_requested="${1:-${CROSSPARGEN_BUNDLE_ROOT:-}}"' in script
     assert "BASH_SOURCE[0]" not in script

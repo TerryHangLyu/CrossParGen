@@ -424,8 +424,16 @@ trap 'stop_child 99' USR1
   --out "$scratch_work/job_audits/doctor-${SLURM_JOB_ID:-manual}.json"
 
 if [[ "${CROSSPARGEN_REQUIRE_GPU:-1}" == "1" ]]; then
+  gpu_doctor_profile="${CROSSPARGEN_GPU_DOCTOR_PROFILE:-gromacs-gpu-dry2d}"
+  case "$gpu_doctor_profile" in
+    gromacs-gpu-dry2d|gpu-dry2d) ;;
+    *)
+      echo "CrossParGen: unsupported CROSSPARGEN_GPU_DOCTOR_PROFILE: $gpu_doctor_profile" >&2
+      exit 2
+      ;;
+  esac
   "$CONDA_PREFIX/bin/python" -m crosspargen.cli doctor \
-    --profile gpu-dry2d \
+    --profile "$gpu_doctor_profile" \
     --require-managed-env-tools \
     --strict \
     --out "$scratch_work/job_audits/gpu-doctor-${SLURM_JOB_ID:-manual}.json"
@@ -521,9 +529,11 @@ CROSSPARGEN_CUDA_MODULE=CUDA/12.4 \
   /store/users/$USER/crosspargen-jobs/system181
 ```
 
-The batch template requires a working GPU by default. For an intentional CPU
-fallback allocation, submit with `CROSSPARGEN_REQUIRE_GPU=0` and adjust the Slurm
-resource lines accordingly.
+The batch template requires a visible GPU and a CUDA-enabled GROMACS build by
+default. LAMMPS may still use the audited CPU fallback selected by `auto`. Set
+`CROSSPARGEN_GPU_DOCTOR_PROFILE=gpu-dry2d` only when both GROMACS and LAMMPS
+must pass their GPU capability gates. For an intentional CPU-only allocation,
+submit with `CROSSPARGEN_REQUIRE_GPU=0` and adjust the Slurm resource lines.
 
 The server must use a compatible x86_64 Linux/glibc platform, support the SIMD
 instruction set recorded in `bundle_manifest.json`, and have an NVIDIA driver

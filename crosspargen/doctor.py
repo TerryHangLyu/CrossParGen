@@ -55,6 +55,19 @@ PROFILE_REQUIREMENTS = {
         "uniformity_qc_runtime",
         "nvidia_smi",
     },
+    "gromacs-gpu-dry2d": {
+        "numpy",
+        "rdkit",
+        "polyconf",
+        "gmx",
+        "lammps",
+        "mpiexec",
+        "intermol",
+        "cleanup_runtime",
+        "selector_runtime",
+        "uniformity_qc_runtime",
+        "nvidia_smi",
+    },
     "auto-dry2d": {
         "numpy",
         "rdkit",
@@ -461,9 +474,10 @@ def build_doctor_report(
             == executables["mpiexec"].get("executable_prefix")
         ),
     }
-    if profile == "gpu-dry2d" and not capabilities["gromacs_cuda_build"]:
+    gromacs_gpu_profiles = {"gpu-dry2d", "gromacs-gpu-dry2d"}
+    if profile in gromacs_gpu_profiles and not capabilities["gromacs_cuda_build"]:
         failures.append("capability:gromacs-cuda-build")
-    if profile == "gpu-dry2d" and not capabilities["nvidia_gpu_visible"]:
+    if profile in gromacs_gpu_profiles and not capabilities["nvidia_gpu_visible"]:
         failures.append("capability:nvidia-gpu-visible")
     if profile == "gpu-dry2d" and not capabilities[
         "lammps_soft_gpu_acceleration_available"

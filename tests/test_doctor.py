@@ -156,6 +156,40 @@ def test_gpu_profile_requires_cuda_gromacs(monkeypatch) -> None:
     assert report["success"] is False
 
 
+def test_gromacs_gpu_profile_allows_lammps_cpu_fallback(monkeypatch) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
+    monkeypatch.setattr(
+        doctor,
+        "_distribution_version",
+        lambda name: doctor.__version__ if name == "crosspargen" else "test",
+    )
+
+    def fake_probe(key, command, version_args, required):
+        output = "GPU support: CUDA\n" if key == "gmx" else ""
+        return {
+            "key": key,
+            "required": key in required,
+            "available": True,
+            "executable": f"/env/bin/{key}",
+            "executable_prefix": "/env",
+            "within_active_environment": True,
+            "within_managed_environment": True,
+            "returncode": 0,
+            "version_output": output,
+            "status": "pass",
+        }
+
+    monkeypatch.setattr(doctor, "_executable_probe", fake_probe)
+    report = doctor.build_doctor_report(profile="gromacs-gpu-dry2d")
+
+    assert report["capabilities"]["gromacs_cuda_build"] is True
+    assert report["capabilities"]["nvidia_gpu_visible"] is True
+    assert report["capabilities"]["lammps_soft_gpu_acceleration_available"] is False
+    assert "capability:lammps-soft-gpu-acceleration" not in report["failures"]
+    assert "capability:lammps-gpu-runtime-safety" not in report["failures"]
+    assert report["success"] is True
+
+
 def test_managed_gpu_profile_accepts_lammps_sidecar(monkeypatch) -> None:
     monkeypatch.setattr(
         doctor,
