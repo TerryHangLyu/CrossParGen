@@ -13738,3 +13738,11 @@ warning 均属于已知旧 chain-source schema/历史装箱元数据，新版会
 路径打开 PDB，因而报 `Accepted uncrosslinked build does not provide an existing PDB`。
 这不是结构、力场、MPI、bundle 解包或数据丢失。`c48dd89` 仅在标准位置产物通过配置和 SHA256
 验证后重定位 audit 路径，因此既能安全复用装箱，也不会误用任意同名文件。
+
+用户进一步确认新版是否能动态找到新作业的 `/scratch` 临时目录。准确行为不是扫描或搜索
+`/scratch`：Slurm wrapper 为每个作业创建唯一目录，把持久 job directory 暂存到其中的
+`work/`，并从该明确工作目录启动 CrossParGen。CrossParGen 通过当前 `package_dir.resolve()`
+构造标准 PDB/GRO 和 chain-source 路径；若旧 audit 仍指向前一次作业目录，则先验证当前标准
+文件存在、配置一致且记录的 SHA256 匹配，再把 audit 路径迁移为当前作业路径。因而每次提交
+都会自然使用该次作业的 `/scratch/.../work/run/package/...`，同时不会遍历其他作业目录或凭
+文件名猜测来源。最终结果仍由 wrapper 同步回固定的持久 run-dir。
