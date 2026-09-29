@@ -13113,3 +13113,33 @@ scratch 同步回持久 job 目录。stderr 为 0 字节。
 日志路径。至此 `13bd89e` bundle 已通过源码回归、不可变归档校验、固定节点安装、严格
 非交互激活、GPU/CPU 资源分配和 compute-node doctor 门槛，可以开始建立正式制膜 job
 目录；旧 `7e80066` 与 `8d69735` release 仅保留作审计，不应再用于新生产任务。
+
+## 2026-09-29: v005-v008 共享 bundle 可见性与节点兼容性
+
+用户询问安装在固定节点 `w000` 所见 `/store` 路径下的 `13bd89e` bundle 是否能被 GPU
+队列的 `v005` 至 `v008` 调用。逐节点短 batch 探针确认四个 v 节点的 `/store` 都不是由
+`w000` 导出，而是统一挂载 `n001:/store`，文件系统为 NFSv4.2；各节点 client address
+分别不同但服务端地址同为 `192.168.110.30`。四节点读取的
+`bundle_manifest.json` SHA256 完全一致：
+`cbcee74bb137690418270218196ae3a4413b021229d33d3d434ff10e5f1dcc4f`。因此 runtime 安装
+位置与 bundle 代码对全部节点是同一共享对象，不需要在每个节点重复安装。
+四节点 CPU 为 Intel Core i9-14900K/KF，均提供 bundle 所需 AVX2；Slurm 当前配置为每节点
+24 个 CPU，正式任务仍按 12 个物理 CPU 和 `--threads-per-core=1` 申请。
+
+最初探针错误使用提交端 `SLURM_SUBMIT_DIR=/scratch/shared/...` 写 doctor JSON，在 v 节点
+因该路径不存在而失败；这只是探针路径错误，包内 `crosspargen`/`pe_cc_smoke` 导入已经
+成功。改用计算节点 `/store/.../dist/vnode-probes` 审计路径并将工作目录设为 `/tmp` 后，
+作业 `2010159`、`2010160`、`2010161`、`2010163` 分别在 v005-v008 全部通过 strict
+`auto-dry2d` doctor，均为 `success=True`、零 failures/warnings。该现象也再次证明正式
+submission wrapper 必须继续传入 `CROSSPARGEN_COMPUTE_JOB_DIR` 并使用 `sbatch --chdir`
+的双路径设计，不能直接依赖提交端 `SLURM_SUBMIT_DIR`。
+
+进一步的 1-GPU 探针在空闲节点 v006（作业 `2010166`）和 v007（作业 `2010168`）通过。
+两节点分配到的 GPU 均为 NVIDIA GeForce RTX 4090 D、compute capability 8.9、driver
+550.144.03；bundle 中 GROMACS 2024.5 报告 CUDA driver/runtime 12.4，strict
+`gromacs-gpu-dry2d` 均为 `success=True`。v005 当时两块 GPU 均被其他任务占用，v008
+唯一 GPU 已被长期任务占用，因此对应探针 `2010165`、`2010169` 保持 pending，随后已主动
+取消以免污染队列。当前结论是：四个 v 节点均可直接调用同一 bundle，v006/v007 的正式
+GROMACS GPU 路径已实测；v005/v008 无需重新安装，但应在 GPU 空闲后运行同一短 GPU
+doctor smoke，才能把其 GPU 路径提升为已验证状态。LAMMPS 仍应使用 `auto`，在 GPU
+架构不满足其独立安全门槛时回退到已验证的多 rank CPU 路径。
