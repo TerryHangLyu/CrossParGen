@@ -646,8 +646,42 @@ def build_uncrosslinked_dry_membrane(
             )
         )
         if configuration_compatible and outputs_compatible:
+            canonical_paths = {
+                "pdb": str(output_pdb),
+                "gro": str(output_gro),
+                "output_pdb": str(output_pdb),
+                "output_gro": str(output_gro),
+                "chain_pdb": str(Path(source["chain_pdb_path"]).resolve()),
+                "chain_audit": str(Path(source["chain_audit_path"]).resolve()),
+                "chain_source_contract": str(Path(source["contract"]).resolve()),
+                "packing_preflight_audit": str(
+                    out_dir / "uncrosslinked_dry_membrane.packing_preflight.json"
+                ),
+                "initial_packing_box_preflight_audit": str(
+                    packing_preflight_path
+                ),
+                "residue_inventory": str(
+                    out_dir / "uncrosslinked_residue_inventory.csv"
+                ),
+            }
+            previous_paths = {
+                key: existing.get(key)
+                for key, value in canonical_paths.items()
+                if existing.get(key) != value
+            }
+            migrated_initial_preflight = {
+                **dict(existing.get("initial_packing_box_preflight", {})),
+                "chain_pdb": canonical_paths["chain_pdb"],
+            }
+            migrated_packing_preflight = {
+                **dict(existing.get("packing_preflight", {})),
+                "chain_pdb": canonical_paths["chain_pdb"],
+            }
             migrated = {
                 **existing,
+                **canonical_paths,
+                "initial_packing_box_preflight": migrated_initial_preflight,
+                "packing_preflight": migrated_packing_preflight,
                 "target_system_fingerprint": target_system_fingerprint,
                 "output_sha256": {
                     "gro": _sha256(output_gro),
@@ -656,8 +690,21 @@ def build_uncrosslinked_dry_membrane(
                 "resume_semantics_version": RESUME_SEMANTICS_VERSION,
                 "reused_existing_completed_stage": True,
                 "resume_status": (
-                    "valid" if output_hashes else "migrated_valid"
+                    "migrated_valid"
+                    if previous_paths or not output_hashes
+                    else "valid"
                 ),
+                "resume_path_migration": {
+                    "accepted": True,
+                    "created_at": utc_timestamp(),
+                    "reason": (
+                        "Canonical package-local outputs passed recorded SHA256 "
+                        "validation; stale job-local absolute paths were rebased."
+                    ),
+                    "previous_paths": previous_paths,
+                    "canonical_paths": canonical_paths,
+                    "output_hashes_verified": bool(output_hashes),
+                },
             }
             write_json(audit_path, migrated)
             return migrated

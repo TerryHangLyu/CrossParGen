@@ -365,6 +365,10 @@ def test_completed_packing_is_reused_without_calling_packer(
     output_dir.mkdir(parents=True)
     chain = tmp_path / "chain.pdb"
     chain.write_text("ATOM      1  C1  RES A   1       0.000   0.000   0.000\n", encoding="ascii")
+    chain_audit = tmp_path / "chain.audit.json"
+    chain_audit.write_text('{"accepted": true}\n', encoding="utf-8")
+    source_contract = tmp_path / "source.json"
+    source_contract.write_text('{"accepted": true}\n', encoding="utf-8")
     output_pdb = output_dir / "uncrosslinked_dry_membrane.pdb"
     output_gro = output_dir / "uncrosslinked_dry_membrane.gro"
     output_pdb.write_text("packed\n", encoding="utf-8")
@@ -372,10 +376,10 @@ def test_completed_packing_is_reused_without_calling_packer(
     source = {
         "system": "TEST",
         "chain_pdb_path": str(chain),
-        "chain_audit_path": str(tmp_path / "chain.audit.json"),
+        "chain_audit_path": str(chain_audit),
         "chain_audit_payload": {"residue_count": 150},
         "chain_pdb_sha256": _sha256(chain),
-        "contract": {},
+        "contract": str(source_contract),
         "legacy_box_nm": None,
         "box_provenance": {},
     }
@@ -398,8 +402,17 @@ def test_completed_packing_is_reused_without_calling_packer(
         "box_nm": [20.0, 20.0, 10.0],
         "box_A": [200.0, 200.0, 100.0],
         "initial_packing_box_preflight": preflight,
-        "pdb": str(output_pdb),
-        "gro": str(output_gro),
+        "pdb": "/scratch/old-job/work/run/package/uncrosslinked_dry_membrane/uncrosslinked_dry_membrane.pdb",
+        "gro": "/scratch/old-job/work/run/package/uncrosslinked_dry_membrane/uncrosslinked_dry_membrane.gro",
+        "output_pdb": "/scratch/old-job/work/run/package/uncrosslinked_dry_membrane/uncrosslinked_dry_membrane.pdb",
+        "output_gro": "/scratch/old-job/work/run/package/uncrosslinked_dry_membrane/uncrosslinked_dry_membrane.gro",
+        "chain_pdb": "/scratch/old-job/work/run/package/uncrosslinked_chain_source/chain.pdb",
+        "chain_audit": "/scratch/old-job/work/run/package/uncrosslinked_chain_source/chain.audit.json",
+        "chain_source_contract": "/scratch/old-job/work/run/package/uncrosslinked_chain_source/source.json",
+        "output_sha256": {
+            "pdb": _sha256(output_pdb),
+            "gro": _sha256(output_gro),
+        },
     }
     (package / "uncrosslinked_dry_build_audit.json").write_text(
         json.dumps(audit), encoding="utf-8"
@@ -425,6 +438,26 @@ def test_completed_packing_is_reused_without_calling_packer(
     assert result["accepted"] is True
     assert result["reused_existing_completed_stage"] is True
     assert result["resume_status"] == "migrated_valid"
+    assert result["pdb"] == str(output_pdb.resolve())
+    assert result["gro"] == str(output_gro.resolve())
+    assert result["output_pdb"] == str(output_pdb.resolve())
+    assert result["output_gro"] == str(output_gro.resolve())
+    assert result["chain_pdb"] == str(chain.resolve())
+    assert result["resume_path_migration"]["accepted"] is True
+    assert result["resume_path_migration"]["output_hashes_verified"] is True
+    assert result["resume_path_migration"]["previous_paths"]["pdb"].startswith(
+        "/scratch/old-job/"
+    )
+
+    first_relaxation = dry2d.write_first_relaxation_plan(
+        package,
+        unlinked_audit=result,
+        execute=False,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_target_fingerprint="target",
+    )
+    assert first_relaxation["uncrosslinked_input_pdb_sha256"] == _sha256(output_pdb)
 
 
 def test_raw_build_and_topology_gate_reuse_require_matching_provenance(

@@ -13655,3 +13655,50 @@ Slurm 自动分配 v006，申请 1 GPU、8 CPU、4 GiB，59 秒后 `COMPLETED 0:
 system091/80 的旧 `run/` 保留：其 10 链初始装箱已完成，新版本重复提交同一任务脚本时应由
 CrossParGen 审计自动复用，并从首次未完成的 pre-anneal cleanup 继续。没有自动重新提交任何
 正式制膜任务。
+
+## 2026-09-29: 为什么 Slurm bundle 需要在节点本地解包
+
+用户询问为何任务需要解包 bundle。这里解包的是用于部署运行环境的
+`crosspargen-slurm-bundle-*.tar`，不是化学输入 `.cpgpkg`，也不是重新安装或修改 CrossParGen。
+普通 tar 归档只是传输容器；归档内部的 Python 解释器、Conda 环境、动态库、GROMACS 和
+LAMMPS 不能直接按正常文件路径执行。因此作业将单个大归档从共享 `/store` 复制到分配节点的
+临时 `/scratch`，在那里展开并执行。这样共享文件系统主要承担一次连续读取，正式计算期间的
+解释器启动、Python import、动态库加载和工具调用均走节点本地文件系统，避免大量 NFS 小文件
+和 metadata 访问。任务正常结束、失败或被取消时，wrapper 会先把运行结果同步回提交目录，
+再删除该作业的临时目录；bundle 的不可变共享发布副本不会被覆盖。若未来采用 Apptainer 或
+SquashFS 等可直接挂载的镜像格式，可以不做传统 tar 解包，但当前 tar bundle 必须展开后使用。
+
+## 2026-09-29: Slurm 部署方式的取舍
+
+用户询问 bundle 是否仍是最佳方案。对当前集群而言，版本固定的不可变 bundle 是现阶段最稳妥
+的生产选择：计算节点不必逐台安装软件，CrossParGen、Python、GROMACS、LAMMPS 和依赖版本
+保持一致；作业可在任意 GPU 节点取得相同运行环境；环境进入节点本地 `/scratch` 后，正式计算
+不会持续依赖共享 `/store` 的小文件访问；归档 SHA256 和 manifest 也便于复现与审计。代价是
+当前归档约 2.55 GB，每个作业都复制和展开会增加启动时间及临时空间消耗。
+
+因此近期正式制膜继续使用已验证 bundle。若站点允许，长期更优方案是将同一受测环境制作为
+Apptainer/SIF 或 SquashFS 镜像，在节点本地缓存后直接挂载；次优改进是在每个节点建立按 bundle
+SHA256 命名、带文件锁的持久缓存，使同一版本只解包一次。直接从 NFS 上运行完整 Conda 环境，
+或要求在每个计算节点手工安装，均不适合作为当前生产默认方案。
+
+## 2026-09-29: 作业 2010339 暴露的初始装箱续跑路径迁移缺口
+
+用户使用正式 `3f46600` bundle 重新提交 system091/80，作业号为 `2010339`。bundle 安装、两个
+strict doctor 和 `.cpgpkg` 验证均通过，但任务约 71 秒后在 first-dry 计划生成前退出，错误为
+`Accepted uncrosslinked build does not provide an existing PDB`。持久 run-dir 中标准位置的
+`uncrosslinked_dry_membrane.pdb/.gro` 实际存在且哈希正确；问题是从作业 `2010288` 回传的
+`uncrosslinked_dry_build_audit.json` 仍记录该旧作业节点临时 `/scratch` 下的绝对路径。装箱复用
+逻辑验证了当前标准位置文件，却直接返回保留旧路径的 audit，下一阶段随后按旧路径查找 PDB。
+这不是 bundle 解包故障，也不是膜装箱、力场或 MPI 故障。
+
+修复在 `build_uncrosslinked_dry_membrane()` 已完成产物复用边界内实施：只有配置兼容、当前标准
+PDB/GRO 存在，且旧审计中记录的 SHA256 与当前文件匹配时，才把 PDB、GRO、chain source、
+preflight 和 residue inventory 等运行期路径重定位到当前 package 的标准位置。迁移写入
+`resume_path_migration`，保留旧路径、当前路径、迁移原因和哈希验证状态，并将阶段标记为
+`migrated_valid`。程序不会在其他目录搜索同名文件，不会跳过哈希验证，也不会重做已经接受的
+10 链装箱。回归测试模拟旧 `/scratch/old-job/...` audit，验证路径迁移后下一阶段可直接生成
+first-relaxation plan；相关 dry2d resume、PolyConf builder 和 first-dry 测试为 `54 passed`。
+
+因此当前 `3f46600` bundle 仍不能重新提交正式任务。需要先完成全量回归、提交代码、生成新的
+不可变 bundle、验证 bundle 内容并将八套提交脚本切换到新 release；之后用户才能用同一
+system091/80 脚本续跑，且已有装箱结果应被自动复用。
