@@ -438,16 +438,21 @@ def test_completed_packing_is_reused_without_calling_packer(
     assert result["accepted"] is True
     assert result["reused_existing_completed_stage"] is True
     assert result["resume_status"] == "migrated_valid"
-    assert result["pdb"] == str(output_pdb.resolve())
-    assert result["gro"] == str(output_gro.resolve())
-    assert result["output_pdb"] == str(output_pdb.resolve())
-    assert result["output_gro"] == str(output_gro.resolve())
+    assert result["pdb"] == "uncrosslinked_dry_membrane/uncrosslinked_dry_membrane.pdb"
+    assert result["gro"] == "uncrosslinked_dry_membrane/uncrosslinked_dry_membrane.gro"
+    assert result["output_pdb"] == result["pdb"]
+    assert result["output_gro"] == result["gro"]
     assert result["chain_pdb"] == str(chain.resolve())
     assert result["resume_path_migration"]["accepted"] is True
     assert result["resume_path_migration"]["output_hashes_verified"] is True
     assert result["resume_path_migration"]["previous_paths"]["pdb"].startswith(
         "/scratch/old-job/"
     )
+    written = json.loads(
+        (package / "uncrosslinked_dry_build_audit.json").read_text(encoding="utf-8")
+    )
+    assert not Path(written["pdb"]).is_absolute()
+    assert not Path(written["gro"]).is_absolute()
 
     first_relaxation = dry2d.write_first_relaxation_plan(
         package,

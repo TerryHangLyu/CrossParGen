@@ -292,6 +292,29 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _package_audit_path(package_dir: Path, path: Path) -> str:
+    """Serialize package-owned paths without binding audits to a job node."""
+
+    root = package_dir.resolve()
+    resolved = path.resolve()
+    if resolved.is_relative_to(root):
+        return resolved.relative_to(root).as_posix()
+    return str(resolved)
+
+
+def _resolve_package_audit_path(package_dir: Path, value: str | Path) -> Path:
+    """Resolve a package-relative audit path and reject relative traversal."""
+
+    path = Path(value)
+    if path.is_absolute():
+        return path.resolve()
+    root = package_dir.resolve()
+    resolved = (root / path).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"Package audit path escapes package root: {value}")
+    return resolved
+
+
 def _forcefield_dirs(generated_root: Path) -> list[Path]:
     return sorted(path for path in generated_root.glob("*.ff") if path.is_dir())
 
@@ -647,20 +670,28 @@ def build_uncrosslinked_dry_membrane(
         )
         if configuration_compatible and outputs_compatible:
             canonical_paths = {
-                "pdb": str(output_pdb),
-                "gro": str(output_gro),
-                "output_pdb": str(output_pdb),
-                "output_gro": str(output_gro),
-                "chain_pdb": str(Path(source["chain_pdb_path"]).resolve()),
-                "chain_audit": str(Path(source["chain_audit_path"]).resolve()),
-                "chain_source_contract": str(Path(source["contract"]).resolve()),
-                "packing_preflight_audit": str(
+                "pdb": _package_audit_path(package_dir, output_pdb),
+                "gro": _package_audit_path(package_dir, output_gro),
+                "output_pdb": _package_audit_path(package_dir, output_pdb),
+                "output_gro": _package_audit_path(package_dir, output_gro),
+                "chain_pdb": _package_audit_path(
+                    package_dir, Path(source["chain_pdb_path"])
+                ),
+                "chain_audit": _package_audit_path(
+                    package_dir, Path(source["chain_audit_path"])
+                ),
+                "chain_source_contract": _package_audit_path(
+                    package_dir, Path(source["contract"])
+                ),
+                "packing_preflight_audit": _package_audit_path(
+                    package_dir,
                     out_dir / "uncrosslinked_dry_membrane.packing_preflight.json"
                 ),
-                "initial_packing_box_preflight_audit": str(
-                    packing_preflight_path
+                "initial_packing_box_preflight_audit": _package_audit_path(
+                    package_dir, packing_preflight_path
                 ),
-                "residue_inventory": str(
+                "residue_inventory": _package_audit_path(
+                    package_dir,
                     out_dir / "uncrosslinked_residue_inventory.csv"
                 ),
             }
@@ -699,7 +730,7 @@ def build_uncrosslinked_dry_membrane(
                     "created_at": utc_timestamp(),
                     "reason": (
                         "Canonical package-local outputs passed recorded SHA256 "
-                        "validation; stale job-local absolute paths were rebased."
+                        "validation; paths were serialized relative to package_dir."
                     ),
                     "previous_paths": previous_paths,
                     "canonical_paths": canonical_paths,
@@ -764,6 +795,18 @@ def build_uncrosslinked_dry_membrane(
         inventory_path = out_dir / "uncrosslinked_residue_inventory.csv"
         write_csv_rows(inventory_path, residue_rows)
 
+        portable_chain_pdb = _package_audit_path(
+            package_dir, Path(source["chain_pdb_path"])
+        )
+        portable_initial_preflight = {
+            **packing_preflight,
+            "chain_pdb": portable_chain_pdb,
+        }
+        portable_packing_preflight = {
+            **dict(packing.get("packing_preflight", {})),
+            "chain_pdb": portable_chain_pdb,
+        }
+
         audit = {
             **packing,
             "created_at": utc_timestamp(),
@@ -775,14 +818,29 @@ def build_uncrosslinked_dry_membrane(
             "geometry_mode": geometry_mode,
             "construction_mode": "validated_polyconf_rigid_chain_packing",
             "candidate_index": candidate_index,
-            "pdb": str(output_pdb),
-            "gro": str(output_gro),
+            "pdb": _package_audit_path(package_dir, output_pdb),
+            "gro": _package_audit_path(package_dir, output_gro),
+            "output_pdb": _package_audit_path(package_dir, output_pdb),
+            "output_gro": _package_audit_path(package_dir, output_gro),
+            "chain_pdb": portable_chain_pdb,
+            "chain_audit": _package_audit_path(
+                package_dir, Path(source["chain_audit_path"])
+            ),
             "box_A": [10.0 * value for value in effective_box_nm],
             "box_provenance": packing_preflight["box_provenance"],
-            "initial_packing_box_preflight": packing_preflight,
-            "initial_packing_box_preflight_audit": str(packing_preflight_path),
-            "residue_inventory": str(inventory_path),
-            "chain_source_contract": source["contract"],
+            "initial_packing_box_preflight": portable_initial_preflight,
+            "packing_preflight": portable_packing_preflight,
+            "packing_preflight_audit": _package_audit_path(
+                package_dir,
+                out_dir / "uncrosslinked_dry_membrane.packing_preflight.json",
+            ),
+            "initial_packing_box_preflight_audit": _package_audit_path(
+                package_dir, packing_preflight_path
+            ),
+            "residue_inventory": _package_audit_path(package_dir, inventory_path),
+            "chain_source_contract": _package_audit_path(
+                package_dir, Path(source["contract"])
+            ),
             "chain_source_pdb_sha256": source["chain_pdb_sha256"],
             "chain_source_materialized_by_dry2d_build": source_materialized,
             "deprecated_synthetic_coordinate_builder_used": False,
@@ -1004,7 +1062,7 @@ def write_first_relaxation_plan(
             f"Validated first-dry MDP files are missing: {validated_em} {validated_anneal}"
         )
     input_pdb = (
-        Path(str(unlinked_audit.get("pdb", ""))).resolve()
+        _resolve_package_audit_path(package_dir, str(unlinked_audit.get("pdb", "")))
         if unlinked_audit and unlinked_audit.get("accepted")
         else None
     )
@@ -1337,7 +1395,9 @@ def write_first_relaxation_plan(
                     effective_installation_path
                 ),
             },
-            "input_pdb": str(Path(unlinked_audit["pdb"]).resolve()),
+            "input_pdb": str(
+                _resolve_package_audit_path(package_dir, unlinked_audit["pdb"])
+            ),
             "workdir": str(out_dir),
             "forcefield": str(_single_forcefield_dir(package_dir)),
             "pdb2gmx": {

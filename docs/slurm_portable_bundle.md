@@ -92,9 +92,18 @@ CROSSPARGEN_COMPUTE_JOB_DIR=/store/users/$USER/crosspargen-jobs/system181 \
   /scratch/shared/$USER/crosspargen-jobs/system181
 ```
 
-The generated template requests one GPU and eight physical CPU threads. It
-creates a unique `/scratch/$USER/CrossParGen-$SLURM_JOB_ID.*` directory and
-places four subtrees in it:
+The generated template requests one GPU and eight physical CPU threads. Every
+job follows one transactional private-workspace lifecycle; users do not select
+between scratch and in-place modes. The wrapper selects the workspace parent in
+this order:
+
+1. site-provided `CROSSPARGEN_SCRATCH_ROOT`;
+2. Slurm-provided `SLURM_TMPDIR`;
+3. writable `/scratch/$USER`;
+4. `TMPDIR`, or `/tmp` when `TMPDIR` is unset.
+
+It creates a unique `CrossParGen-$SLURM_JOB_ID.*` directory below that parent
+and places four subtrees in it:
 
 - `crosspargen-slurm-bundle/`: a job-local copy of the compressed bundle and
   application source;
@@ -103,13 +112,15 @@ places four subtrees in it:
 - `tmp/`: temporary files.
 
 CrossParGen, Python, GROMACS, LAMMPS, imported modules, and shared libraries are
-therefore loaded from node-local scratch during the job. `/store` is used for
-the initial sequential bundle/job-data reads and the final result write, rather
-than for repeated runtime metadata access. The job synchronizes `work/` back
+therefore loaded from the private workspace during the job. On the current
+`/store` plus `/scratch` cluster this keeps repeated runtime metadata access off
+the shared filesystem. On an all-local SSD cluster the same lifecycle simply
+uses Slurm's local temporary directory or another local temporary root; no
+scientific command changes. The job synchronizes `work/` back
 with `rsync` on normal completion, command failure, `HUP`, `INT`, `TERM`, or
 Slurm's five-minute `USR1` warning. A successful synchronization is required
-before the complete per-job scratch tree, including the reproducible bundle and
-runtime copies, is removed. If synchronization fails, the scratch tree is
+before the complete per-job workspace tree, including the reproducible bundle
+and runtime copies, is removed. If synchronization fails, the workspace tree is
 retained and the batch job exits with status 74.
 
 Slurm stdout and stderr remain in the persistent job directory under
@@ -142,7 +153,7 @@ not finish within that interval. No shell trap can guarantee recovery after
 filesystem. Long workflows should retain their own durable scientific
 checkpoints in addition to this exit-time synchronization.
 
-The scratch filesystem must have enough free space for the compressed bundle,
+The selected workspace filesystem must have enough free space for the compressed bundle,
 all three unpacked environments, temporary extraction data, and the scientific
 work directory at the same time. None of the local bundle/runtime copies are
 copied back because they are reproducible from the persistent bundle.

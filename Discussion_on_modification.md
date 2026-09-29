@@ -13780,3 +13780,33 @@ bonded repair 和 LAMMPS prepare 均改为共用该解析器。QC summary 记录
 硬失败。针对性测试 `36 passed`，完整测试 `586 passed, 8 skipped`。`2010366` 的
 `make_dry_precleanup_audit.json` 已记录 success、输入/输出哈希、拓扑语义、200000 步和墙模型；
 下一版本续跑应复用该 LAMMPS 输出，直接重新执行失败的几何修复/QC。
+
+## 2026-09-29: Slurm 用户界面收敛与审计相对路径
+
+用户指出，不应要求普通用户根据“共享机械盘加本地 scratch”或“全本地 SSD”两种服务器架构
+选择 Slurm staging 模式。先前考虑的 `auto/node-scratch/in-place` 多模式接口虽然技术上可行，
+但把部署实现细节泄漏成了用户概念，会增加提交任务时的判断负担。这轮目标模式因此明确增加
+一条简洁性约束：所有集群和用户命令只呈现一种事务性私有工作区语义，不提供运行模式选项。
+
+统一流程为：Slurm wrapper 创建每作业唯一工作区，暂存 bundle、运行时和科学任务目录，在该
+工作区执行全部命令，并在正常完成、命令失败、`HUP/INT/TERM/USR1` 时统一用 `rsync` 回传到
+持久提交目录；只有回传成功后才删除临时工作区，回传失败则保留现场。工作区实际位置由脚本
+按站点配置 `CROSSPARGEN_SCRATCH_ROOT`、`SLURM_TMPDIR`、可写 `/scratch/$USER`、`TMPDIR`/`/tmp`
+顺序解析。这只是站点路径选择，不改变工作流模式，也无需用户回答服务器类型。退出时是否
+`rsync`、信号处理和清理全部属于 Slurm wrapper，CrossParGen 科学主程序不承担这些职责。
+
+用户同时指出作业间 `/scratch` 临时目录名称变化造成旧 PDB 路径失效，本质上可以通过保存
+相对路径消除。该判断是正确的，并比长期维护绝对路径重定位更简洁。兼容旧审计时仍需利用
+标准 package 位置与记录的 SHA256 做一次受信任迁移，但新写入的
+`uncrosslinked_dry_build_audit.json` 对 package 内部 PDB、GRO、inventory、preflight 和 chain
+source 文件统一保存相对于 `package_dir` 的路径；消费者明确以该 package 根解析，并拒绝相对
+路径穿越。这样 run-dir 在共享盘、节点临时盘和下一次作业工作区之间移动时，路径关系保持不变。
+真正位于 package 外部的输入仍保留绝对路径和 provenance。旧字段迁移后也写成相对路径，不再
+把当前作业的一次性 `/scratch/CrossParGen-*` 前缀带入后续审计。
+
+对应针对性测试覆盖成功、非零退出、`USR1`、站点工作区根、`SLURM_TMPDIR`、旧绝对路径迁移和
+first-dry 相对路径消费，共 `25 passed`。本轮尚未发布新 bundle；必须在完整回归和 clean commit
+之后生成新的不可变 release，现有 `d846812` bundle 只能视为中间产物。
+
+扩大回归覆盖 PolyConf、first-dry、adaptive CLI 和 Slurm 后为 `72 passed`；最终完整测试为
+`587 passed, 8 skipped`。`compileall`、生成脚本的 `bash -n` 和 `git diff --check` 均通过。

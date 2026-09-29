@@ -353,12 +353,12 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"
 
-command -v rsync >/dev/null 2>&1 || {
-  echo "CrossParGen: rsync is required for /scratch staging" >&2
-  exit 2
-}
 command -v setsid >/dev/null 2>&1 || {
   echo "CrossParGen: setsid is required for reliable Slurm signal handling" >&2
+  exit 2
+}
+command -v rsync >/dev/null 2>&1 || {
+  echo "CrossParGen: rsync is required for transactional Slurm workspaces" >&2
   exit 2
 }
 
@@ -388,35 +388,57 @@ case "$persistent_job_script" in
 esac
 job_script_relative="${persistent_job_script#"$persistent_job_dir"/}"
 
-scratch_parent="${CROSSPARGEN_SCRATCH_ROOT:-/scratch/${USER}}"
-mkdir -p "$scratch_parent"
-scratch_root="$(mktemp -d -p "$scratch_parent" "CrossParGen-${SLURM_JOB_ID:-manual}.XXXXXX")"
-scratch_bundle_root="$scratch_root/crosspargen-slurm-bundle"
-scratch_runtime="$scratch_root/runtime"
-scratch_work="$scratch_root/work"
-scratch_tmp="$scratch_root/tmp"
-mkdir -p "$scratch_work" "$scratch_tmp"
+# Every Slurm job uses the same private-workspace lifecycle. The site controls
+# only where that workspace lives; scientific commands and recovery semantics
+# do not change between shared-storage and all-local clusters.
+workspace_parent_source=""
+if [[ -n "${CROSSPARGEN_SCRATCH_ROOT:-}" ]]; then
+  workspace_parent="$CROSSPARGEN_SCRATCH_ROOT"
+  workspace_parent_source="CROSSPARGEN_SCRATCH_ROOT"
+elif [[ -n "${SLURM_TMPDIR:-}" ]]; then
+  workspace_parent="$SLURM_TMPDIR"
+  workspace_parent_source="SLURM_TMPDIR"
+elif mkdir -p "/scratch/${USER}" 2>/dev/null && [[ -w "/scratch/${USER}" ]]; then
+  workspace_parent="/scratch/${USER}"
+  workspace_parent_source="/scratch/USER"
+else
+  workspace_parent="${TMPDIR:-/tmp}"
+  workspace_parent_source="TMPDIR_or_tmp"
+fi
+mkdir -p "$workspace_parent"
+workspace_parent="$(cd "$workspace_parent" && pwd -P)"
+if [[ ! -w "$workspace_parent" ]]; then
+  echo "CrossParGen: Slurm workspace root is not writable: $workspace_parent" >&2
+  exit 2
+fi
 
 export CROSSPARGEN_PERSISTENT_JOB_DIR="$persistent_job_dir"
-export CROSSPARGEN_SCRATCH_JOB_DIR="$scratch_work"
-export TMPDIR="$scratch_tmp"
+workspace_root="$(mktemp -d -p "$workspace_parent" "CrossParGen-${SLURM_JOB_ID:-manual}.XXXXXX")"
+workspace_bundle_root="$workspace_root/crosspargen-slurm-bundle"
+workspace_runtime="$workspace_root/runtime"
+work_dir="$workspace_root/work"
+workspace_tmp="$workspace_root/tmp"
+mkdir -p "$work_dir" "$workspace_tmp"
+export CROSSPARGEN_SCRATCH_JOB_DIR="$work_dir"
+export CROSSPARGEN_WORK_JOB_DIR="$work_dir"
+export TMPDIR="$workspace_tmp"
 
 sync_back() {
   local status="$?"
   trap - EXIT HUP INT TERM USR1
-  echo "CrossParGen: synchronizing scratch results back to $persistent_job_dir"
-  if ! rsync -a --partial --exclude=/slurm_logs/ "$scratch_work/" "$persistent_job_dir/"; then
-    echo "CrossParGen: result synchronization failed; retained scratch at $scratch_root" >&2
+  echo "CrossParGen: synchronizing workspace results back to $persistent_job_dir"
+  if ! rsync -a --partial --exclude=/slurm_logs/ "$work_dir/" "$persistent_job_dir/"; then
+    echo "CrossParGen: result synchronization failed; retained workspace at $workspace_root" >&2
     exit 74
   fi
-  case "$scratch_root" in
-    "$scratch_parent"/CrossParGen-*)
-      if ! rm -rf -- "$scratch_root"; then
-        echo "CrossParGen: scratch cleanup failed; retained remainder at $scratch_root" >&2
+  case "$workspace_root" in
+    "$workspace_parent"/CrossParGen-*)
+      if ! rm -rf -- "$workspace_root"; then
+        echo "CrossParGen: workspace cleanup failed; retained remainder at $workspace_root" >&2
         [[ "$status" -eq 0 ]] && status=75
       fi
       ;;
-    *) echo "CrossParGen: refusing to remove unexpected scratch path: $scratch_root" >&2 ;;
+    *) echo "CrossParGen: refusing to remove unexpected workspace path: $workspace_root" >&2 ;;
   esac
   exit "$status"
 }
@@ -458,40 +480,49 @@ trap 'stop_child 99 USR1' USR1
 
 echo "CrossParGen: source bundle directory: $source_bundle_root"
 echo "CrossParGen: persistent job directory: $persistent_job_dir"
-echo "CrossParGen: node-local scratch directory: $scratch_root"
-echo "CrossParGen: staging bundle on node-local scratch"
-mkdir -p "$scratch_bundle_root"
-rsync -a --partial "$source_bundle_root/" "$scratch_bundle_root/"
+echo "CrossParGen: private job workspace: $workspace_root"
+echo "CrossParGen: workspace root source: $workspace_parent_source"
+echo "CrossParGen: staging bundle in the private job workspace"
+mkdir -p "$workspace_bundle_root"
+rsync -a --partial "$source_bundle_root/" "$workspace_bundle_root/"
 
-echo "CrossParGen: installing bundle runtime on node-local scratch"
-export CROSSPARGEN_BUNDLE_RUNTIME="$scratch_runtime"
-bash "$scratch_bundle_root/install_on_server.sh" "$scratch_runtime"
-source "$scratch_bundle_root/activate_crosspargen.sh"
+echo "CrossParGen: installing bundle runtime in the private job workspace"
+export CROSSPARGEN_BUNDLE_RUNTIME="$workspace_runtime"
+bash "$workspace_bundle_root/install_on_server.sh" "$workspace_runtime"
+source "$workspace_bundle_root/activate_crosspargen.sh"
 
-if [[ "$CROSSPARGEN_BUNDLE_ROOT" != "$scratch_bundle_root" ]]; then
-  echo "CrossParGen: local bundle activation resolved an unexpected root: $CROSSPARGEN_BUNDLE_ROOT" >&2
+if [[ "$CROSSPARGEN_BUNDLE_ROOT" != "$workspace_bundle_root" ]]; then
+  echo "CrossParGen: workspace bundle activation resolved an unexpected root: $CROSSPARGEN_BUNDLE_ROOT" >&2
   exit 2
 fi
-if [[ "$CONDA_PREFIX" != "$scratch_runtime/envs/main" ]]; then
-  echo "CrossParGen: local bundle activation resolved an unexpected main environment: $CONDA_PREFIX" >&2
+if [[ "$CONDA_PREFIX" != "$workspace_runtime/envs/main" ]]; then
+  echo "CrossParGen: workspace activation resolved an unexpected main environment: $CONDA_PREFIX" >&2
   exit 2
 fi
 
-echo "CrossParGen: staging persistent job data on node-local scratch"
-rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"
-mkdir -p "$scratch_work/job_audits"
+echo "CrossParGen: staging persistent job data in the private job workspace"
+rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$work_dir/"
+
+mkdir -p "$work_dir/job_audits"
 printf '%s\n' \
+  "workspace_lifecycle=transactional_private_workspace_v1" \
+  "workspace_parent_source=$workspace_parent_source" \
+  "workspace_parent=$workspace_parent" \
+  "workspace_root=$workspace_root" \
   "source_bundle=$source_bundle_root" \
-  "local_bundle=$scratch_bundle_root" \
-  "local_runtime=$scratch_runtime" \
-  "scratch_work=$scratch_work" \
-  > "$scratch_work/job_audits/slurm-local-staging-${SLURM_JOB_ID:-manual}.txt"
+  "workspace_bundle=$workspace_bundle_root" \
+  "active_bundle=$CROSSPARGEN_BUNDLE_ROOT" \
+  "active_runtime=$CROSSPARGEN_BUNDLE_RUNTIME" \
+  "work_dir=$work_dir" \
+  "persistent_job_dir=$persistent_job_dir" \
+  "exit_sync=rsync_then_remove_workspace" \
+  > "$work_dir/job_audits/slurm-workspace-${SLURM_JOB_ID:-manual}.txt"
 
 "$CONDA_PREFIX/bin/python" -m crosspargen.cli doctor \
   --profile auto-dry2d \
   --require-managed-env-tools \
   --strict \
-  --out "$scratch_work/job_audits/doctor-${SLURM_JOB_ID:-manual}.json"
+  --out "$work_dir/job_audits/doctor-${SLURM_JOB_ID:-manual}.json"
 
 if [[ "${CROSSPARGEN_REQUIRE_GPU:-1}" == "1" ]]; then
   gpu_doctor_profile="${CROSSPARGEN_GPU_DOCTOR_PROFILE:-gromacs-gpu-dry2d}"
@@ -506,14 +537,14 @@ if [[ "${CROSSPARGEN_REQUIRE_GPU:-1}" == "1" ]]; then
     --profile "$gpu_doctor_profile" \
     --require-managed-env-tools \
     --strict \
-    --out "$scratch_work/job_audits/gpu-doctor-${SLURM_JOB_ID:-manual}.json"
+    --out "$work_dir/job_audits/gpu-doctor-${SLURM_JOB_ID:-manual}.json"
 elif [[ "${CROSSPARGEN_REQUIRE_GPU}" != "0" ]]; then
   echo "CrossParGen: CROSSPARGEN_REQUIRE_GPU must be 0 or 1" >&2
   exit 2
 fi
 
-cd "$scratch_work"
-setsid bash "$scratch_work/$job_script_relative" &
+cd "$work_dir"
+setsid bash "$work_dir/$job_script_relative" &
 child_pid="$!"
 wait "$child_pid"
 child_pid=""
@@ -576,7 +607,7 @@ command -v scancel >/dev/null 2>&1 || {
 
 # Signal only the batch shell. Its USR1 handler terminates the computation
 # process group, synchronizes work back to persistent storage, and removes the
-# job-local scratch tree only after synchronization succeeds.
+# private job workspace only after synchronization succeeds.
 scancel --batch --signal=USR1 "$job_id"
 echo "CrossParGen: requested checkpoint-and-sync cancellation for Slurm job $job_id"
 echo "CrossParGen: wait for the job to leave the queue before inspecting final outputs"
@@ -588,8 +619,8 @@ def _job_command_script() -> str:
 set -euo pipefail
 
 # Replace this example with the same crosspargen command used locally.
-# Use paths relative to this staged job directory. The Slurm wrapper copies the
-# directory to node-local /scratch and synchronizes every result back to the
+# Use paths relative to this private job workspace. The Slurm wrapper selects
+# its site-appropriate temporary root and synchronizes every result back to the
 # persistent submission directory, including after a handled termination.
 # If the bundle has a CUDA-linked LAMMPS executable but no verified GPU soft
 # style or separate CPU-only executable, request --lammps-acceleration cpu
@@ -620,13 +651,15 @@ source activate_crosspargen.sh
 crosspargen doctor --profile auto-dry2d --require-managed-env-tools --strict
 ```
 
-Create a separate persistent job directory on `/store`, copy `job_command.sh`
-there, edit it, and submit the bundle template from that directory. The batch
-script stages the complete bundle, its unpacked runtime, and this job directory
-under one unique `/scratch/$USER` tree. Runtime imports, executables, and shared
-libraries are then loaded from node-local scratch. Only the scientific `work/`
-subtree is copied back; the reproducible bundle/runtime copies are deleted after
-a successful sync. Slurm stdout and stderr remain under the persistent job
+Create a separate persistent job directory, copy `job_command.sh` there, edit
+it, and submit the bundle template from that directory. Every batch job uses
+the same transactional private-workspace lifecycle. The wrapper selects the
+workspace root from a site setting, `SLURM_TMPDIR`, writable `/scratch/$USER`,
+or the system temporary directory, in that order. It stages the complete
+bundle, its unpacked runtime, and the job directory below one unique tree.
+Only the scientific `work/` subtree is copied back; the reproducible
+bundle/runtime copies are deleted after a successful sync. Slurm stdout and
+stderr remain under the persistent job
 directory's `slurm_logs/` directory, which is excluded from staging and
 synchronization so the active log files are never replaced by exit-time
 `rsync`:
@@ -646,7 +679,7 @@ of a plain `scancel`:
 ```
 
 Normal completion, command failure, `HUP`, `INT`, `TERM`, and `USR1` all run the
-same final synchronization. If synchronization fails, the scratch tree is
+same final synchronization. If synchronization fails, the workspace tree is
 retained and the job exits with status 74. No shell cleanup can run after an
 untrappable `SIGKILL`, compute-node failure, or filesystem outage.
 

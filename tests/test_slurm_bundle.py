@@ -264,7 +264,7 @@ def test_slurm_bundle_cli_reports_packaging_error_without_traceback(
     assert "Traceback" not in captured.err
 
 
-def test_slurm_template_stages_work_on_node_local_scratch() -> None:
+def test_slurm_template_uses_one_transactional_workspace_lifecycle() -> None:
     from crosspargen.slurm_bundle import _activation_script
 
     script = _slurm_script()
@@ -274,21 +274,24 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert "#SBATCH --signal=B:USR1@300" in script
     assert "#SBATCH --output=slurm_logs/%x_%j.out" in script
     assert "#SBATCH --error=slurm_logs/%x_%j.err" in script
-    assert "CROSSPARGEN_SCRATCH_ROOT:-/scratch/${USER}" in script
-    assert 'scratch_bundle_root="$scratch_root/crosspargen-slurm-bundle"' in script
-    assert 'scratch_runtime="$scratch_root/runtime"' in script
-    assert 'rsync -a --partial "$source_bundle_root/" "$scratch_bundle_root/"' in script
-    assert 'bash "$scratch_bundle_root/install_on_server.sh" "$scratch_runtime"' in script
-    assert 'source "$scratch_bundle_root/activate_crosspargen.sh"' in script
-    assert 'rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"' in script
-    assert 'rsync -a --partial --exclude=/slurm_logs/ "$scratch_work/" "$persistent_job_dir/"' in script
+    assert 'workspace_parent="$CROSSPARGEN_SCRATCH_ROOT"' in script
+    assert 'workspace_parent="$SLURM_TMPDIR"' in script
+    assert 'workspace_bundle_root="$workspace_root/crosspargen-slurm-bundle"' in script
+    assert 'workspace_runtime="$workspace_root/runtime"' in script
+    assert 'rsync -a --partial "$source_bundle_root/" "$workspace_bundle_root/"' in script
+    assert 'bash "$workspace_bundle_root/install_on_server.sh" "$workspace_runtime"' in script
+    assert 'source "$workspace_bundle_root/activate_crosspargen.sh"' in script
+    assert 'rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$work_dir/"' in script
+    assert 'rsync -a --partial --exclude=/slurm_logs/ "$work_dir/" "$persistent_job_dir/"' in script
     assert "trap sync_back EXIT" in script
     assert "CROSSPARGEN_STOP_GRACE_SECONDS:-120" in script
     assert "trap 'stop_child 129 HUP' HUP" in script
     assert "trap 'stop_child 130 INT' INT" in script
     assert "trap 'stop_child 143 TERM' TERM" in script
     assert "trap 'stop_child 99 USR1' USR1" in script
-    assert "result synchronization failed; retained scratch" in script
+    assert "result synchronization failed; retained workspace" in script
+    assert "CROSSPARGEN_SLURM_STAGING_MODE" not in script
+    assert "transactional_private_workspace_v1" in script
     assert 'CROSSPARGEN_GPU_DOCTOR_PROFILE:-gromacs-gpu-dry2d' in script
     assert '--profile "$gpu_doctor_profile"' in script
     assert "module load GROMACS" not in script
@@ -351,6 +354,7 @@ def _node_local_batch_fixture(
     *,
     body: str,
     job_id: str,
+    use_slurm_tmpdir: bool = False,
 ) -> tuple[list[str], dict[str, str], Path, Path]:
     if shutil.which("rsync") is None or shutil.which("setsid") is None:
         pytest.skip("rsync and setsid are required for the Slurm shell integration test")
@@ -373,12 +377,17 @@ def _node_local_batch_fixture(
     environment.update(
         {
             "CROSSPARGEN_REQUIRE_GPU": "0",
-            "CROSSPARGEN_SCRATCH_ROOT": str(scratch),
             "SLURM_CPUS_PER_TASK": "2",
             "SLURM_JOB_ID": job_id,
             "USER": "test-user",
         }
     )
+    environment.pop("CROSSPARGEN_SCRATCH_ROOT", None)
+    environment.pop("SLURM_TMPDIR", None)
+    if use_slurm_tmpdir:
+        environment["SLURM_TMPDIR"] = str(scratch)
+    else:
+        environment["CROSSPARGEN_SCRATCH_ROOT"] = str(scratch)
     return (
         ["bash", str(batch), str(source_bundle), str(persistent)],
         environment,
@@ -413,9 +422,40 @@ def test_node_local_batch_syncs_and_cleans_on_success_or_error(
     assert completed.returncode == job_status, completed.stdout
     assert (persistent / "result.txt").read_text() == "result-from-scratch\n"
     assert list(scratch.iterdir()) == []
-    staging_audits = list((persistent / "job_audits").glob("slurm-local-staging-*.txt"))
-    assert len(staging_audits) == 1
-    assert "local_runtime=" in staging_audits[0].read_text()
+    workspace_audits = list((persistent / "job_audits").glob("slurm-workspace-*.txt"))
+    assert len(workspace_audits) == 1
+    audit_text = workspace_audits[0].read_text()
+    assert "workspace_lifecycle=transactional_private_workspace_v1" in audit_text
+    assert "active_runtime=" in audit_text
+    assert "exit_sync=rsync_then_remove_workspace" in audit_text
+
+
+def test_transactional_workspace_uses_slurm_tmpdir_without_a_mode_choice(
+    tmp_path: Path,
+) -> None:
+    command, environment, persistent, workspace_parent = _node_local_batch_fixture(
+        tmp_path,
+        job_id="shell-slurm-tmpdir",
+        use_slurm_tmpdir=True,
+        body=(
+            'test "$CROSSPARGEN_WORK_JOB_DIR" = "$CROSSPARGEN_SCRATCH_JOB_DIR" || exit 91\n'
+            'printf "slurm-tmpdir-result\\n" > result.txt\n'
+        ),
+    )
+    completed = subprocess.run(
+        command,
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stdout
+    assert (persistent / "result.txt").read_text() == "slurm-tmpdir-result\n"
+    assert list(workspace_parent.iterdir()) == []
+    audit = next((persistent / "job_audits").glob("slurm-workspace-*.txt"))
+    assert "workspace_parent_source=SLURM_TMPDIR" in audit.read_text()
 
 
 def test_node_local_batch_syncs_and_cleans_after_usr1(tmp_path: Path) -> None:

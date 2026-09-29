@@ -199,9 +199,11 @@ crosspargen slurm-bundle --out ./dist/crosspargen-slurm-bundle.tar
 ```
 
 The generated archive includes server installation, activation, compute-node
-doctor, `sbatch`, and graceful-cancellation templates. Each batch job stages
-the bundle, unpacked runtime, and scientific work under one node-local scratch
-tree, then synchronizes work back before cleanup on handled exits. See
+doctor, `sbatch`, and graceful-cancellation templates. Each batch job uses one
+transactional private-workspace lifecycle: the wrapper selects a site-appropriate
+temporary root, stages the bundle, unpacked runtime, and scientific work there,
+then synchronizes work back before cleanup on handled exits. Users do not choose
+between scratch and in-place modes. See
 `docs/slurm_portable_bundle.md`. Licensed external tools such as BOSS and ORCA
 are not redistributed by this command.
 
