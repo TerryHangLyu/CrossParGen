@@ -13007,3 +13007,19 @@ LAMMPS 都能通过 GPU gate，不符合“GROMACS GPU + LAMMPS 可安全 CPU fa
 两个显式 batch 参数传入，并通过 `sbatch --chdir` 设置计算节点工作目录。相同挂载路径的
 集群仍无需设置这两个变量。路径映射专项测试连同 doctor 测试仍为 `19 passed`；需要从
 包含该修复的新干净 commit 再生成最终归档。
+
+双路径修复已提交为 `7e8006643aa61c6734cb7a8ee51bab306e54d81a`，提交前全量回归
+为 `573 passed, 8 skipped`。由该干净提交生成的最终候选是
+`dist/crosspargen-slurm-bundle-7e80066.tar`，大小 `2,551,080,960` 字节，SHA256 为
+`9141699820ef93b451f0f2c5d5a316af859cd5d193fa4d111541943423a89db7`；内部 manifest
+确认 commit=`7e80066`、`tracked_worktree_dirty=false`、GROMACS 2024.5 CUDA 和
+AVX2_256。归档中的 submission wrapper 已抽查确认包含 compute bundle/job path 和
+`sbatch --chdir`，batch script 默认使用 `gromacs-gpu-dry2d`。先前 `2ea0df4` 候选已
+标记为 `SUPERSEDED_DO_NOT_DEPLOY`。
+
+已在 `dist/install_bundle_7e80066.slurm` 生成站点专用短时安装脚本。它不申请 GPU、不
+运行制膜，只在普通计算节点用 `/store/users/terry/...` 校验外层 SHA256、展开归档、运行
+`install_on_server.sh`/`conda-unpack`、导入 `crosspargen` 与 `pe_cc_smoke`，并执行 strict
+`auto-dry2d` doctor。安装 release 为
+`.../dist/server-releases/7e80066`。当前状态：脚本已生成但尚未提交；必须先观察安装作业
+成功，再建立 GPU compute-node smoke job，smoke 通过前仍不得启动正式制膜。
