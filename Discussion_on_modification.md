@@ -13036,3 +13036,13 @@ GPU 和约 63.2 GB Slurm RealMemory。因此正式单任务采用 `--cpus-per-ta
 `--threads-per-core=1`、`--gres=gpu:1` 和 `--mem=32G`，与 CrossParGen 的
 `--gromacs-ntomp 12 --lammps-cpu-ranks 12` 对齐。站点安装脚本已相应从 `normal` 分区
 改为 `gpu` 并固定 `w000`；此前关于任意 GPU 节点调度的建议由本条约束取代。
+
+实际安装作业 `2009873` 已在 `w000` 完成。stdout 依次确认外层 bundle 及 main、QM、
+LAMMPS 三个内嵌归档 SHA256 全部 `OK`；由于直接向 NFS `/store` 展开大量小文件，main
+环境解压阶段约耗时十分钟，进程处于 NFS RPC 等待而非死锁，随后依次完成 QM 和 LAMMPS。
+最终运行时安装在 `dist/server-releases/7e80066/runtime`，bundle 的 `.runtime_path`、运行时
+安装 marker 和 `install_doctor.json` 均已生成。包内 `crosspargen` 与 `pe_cc_smoke` 从
+`/store/.../crosspargen-slurm-bundle/app` 成功导入，strict `auto-dry2d` doctor 报告
+`success=True`、`failures=0`、`warnings=0`，安装 stderr 为空。当前状态：bundle 服务器
+安装门槛已通过；下一步是固定 `w000`、申请 1 GPU 与 12 个物理 CPU 的计算节点 smoke，
+smoke 通过后才能建立正式体系作业。
