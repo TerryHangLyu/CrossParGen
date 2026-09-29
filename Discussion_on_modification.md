@@ -12926,3 +12926,12 @@ SHA256 后再解包和运行 `install_on_server.sh`。不得传输或部署已�
 `INVALID_DO_NOT_DEPLOY` 的 `8f46681` 候选。旧环境和旧 bundle 应保留到新版本 strict
 doctor 与计算节点 smoke job 均通过后再决定是否移除。目前状态：更新/传输命令已明确，
 非共享服务器上的实际执行和验证仍待用户完成。
+
+用户随后明确了服务器角色：非共享服务器 `zjts-l40s` 不部署 Slurm bundle，该主机继续
+使用 `/home/hlyu/CrossParGen` 的 editable installation，并由用户通过 `nohup` 直接启动
+任务。因此该主机只需要执行 Git 快进更新、`pip install -e .` 和 strict doctor 验证；
+不得再把 bundle 传输、`install_on_server.sh` 或 `sbatch` 作为其正常更新步骤。当前新建的
+Slurm bundle 面向具有 Slurm 且通过 `/store` 访问共享存储的服务器部署场景。这个决定只
+改变部署方式，不改变 dry2d 命令本身的资源参数；`zjts-l40s` 的 nohup 启动脚本仍应负责
+GPU选择、CPU affinity、日志重定向和退出状态记录。目前状态：服务器角色划分已确认，
+`zjts-l40s` 的 bundle 部署取消。
