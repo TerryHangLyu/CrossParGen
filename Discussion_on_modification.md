@@ -13746,3 +13746,11 @@ warning 均属于已知旧 chain-source schema/历史装箱元数据，新版会
 文件存在、配置一致且记录的 SHA256 匹配，再把 audit 路径迁移为当前作业路径。因而每次提交
 都会自然使用该次作业的 `/scratch/.../work/run/package/...`，同时不会遍历其他作业目录或凭
 文件名猜测来源。最终结果仍由 wrapper 同步回固定的持久 run-dir。
+
+用户再次询问作业 `2010366` 状态。检查时主作业与 batch step 在 v006 上持续 RUNNING，已运行
+约 7 分 19 秒，分配 8 个 CPU，Slurm 显示 `ExitCode=0:0`；stdout 已确认 bundle 安装、两个
+strict doctor 和 `.cpgpkg` 验证通过，stderr 仍为空。任务明显已越过旧作业约 71 秒触发的
+PDB 绝对路径失败边界。科学子阶段文件当前位于该作业节点本地 scratch，wrapper 只在结束、
+失败或收到终止信号时同步完整工作目录；主 Python 输出也可能缓冲，因此仅凭共享 stdout 不能
+进一步断言正在 LAMMPS 还是相邻准备阶段。当前没有失败、死锁或资源配置异常的证据。此前
+显示的 `2010366.0 CANCELLED` 仍只是检查操作创建的附加 step，生产主作业不受影响。
