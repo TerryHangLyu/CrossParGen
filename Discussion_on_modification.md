@@ -13212,3 +13212,23 @@ scratch 加载；作业结束后不留下需要版本淘汰或锁协调的节点
 退出、返回非零错误以及运行中收到 `USR1` 三种路径都验证了结果回到持久目录、原退出状态
 得到保留且 scratch 临时树删除；另用伪 `scancel` 验证取消 helper 精确发出
 `--batch --signal=USR1`。bundle 归档测试也要求包含该取消脚本。
+
+实现提交 `3b20388bb82ba8a87ae3ac03aad54fd2f420f17d` 后，完整测试为 `578 passed,
+8 skipped`，针对 Slurm/doctor 的测试为 `24 passed`，compileall 和 diff whitespace 检查通过。
+由该 clean commit 构建的新归档为 `dist/crosspargen-slurm-bundle-3b20388.tar`，大小
+`2,551,091,200` 字节，SHA256 为
+`b0cf3d4d6d8daa808e27bf40276219f4e2252dcf7b06a876db6959eaaef71c4b`；manifest 明确记录
+同一完整 commit 且 tracked worktree clean，归档包含 `cancel_crosspargen_job.sh`。
+
+固定节点安装作业 `2010193` 在 `w000` 完成，状态 `COMPLETED 0:0`、耗时 `18:53`，共享
+release 为 `dist/server-releases/3b20388`，strict `auto-dry2d` doctor 为 `success=True`，
+安装 stderr 为 0 字节。随后 `w000` 的 GPU 被其他用户占用，最初 pending smoke `2010209`
+已取消，避免继续等待资源；这不影响从 `w000` 提交到共享 `/store` 可见的其他计算节点。
+
+替代 smoke `2010213` 从 `w000` 提交到已验证的 `v006`，在 57 秒内完成并以 `0:0` 退出。
+三份 strict doctor 均通过，运行审计证明 bundle、runtime 和 work 分别来自
+`/scratch/terry/CrossParGen-2010213.jG6P7I/{crosspargen-slurm-bundle,runtime,work}`，而不是
+共享 `/store`；结果和审计完整回传至持久 job directory，stderr 为 0 字节。因为集群禁止
+从 `w000` 直接 SSH 到 `v006`，又提交 CPU-only 清理探针 `2010214` 到同一节点；该作业
+1 秒完成并明确报告上述 scratch 根目录不存在。由此真实验证了正常完成路径的本地运行、
+回传和清理；错误与 `USR1` 取消路径则由执行生成 batch 脚本的 shell 集成测试覆盖。
