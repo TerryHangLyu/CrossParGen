@@ -13955,3 +13955,25 @@ include 和失效旧 include 才迁移；内容冲突、未知目录名和多重
 任何 resolver root 再次 materialize topology，结果 `accepted=true`、
 `portable_without_resolver_roots=true`、`unsafe_include_paths=0`。相关针对性测试为 `67 passed`，
 完整测试仍为 `591 passed, 8 skipped`；compileall 与 `git diff --check` 通过。
+
+自包含 force-field 发布修复提交为
+`216406b80cd449294cf037967dcfdfacf895d868`（`Materialize portable GROMACS
+forcefields`）。对应 clean bundle 为 `dist/crosspargen-slurm-bundle-216406b.tar`，大小
+`2,551,111,680` 字节，SHA256
+`c2e709a427a6500b3a3dd1410b12d33777bd1d05fbad38b931a8dbcfed9623ae`。
+
+system091/80 作业 `2010517` 使用该 bundle 后，于约一分钟内越过拓扑 include-closure 检查，
+但在 `run_cleanup_profile()` 的输入存在性检查失败。原因是
+`first_dry_relaxation_audit.json` 的 `relaxed_structure` 和 `relaxed_topology` 仍由 completed-stage
+迁移代码写成上一次作业 `2010509` 私有工作区的绝对路径。first-dry 本地终态及其新自包含拓扑
+实际已经随 wrapper 完整回传，只是执行层直接使用审计字符串，没有按当前 package 根解析。
+
+修复将这两个 package-owned 字段与先前装箱 PDB 字段采用同一合同：新写入和 completed-stage
+迁移都序列化为 `first_dry_relaxation/...` 相对路径；消费时绑定当前 `package_dir` 并拒绝路径
+穿越。共享 first-dry candidate 不再手工复制顶层 topology 和 `*.itp`，而是调用统一 topology
+materializer 复制完整 `.ff/.itp` 闭包，并同样写相对终态路径。旧审计中的绝对路径仍可在源文件
+存在时读取；当旧一次性路径失效但标准本地终态通过语义验证时，completed-stage 迁移会将审计
+规范化为当前相对路径，不重跑 11 ns。
+
+first-dry、resume、cleanup、ordinary mode、wall 和 topology bundle 针对性测试为 `80 passed`；
+完整测试为 `591 passed, 8 skipped`，compileall 与 `git diff --check` 通过。

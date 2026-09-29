@@ -888,8 +888,12 @@ def adopt_shared_first_dry_relaxation(
     if not source_audit.get("accepted"):
         raise ValueError(f"Shared first-dry source is not accepted: {source_audit_path}")
 
-    source_structure = Path(str(source_audit.get("relaxed_structure", ""))).resolve()
-    source_topology = Path(str(source_audit.get("relaxed_topology", ""))).resolve()
+    source_structure = _resolve_package_audit_path(
+        source_package, str(source_audit.get("relaxed_structure", ""))
+    )
+    source_topology = _resolve_package_audit_path(
+        source_package, str(source_audit.get("relaxed_topology", ""))
+    )
     if not source_structure.is_file() or not source_topology.is_file():
         raise FileNotFoundError(
             "Accepted shared first-dry audit does not reference an existing "
@@ -900,19 +904,22 @@ def adopt_shared_first_dry_relaxation(
     target_workdir.mkdir(parents=True, exist_ok=True)
     target_structure = target_workdir / "first_dry_post_em.gro"
     target_topology = target_workdir / "topol.top"
-    support_files = sorted(source_topology.parent.glob("*.itp"))
-    staged_files = [
-        (source_structure, target_structure),
-        (source_topology, target_topology),
-        *((source, target_workdir / source.name) for source in support_files),
-    ]
-    for source, target in staged_files:
-        if target.is_file() and _sha256(target) != _sha256(source):
-            raise ValueError(
-                f"Refusing to replace a different first-dry candidate input: {target}"
-            )
-        if not target.is_file():
-            shutil.copy2(source, target)
+    if target_structure.is_file() and _sha256(target_structure) != _sha256(
+        source_structure
+    ):
+        raise ValueError(
+            "Refusing to replace a different first-dry candidate input: "
+            f"{target_structure}"
+        )
+    if not target_structure.is_file():
+        shutil.copy2(source_structure, target_structure)
+    topology_bundle = materialize_topology_bundle(
+        source_topology,
+        target_topology,
+        resolver_roots=[source_package / "generated_forcefield"],
+        audit_path=target_workdir / "shared_first_dry_topology_bundle_audit.json",
+        stage="shared_first_dry_topology_bundle",
+    )
 
     reuse = {
         "created_at": utc_timestamp(),
@@ -929,14 +936,7 @@ def adopt_shared_first_dry_relaxation(
         "target_structure_sha256": _sha256(target_structure),
         "target_topology": str(target_topology),
         "target_topology_sha256": _sha256(target_topology),
-        "support_files": [
-            {
-                "source": str(source),
-                "target": str(target),
-                "sha256": _sha256(target),
-            }
-            for source, target in staged_files[2:]
-        ],
+        "topology_bundle": topology_bundle,
         "reason": (
             "Crosslink-network candidates share one accepted uncrosslinked dry "
             "membrane and its complete local topology include closure so "
@@ -945,8 +945,8 @@ def adopt_shared_first_dry_relaxation(
     }
     target_audit = {
         **source_audit,
-        "relaxed_structure": str(target_structure),
-        "relaxed_topology": str(target_topology),
+        "relaxed_structure": _package_audit_path(target_package, target_structure),
+        "relaxed_topology": _package_audit_path(target_package, target_topology),
         "reused_existing_completed_stage": True,
         "shared_first_dry_reuse_audit": str(
             target_package / "first_dry_reuse_audit.json"
@@ -1133,6 +1133,12 @@ def write_first_relaxation_plan(
             "reused_existing_audit": str(existing_audit_path),
             "resume_migration_audit": str(migration_path),
             "wall_atomtype_overlay": wall_migration,
+            "relaxed_structure": _package_audit_path(
+                package_dir, Path(str(completed_stage["structure"]))
+            ),
+            "relaxed_topology": _package_audit_path(
+                package_dir, Path(str(completed_stage["topology"]))
+            ),
         }
         write_json(existing_audit_path, migrated)
         return migrated
@@ -1417,8 +1423,12 @@ def write_first_relaxation_plan(
             "em": reusable_em,
             "anneal": anneal,
             "post_em": post_em,
-            "relaxed_structure": str(out_dir / "first_dry_post_em.gro"),
-            "relaxed_topology": str(out_dir / "topol.top"),
+            "relaxed_structure": _package_audit_path(
+                package_dir, out_dir / "first_dry_post_em.gro"
+            ),
+            "relaxed_topology": _package_audit_path(
+                package_dir, out_dir / "topol.top"
+            ),
             "caveat": (
                 "The selector consumes first_dry_post_em.gro, generated only after "
                 "the formal 11 ns anneal and post-annealing EM pass."
@@ -1666,8 +1676,12 @@ def write_first_relaxation_plan(
         "em": em,
         "anneal": anneal,
         "post_em": post_em,
-        "relaxed_structure": str(out_dir / "first_dry_post_em.gro"),
-        "relaxed_topology": str(out_dir / "topol.top"),
+        "relaxed_structure": _package_audit_path(
+            package_dir, out_dir / "first_dry_post_em.gro"
+        ),
+        "relaxed_topology": _package_audit_path(
+            package_dir, out_dir / "topol.top"
+        ),
         "caveat": (
             "The selector consumes first_dry_post_em.gro, generated only after "
             "the formal 11 ns anneal and post-annealing EM pass."
@@ -7883,8 +7897,12 @@ def run_one_system(
         )
         source_cleanup = run_cleanup_profile(
             package_dir,
-            source_gro=Path(str(first_relax["relaxed_structure"])),
-            source_topology=Path(str(first_relax["relaxed_topology"])),
+            source_gro=_resolve_package_audit_path(
+                package_dir, str(first_relax["relaxed_structure"])
+            ),
+            source_topology=_resolve_package_audit_path(
+                package_dir, str(first_relax["relaxed_topology"])
+            ),
             system=system,
             contract=CleanupContract(
                 profile=cleanup_profile,

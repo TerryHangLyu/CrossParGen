@@ -288,6 +288,10 @@ def test_first_dry_plan_reuses_completed_accepted_stage(tmp_path: Path) -> None:
     assert audit["executed"] is True
     assert audit["reused_existing_completed_stage"] is True
     assert audit["resume_status"] == "migrated_valid"
+    assert audit["relaxed_structure"] == (
+        "first_dry_relaxation/first_dry_post_em.gro"
+    )
+    assert audit["relaxed_topology"] == "first_dry_relaxation/topol.top"
     assert not (workdir / "first_dry_annealing_11ns.cpt").exists()
     assert 'crosspargen_wall_atomtypes.itp' in topology.read_text(encoding="utf-8")
     assert 'xpoly_wall_atomtypes.itp' not in topology.read_text(encoding="utf-8")
@@ -321,14 +325,15 @@ def test_shared_first_dry_reuse_stages_hash_identical_inputs(tmp_path: Path) -> 
 
     assert audit["accepted"] is True
     assert audit["reused_existing_completed_stage"] is True
-    assert Path(audit["relaxed_structure"]).read_bytes() == relaxed.read_bytes()
+    assert (target / audit["relaxed_structure"]).read_bytes() == relaxed.read_bytes()
     assert (
         target / "first_dry_relaxation" / "topol_chain.itp"
     ).read_bytes() == support.read_bytes()
     reuse = json.loads((target / "first_dry_reuse_audit.json").read_text())
     assert reuse["source_structure_sha256"] == reuse["target_structure_sha256"]
     assert reuse["source_topology_sha256"] == reuse["target_topology_sha256"]
-    assert len(reuse["support_files"]) == 1
+    assert reuse["topology_bundle"]["accepted"] is True
+    assert reuse["topology_bundle"]["portable_without_resolver_roots"] is True
 
 
 def test_generic_candidate_set_reuses_first_dry_and_stops_after_success(
