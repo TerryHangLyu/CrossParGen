@@ -12953,3 +12953,19 @@ uniformity QC 均为 pass，`success=True`、`failures=0`。因此常规 dry2d �
 和 `capabilities`，并区分未设置 GPU 可见性与 LAMMPS binary 架构不兼容；不得盲目重装
 整个 CrossParGen 环境。生产 nohup 仍应使用资源分配脚本设置 GPU 可见性，并采用
 `--lammps-acceleration auto` 保留经验证的 CPU fallback。
+
+用户随后读取了 `crosspargen_gpu_doctor.json`，三个精确失败项为
+`capability:nvidia-gpu-visible`、`capability:lammps-soft-gpu-acceleration` 和
+`capability:lammps-gpu-runtime-safety`。能力审计确认 GROMACS 为 CUDA build，但当前
+交互式 shell 的 `CUDA_VISIBLE_DEVICES` 为空；LAMMPS 静态 cubin 检查只发现 `sm_50`，
+且未声明期望架构。目标 GPU 是 L40S（Ada，`sm_89`），所以现有 LAMMPS binary 不能被
+批准为该 GPU 的安全执行路径。由于静态架构预检先失败，doctor 按 fail-closed 策略跳过
+会触碰 CUDA runtime 的 LAMMPS help probe，因此审计中的 GPU/Kokkos package/style 字段
+为 false；这不改变 `sm_50` 与 `sm_89` 不兼容的根结论。
+
+最终运行判定：`zjts-l40s` 当前支持 CUDA GROMACS，并继续使用 CrossParGen 已验证的
+LAMMPS 12-rank CPU fallback；生产 nohup 任务使用 `--lammps-acceleration auto`，由外层
+资源分配脚本设置实际分配的 `CUDA_VISIBLE_DEVICES`。strict `gpu-dry2d` 作为“包括
+LAMMPS GPU 在内全部 GPU 能力必须通过”的 profile，在当前 binary 上保持失败是正确行为，
+不应通过伪造 `CROSSPARGEN_GPU_ARCH` 或放宽安全检查来强制通过。只有重新构建包含
+`sm_89` native cubin 的 LAMMPS 后，才应重新验收该 profile。
