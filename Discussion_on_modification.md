@@ -13065,3 +13065,25 @@ Slurm 仍持有日志文件描述符时替换其路径，导致用户看到的�
 wrapper 在 `sbatch` 前创建该目录，且两个方向的 rsync 都明确排除它。针对性 doctor/bundle
 测试为 `20 passed`。现有 `7e80066` 部署不能作为正式制膜版本；需在完整回归通过后生成、
 安装新的不可变 bundle，并重新执行同一计算节点 smoke。smoke 通过前仍不得启动正式制膜。
+
+CLI/profile 与日志修复提交为 `8d697351b009c2b40fa4b794f533247ad366608a`，全量回归为
+`574 passed, 8 skipped`。由该提交生成的 bundle
+`crosspargen-slurm-bundle-8d69735.tar` 大小为 `2,551,080,960` 字节，SHA256 为
+`1d8c4868a61ae761c11850ff4eeb4e76b793e9ef44141b09e84d67cb9c8fc821`；内部 manifest
+确认 commit 正确、工作树干净、GROMACS 2024.5 CUDA/AVX2_256。
+
+该 bundle 的首次固定节点安装作业 `2010005` 完成了全部归档校验与三个环境解压，但最终
+以状态 1 退出，未进入包导入和 doctor。短时 validation-only 作业 `2010025` 随后给出精确
+失败行：`activate` 中的 `type deactivate`。原因是 `sbatch` 从提交 shell 继承了外部
+`CONDA_PREFIX`，而干净的非交互 batch shell 没有 `deactivate` 函数；conda-pack 的激活器
+本来会先让 `type deactivate` 返回 1、再读取 `$?` 决定是否调用它，但调用方的
+`set -e` 会在读取状态前直接退出。交互 SSH 因 base Conda 已定义 `deactivate`，所以不能
+复现这一问题。手工在 `w000` 激活完整 release 后，包内导入和 strict `auto-dry2d` doctor
+均已通过，证明环境内容没有损坏。
+
+bundle activation wrapper 现进一步保存调用方的 `errexit`、`nounset` 和 `ERR` trap，
+仅在执行 conda-pack activation 的受控区间暂时关闭这些严格语义，随后原样恢复；真正的
+activation 非零返回仍会传播为硬错误。新增回归精确模拟“继承外部 `CONDA_PREFIX`、没有
+`deactivate`、启用 `set -Eeuo pipefail` 与 ERR trap”的 Slurm shell，针对性测试仍为
+`20 passed`。必须从包含此修复的下一干净提交重新生成最终 bundle，不能把已展开的
+`8d69735` release 直接认定为正式发布版本。

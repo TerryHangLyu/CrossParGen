@@ -283,15 +283,32 @@ if [[ -n "${CROSSPARGEN_CUDA_MODULE:-}" ]]; then
   module load "$CROSSPARGEN_CUDA_MODULE"
 fi
 
-# Conda's activation script legitimately probes variables that may be unset.
-# Preserve the caller's nounset policy while allowing that script to run.
+# Conda-pack activation legitimately probes unset variables and may run a
+# failing `type deactivate` before inspecting its status. Preserve the caller's
+# strict-shell policy while allowing those probes to complete.
 _xpoly_restore_nounset=0
 case "$-" in
   *u*) _xpoly_restore_nounset=1; set +u ;;
 esac
+_xpoly_restore_errexit=0
+case "$-" in
+  *e*) _xpoly_restore_errexit=1; set +e ;;
+esac
+_xpoly_saved_err_trap="$(trap -p ERR || true)"
+trap - ERR
 # conda-pack rewrites this activation script to the server-side prefix.
 source "$_xpoly_main/bin/activate"
+_xpoly_activate_status="$?"
 if [[ "$_xpoly_restore_nounset" == "1" ]]; then set -u; fi
+if [[ -n "$_xpoly_saved_err_trap" ]]; then
+  eval "$_xpoly_saved_err_trap"
+else
+  trap - ERR
+fi
+if [[ "$_xpoly_restore_errexit" == "1" ]]; then set -e; fi
+if [[ "$_xpoly_activate_status" != "0" ]]; then
+  return "$_xpoly_activate_status" 2>/dev/null || exit "$_xpoly_activate_status"
+fi
 export PYTHONNOUSERSITE=1
 export PYTHONPATH="$_xpoly_bundle_root/app${PYTHONPATH:+:$PYTHONPATH}"
 export CROSSPARGEN_BUNDLE_ROOT="$_xpoly_bundle_root"
@@ -303,7 +320,8 @@ export CROSSPARGEN_XTB="$_crosspargen_qm/bin/xtb"
 export CROSSPARGEN_LAMMPS_PREFIX="$_xpoly_lammps"
 unset CROSSPARGEN_LAMMPS CROSSPARGEN_MPIEXEC
 
-unset _xpoly_bundle_root _xpoly_runtime _xpoly_runtime_recorded _xpoly_main _crosspargen_qm _xpoly_lammps _xpoly_restore_nounset
+unset _xpoly_bundle_root _xpoly_runtime _xpoly_runtime_recorded _xpoly_main _crosspargen_qm _xpoly_lammps
+unset _xpoly_restore_nounset _xpoly_restore_errexit _xpoly_saved_err_trap _xpoly_activate_status
 '''
 
 

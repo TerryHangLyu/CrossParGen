@@ -220,9 +220,13 @@ def test_generated_server_installer_needs_neither_conda_nor_network(
             "bash",
             "-c",
             (
-                "set -u; unset CONDA_PREFIX; cd /; "
+                "set -Eeuo pipefail; "
+                "trap 'exit $?' ERR; "
+                "unset -f deactivate 2>/dev/null || true; "
+                "export CONDA_PREFIX=/foreign/submit-host/conda; cd /; "
                 f"source {bundle / 'activate_crosspargen.sh'}; "
-                'test "$CONDA_PREFIX" = "$CROSSPARGEN_BUNDLE_RUNTIME/envs/main"'
+                'test "$CONDA_PREFIX" = "$CROSSPARGEN_BUNDLE_RUNTIME/envs/main"; '
+                'case "$-" in *e*u*) exit 0;; *) exit 9;; esac'
             ),
         ],
         env={"PATH": "/usr/bin:/bin"},
