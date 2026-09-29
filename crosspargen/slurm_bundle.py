@@ -347,9 +347,7 @@ if [[ -z "$bundle_root_requested" ]]; then
   echo "CrossParGen: submit with the bundle's submit_crosspargen_job.sh wrapper" >&2
   exit 2
 fi
-bundle_root="$(cd "$bundle_root_requested" && pwd -P)"
-
-source "$bundle_root/activate_crosspargen.sh"
+source_bundle_root="$(cd "$bundle_root_requested" && pwd -P)"
 
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
@@ -370,7 +368,7 @@ if [[ -z "$persistent_job_dir" ]]; then
   exit 2
 fi
 persistent_job_dir="$(cd "$persistent_job_dir" && pwd -P)"
-if [[ "$persistent_job_dir" == "$bundle_root" ]]; then
+if [[ "$persistent_job_dir" == "$source_bundle_root" ]]; then
   echo "CrossParGen: submit from a separate persistent job directory, not the bundle directory" >&2
   exit 2
 fi
@@ -393,29 +391,31 @@ job_script_relative="${persistent_job_script#"$persistent_job_dir"/}"
 scratch_parent="${CROSSPARGEN_SCRATCH_ROOT:-/scratch/${USER}}"
 mkdir -p "$scratch_parent"
 scratch_root="$(mktemp -d -p "$scratch_parent" "CrossParGen-${SLURM_JOB_ID:-manual}.XXXXXX")"
+scratch_bundle_root="$scratch_root/crosspargen-slurm-bundle"
+scratch_runtime="$scratch_root/runtime"
 scratch_work="$scratch_root/work"
-mkdir -p "$scratch_work"
-
-echo "CrossParGen: persistent job directory: $persistent_job_dir"
-echo "CrossParGen: node-local scratch directory: $scratch_root"
-rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"
+scratch_tmp="$scratch_root/tmp"
+mkdir -p "$scratch_work" "$scratch_tmp"
 
 export CROSSPARGEN_PERSISTENT_JOB_DIR="$persistent_job_dir"
 export CROSSPARGEN_SCRATCH_JOB_DIR="$scratch_work"
-export TMPDIR="$scratch_root/tmp"
-mkdir -p "$TMPDIR" "$scratch_work/job_audits"
+export TMPDIR="$scratch_tmp"
 
 sync_back() {
   local status="$?"
-  trap - EXIT INT TERM USR1
+  trap - EXIT HUP INT TERM USR1
   echo "CrossParGen: synchronizing scratch results back to $persistent_job_dir"
   if ! rsync -a --partial --exclude=/slurm_logs/ "$scratch_work/" "$persistent_job_dir/"; then
     echo "CrossParGen: result synchronization failed; retained scratch at $scratch_root" >&2
-    [[ "$status" -eq 0 ]] && status=74
-    exit "$status"
+    exit 74
   fi
   case "$scratch_root" in
-    "$scratch_parent"/CrossParGen-*) rm -rf -- "$scratch_root" ;;
+    "$scratch_parent"/CrossParGen-*)
+      if ! rm -rf -- "$scratch_root"; then
+        echo "CrossParGen: scratch cleanup failed; retained remainder at $scratch_root" >&2
+        [[ "$status" -eq 0 ]] && status=75
+      fi
+      ;;
     *) echo "CrossParGen: refusing to remove unexpected scratch path: $scratch_root" >&2 ;;
   esac
   exit "$status"
@@ -424,16 +424,68 @@ sync_back() {
 child_pid=""
 stop_child() {
   local status="$1"
+  local reason="$2"
+  local grace_seconds="${CROSSPARGEN_STOP_GRACE_SECONDS:-120}"
+  local elapsed=0
+  trap - HUP INT TERM USR1
+  case "$grace_seconds" in
+    ''|*[!0-9]*)
+      echo "CrossParGen: CROSSPARGEN_STOP_GRACE_SECONDS must be a non-negative integer" >&2
+      grace_seconds=120
+      ;;
+  esac
   if [[ -n "$child_pid" ]] && kill -0 "$child_pid" 2>/dev/null; then
+    echo "CrossParGen: received $reason; asking computation process group to stop"
     kill -TERM -- "-$child_pid" 2>/dev/null || true
+    while kill -0 "$child_pid" 2>/dev/null && [[ "$elapsed" -lt "$grace_seconds" ]]; do
+      sleep 1
+      elapsed=$((elapsed + 1))
+    done
+    if kill -0 "$child_pid" 2>/dev/null; then
+      echo "CrossParGen: child did not stop within ${grace_seconds}s; sending KILL" >&2
+      kill -KILL -- "-$child_pid" 2>/dev/null || true
+    fi
     wait "$child_pid" 2>/dev/null || true
   fi
   exit "$status"
 }
 
 trap sync_back EXIT
-trap 'stop_child 143' TERM INT
-trap 'stop_child 99' USR1
+trap 'stop_child 129 HUP' HUP
+trap 'stop_child 130 INT' INT
+trap 'stop_child 143 TERM' TERM
+trap 'stop_child 99 USR1' USR1
+
+echo "CrossParGen: source bundle directory: $source_bundle_root"
+echo "CrossParGen: persistent job directory: $persistent_job_dir"
+echo "CrossParGen: node-local scratch directory: $scratch_root"
+echo "CrossParGen: staging bundle on node-local scratch"
+mkdir -p "$scratch_bundle_root"
+rsync -a --partial "$source_bundle_root/" "$scratch_bundle_root/"
+
+echo "CrossParGen: installing bundle runtime on node-local scratch"
+export CROSSPARGEN_BUNDLE_RUNTIME="$scratch_runtime"
+bash "$scratch_bundle_root/install_on_server.sh" "$scratch_runtime"
+source "$scratch_bundle_root/activate_crosspargen.sh"
+
+if [[ "$CROSSPARGEN_BUNDLE_ROOT" != "$scratch_bundle_root" ]]; then
+  echo "CrossParGen: local bundle activation resolved an unexpected root: $CROSSPARGEN_BUNDLE_ROOT" >&2
+  exit 2
+fi
+if [[ "$CONDA_PREFIX" != "$scratch_runtime/envs/main" ]]; then
+  echo "CrossParGen: local bundle activation resolved an unexpected main environment: $CONDA_PREFIX" >&2
+  exit 2
+fi
+
+echo "CrossParGen: staging persistent job data on node-local scratch"
+rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"
+mkdir -p "$scratch_work/job_audits"
+printf '%s\n' \
+  "source_bundle=$source_bundle_root" \
+  "local_bundle=$scratch_bundle_root" \
+  "local_runtime=$scratch_runtime" \
+  "scratch_work=$scratch_work" \
+  > "$scratch_work/job_audits/slurm-local-staging-${SLURM_JOB_ID:-manual}.txt"
 
 "$CONDA_PREFIX/bin/python" -m crosspargen.cli doctor \
   --profile auto-dry2d \
@@ -508,6 +560,29 @@ exec sbatch \
 '''
 
 
+def _cancellation_wrapper() -> str:
+    return r'''#!/usr/bin/env bash
+set -euo pipefail
+
+job_id="${1:-}"
+if [[ -z "$job_id" || "$job_id" == -* ]]; then
+  echo "Usage: $0 SLURM_JOB_ID" >&2
+  exit 2
+fi
+command -v scancel >/dev/null 2>&1 || {
+  echo "CrossParGen: scancel is required" >&2
+  exit 2
+}
+
+# Signal only the batch shell. Its USR1 handler terminates the computation
+# process group, synchronizes work back to persistent storage, and removes the
+# job-local scratch tree only after synchronization succeeds.
+scancel --batch --signal=USR1 "$job_id"
+echo "CrossParGen: requested checkpoint-and-sync cancellation for Slurm job $job_id"
+echo "CrossParGen: wait for the job to leave the queue before inspecting final outputs"
+'''
+
+
 def _job_command_script() -> str:
     return r'''#!/usr/bin/env bash
 set -euo pipefail
@@ -543,11 +618,14 @@ crosspargen doctor --profile auto-dry2d --require-managed-env-tools --strict
 
 Create a separate persistent job directory on `/store`, copy `job_command.sh`
 there, edit it, and submit the bundle template from that directory. The batch
-script stages this job directory to `/scratch/$USER`, runs there, and rsyncs all
-results back even after a handled termination signal. Slurm stdout and stderr
-remain under the persistent job directory's `slurm_logs/` directory, which is
-excluded from staging and synchronization so the active log files are never
-replaced by exit-time `rsync`:
+script stages the complete bundle, its unpacked runtime, and this job directory
+under one unique `/scratch/$USER` tree. Runtime imports, executables, and shared
+libraries are then loaded from node-local scratch. Only the scientific `work/`
+subtree is copied back; the reproducible bundle/runtime copies are deleted after
+a successful sync. Slurm stdout and stderr remain under the persistent job
+directory's `slurm_logs/` directory, which is excluded from staging and
+synchronization so the active log files are never replaced by exit-time
+`rsync`:
 
 ```bash
 mkdir -p /store/users/$USER/crosspargen-jobs/system181
@@ -555,6 +633,18 @@ cp job_command.sh /store/users/$USER/crosspargen-jobs/system181/
 "$CROSSPARGEN_BUNDLE_ROOT/submit_crosspargen_job.sh" \
   /store/users/$USER/crosspargen-jobs/system181
 ```
+
+For a user-requested cancellation, use the included graceful wrapper instead
+of a plain `scancel`:
+
+```bash
+"$CROSSPARGEN_BUNDLE_ROOT/cancel_crosspargen_job.sh" JOB_ID
+```
+
+Normal completion, command failure, `HUP`, `INT`, `TERM`, and `USR1` all run the
+same final synchronization. If synchronization fails, the scratch tree is
+retained and the job exits with status 74. No shell cleanup can run after an
+untrappable `SIGKILL`, compute-node failure, or filesystem outage.
 
 When the submit host and compute nodes mount the same filesystem under
 different prefixes, keep the first argument in the submit-host view and set
@@ -656,6 +746,9 @@ def create_slurm_bundle(
         _write_executable(payload / "activate_crosspargen.sh", _activation_script())
         _write_executable(payload / "submit_crosspargen.slurm", _slurm_script())
         _write_executable(payload / "submit_crosspargen_job.sh", _submission_wrapper())
+        _write_executable(
+            payload / "cancel_crosspargen_job.sh", _cancellation_wrapper()
+        )
         _write_executable(payload / "job_command.sh", _job_command_script())
         (payload / "README_SLURM.md").write_text(_bundle_readme(), encoding="utf-8")
 

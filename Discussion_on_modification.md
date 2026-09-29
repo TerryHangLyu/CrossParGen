@@ -13182,3 +13182,33 @@ manifest SHA256 后原子 rename，最后写 completed marker。使用 `flock` �
 全部从本地 cache 运行。未完成目录不得复用，cache 不应被每个 job 的退出 trap 删除。
 这一设计会把首次部署后的 Python、动态库、GROMACS 和 LAMMPS 加载也移出 NFS，但需要
 额外节点 scratch 容量和缓存清理策略。该优化在用户确认前不修改已验收的 `13bd89e` bundle。
+
+## 2026-09-29: 每作业本地 bundle/runtime 与退出时可靠回传
+
+用户最终选择不采用跨作业长期保留的节点 cache，而是让每个 Slurm 作业在其唯一
+`/scratch/$USER/CrossParGen-$SLURM_JOB_ID.*` 临时树中同时放置 bundle、解包后的三个运行
+环境、科学工作目录和临时目录。理由是这一方案生命周期更直观：每个作业都从共享 `/store`
+顺序读取同一已校验 bundle，Python、模块、动态库、GROMACS 和 LAMMPS 随后全部从本地
+scratch 加载；作业结束后不留下需要版本淘汰或锁协调的节点 cache。代价是每个作业都要再次
+传输约 2.5 GB 压缩 bundle 并在本地解包，且 scratch 峰值必须同时容纳压缩归档、展开环境、
+工作数据和临时文件。对于长时间制膜任务，该一次性成本换取了运行期不反复访问 NFS 小文件。
+
+据此修改 Slurm 模板：在激活 CrossParGen 前先将共享 bundle rsync 到该作业的
+`crosspargen-slurm-bundle/`，使用本地 `install_on_server.sh` 将环境展开到同一临时树的
+`runtime/`，显式验证 `CROSSPARGEN_BUNDLE_ROOT` 和 `CONDA_PREFIX` 均指向本地路径，再把
+持久 job directory 同步到 `work/` 并从那里执行。退出 trap 统一覆盖正常完成、命令错误、
+`HUP`、`INT`、`TERM` 和 Slurm 提前五分钟发出的 `USR1`。所有科学产物只从 `work/` 回传到
+原提交目录；bundle/runtime 是可从持久发布包重建的副本，不回传。只有 rsync 成功后才删除
+整个临时树；回传失败时以状态 74 退出并保留 scratch，防止清理唯一结果。
+
+为用户主动取消新增 `cancel_crosspargen_job.sh JOB_ID`。它执行
+`scancel --batch --signal=USR1`，只通知 batch shell；batch shell 向计算子进程组发送 `TERM`，
+默认等待最多 120 秒供 GROMACS/LAMMPS 写 checkpoint，必要时再强制停止，然后进入同一个
+回传与清理路径。普通 `scancel` 的 `TERM` 仍被处理，但站点可能在 `KillWait` 后发送
+`SIGKILL`，因此大目录回传优先使用该 helper。必须保留的物理边界是：`SIGKILL`、计算节点
+崩溃/断电或共享文件系统同时失效时，任何 shell trap 都无法执行，不能宣称绝对零丢失。
+
+新增真实 shell 回归不只检查脚本文本，而是用最小伪 bundle 执行生成的 batch 模板。正常
+退出、返回非零错误以及运行中收到 `USR1` 三种路径都验证了结果回到持久目录、原退出状态
+得到保留且 scratch 临时树删除；另用伪 `scancel` 验证取消 helper 精确发出
+`--batch --signal=USR1`。bundle 归档测试也要求包含该取消脚本。

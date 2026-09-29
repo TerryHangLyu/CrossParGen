@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import signal
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
 
 from crosspargen.cli import build_parser, main
 from crosspargen.slurm_bundle import (
+    _cancellation_wrapper,
     _resolve_prefixes,
+    _slurm_script,
     _submission_wrapper,
     create_slurm_bundle,
 )
@@ -130,6 +136,7 @@ def test_create_slurm_bundle_materializes_offline_payload(
         assert "crosspargen-slurm-bundle/activate_crosspargen.sh" in names
         assert "crosspargen-slurm-bundle/submit_crosspargen.slurm" in names
         assert "crosspargen-slurm-bundle/submit_crosspargen_job.sh" in names
+        assert "crosspargen-slurm-bundle/cancel_crosspargen_job.sh" in names
         assert "crosspargen-slurm-bundle/job_command.sh" in names
         assert "crosspargen-slurm-bundle/app/crosspargen/asset.txt" in names
         assert "crosspargen-slurm-bundle/app/pe_cc_smoke/asset.txt" in names
@@ -258,7 +265,7 @@ def test_slurm_bundle_cli_reports_packaging_error_without_traceback(
 
 
 def test_slurm_template_stages_work_on_node_local_scratch() -> None:
-    from crosspargen.slurm_bundle import _activation_script, _slurm_script
+    from crosspargen.slurm_bundle import _activation_script
 
     script = _slurm_script()
     assert "#SBATCH --cpus-per-task=8" in script
@@ -268,9 +275,20 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert "#SBATCH --output=slurm_logs/%x_%j.out" in script
     assert "#SBATCH --error=slurm_logs/%x_%j.err" in script
     assert "CROSSPARGEN_SCRATCH_ROOT:-/scratch/${USER}" in script
+    assert 'scratch_bundle_root="$scratch_root/crosspargen-slurm-bundle"' in script
+    assert 'scratch_runtime="$scratch_root/runtime"' in script
+    assert 'rsync -a --partial "$source_bundle_root/" "$scratch_bundle_root/"' in script
+    assert 'bash "$scratch_bundle_root/install_on_server.sh" "$scratch_runtime"' in script
+    assert 'source "$scratch_bundle_root/activate_crosspargen.sh"' in script
     assert 'rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"' in script
     assert 'rsync -a --partial --exclude=/slurm_logs/ "$scratch_work/" "$persistent_job_dir/"' in script
     assert "trap sync_back EXIT" in script
+    assert "CROSSPARGEN_STOP_GRACE_SECONDS:-120" in script
+    assert "trap 'stop_child 129 HUP' HUP" in script
+    assert "trap 'stop_child 130 INT' INT" in script
+    assert "trap 'stop_child 143 TERM' TERM" in script
+    assert "trap 'stop_child 99 USR1' USR1" in script
+    assert "result synchronization failed; retained scratch" in script
     assert 'CROSSPARGEN_GPU_DOCTOR_PROFILE:-gromacs-gpu-dry2d' in script
     assert '--profile "$gpu_doctor_profile"' in script
     assert "module load GROMACS" not in script
@@ -286,3 +304,175 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert wrapper.rstrip().endswith('"$compute_job_dir"')
     activation = _activation_script()
     assert '$_xpoly_bundle_root/$_xpoly_runtime_recorded' in activation
+
+
+def _write_fake_node_local_bundle(bundle: Path) -> None:
+    bundle.mkdir()
+    fake_python = bundle / "fake-python"
+    fake_python.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    fake_python.chmod(0o755)
+    installer = bundle / "install_on_server.sh"
+    installer.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "bundle_root=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\n"
+        "runtime=\"${1:?}\"\n"
+        "mkdir -p \"$runtime/envs/main/bin\"\n"
+        "cp \"$bundle_root/fake-python\" \"$runtime/envs/main/bin/python\"\n",
+        encoding="utf-8",
+    )
+    installer.chmod(0o755)
+    activation = bundle / "activate_crosspargen.sh"
+    activation.write_text(
+        "#!/usr/bin/env bash\n"
+        "bundle_root=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\n"
+        "export CROSSPARGEN_BUNDLE_ROOT=\"$bundle_root\"\n"
+        "export CONDA_PREFIX=\"$CROSSPARGEN_BUNDLE_RUNTIME/envs/main\"\n"
+        "export PATH=\"$CONDA_PREFIX/bin:$PATH\"\n",
+        encoding="utf-8",
+    )
+    activation.chmod(0o755)
+
+
+def _node_local_batch_fixture(
+    tmp_path: Path,
+    *,
+    body: str,
+    job_id: str,
+) -> tuple[list[str], dict[str, str], Path, Path]:
+    if shutil.which("rsync") is None or shutil.which("setsid") is None:
+        pytest.skip("rsync and setsid are required for the Slurm shell integration test")
+    source_bundle = tmp_path / "shared-bundle"
+    _write_fake_node_local_bundle(source_bundle)
+    persistent = tmp_path / "persistent-job"
+    persistent.mkdir()
+    job_script = persistent / "job_command.sh"
+    job_script.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n" + body,
+        encoding="utf-8",
+    )
+    job_script.chmod(0o755)
+    batch = tmp_path / "submit_crosspargen.slurm"
+    batch.write_text(_slurm_script(), encoding="utf-8")
+    batch.chmod(0o755)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "CROSSPARGEN_REQUIRE_GPU": "0",
+            "CROSSPARGEN_SCRATCH_ROOT": str(scratch),
+            "SLURM_CPUS_PER_TASK": "2",
+            "SLURM_JOB_ID": job_id,
+            "USER": "test-user",
+        }
+    )
+    return (
+        ["bash", str(batch), str(source_bundle), str(persistent)],
+        environment,
+        persistent,
+        scratch,
+    )
+
+
+@pytest.mark.parametrize("job_status", [0, 7])
+def test_node_local_batch_syncs_and_cleans_on_success_or_error(
+    tmp_path: Path,
+    job_status: int,
+) -> None:
+    command, environment, persistent, scratch = _node_local_batch_fixture(
+        tmp_path,
+        job_id=f"shell-{job_status}",
+        body=(
+            'test "$CROSSPARGEN_BUNDLE_ROOT" = "$(dirname "$CROSSPARGEN_SCRATCH_JOB_DIR")/crosspargen-slurm-bundle" || exit 91\n'
+            'printf "result-from-scratch\\n" > result.txt\n'
+            f"exit {job_status}\n"
+        ),
+    )
+    completed = subprocess.run(
+        command,
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+
+    assert completed.returncode == job_status, completed.stdout
+    assert (persistent / "result.txt").read_text() == "result-from-scratch\n"
+    assert list(scratch.iterdir()) == []
+    staging_audits = list((persistent / "job_audits").glob("slurm-local-staging-*.txt"))
+    assert len(staging_audits) == 1
+    assert "local_runtime=" in staging_audits[0].read_text()
+
+
+def test_node_local_batch_syncs_and_cleans_after_usr1(tmp_path: Path) -> None:
+    command, environment, persistent, scratch = _node_local_batch_fixture(
+        tmp_path,
+        job_id="shell-signal",
+        body=(
+            'printf "ready\\n" > signal-result.txt\n'
+            'printf "ready\\n" > "$CROSSPARGEN_SCRATCH_JOB_DIR/ready-for-signal"\n'
+            "while true; do sleep 1; done\n"
+        ),
+    )
+    process = subprocess.Popen(
+        command,
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    deadline = time.monotonic() + 10
+    marker: Path | None = None
+    while time.monotonic() < deadline:
+        candidates = list(scratch.glob("CrossParGen-*/work/ready-for-signal"))
+        if candidates:
+            marker = candidates[0]
+            break
+        if process.poll() is not None:
+            break
+        time.sleep(0.05)
+    assert marker is not None
+    os.kill(process.pid, signal.SIGUSR1)
+    output, _ = process.communicate(timeout=10)
+
+    assert process.returncode == 99, output
+    assert (persistent / "signal-result.txt").read_text() == "ready\n"
+    assert list(scratch.iterdir()) == []
+
+
+def test_graceful_cancellation_wrapper_targets_only_batch_shell(
+    tmp_path: Path,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    arguments = tmp_path / "scancel-arguments.txt"
+    scancel = bin_dir / "scancel"
+    scancel.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$SCANCEL_ARGUMENTS"\n',
+        encoding="utf-8",
+    )
+    scancel.chmod(0o755)
+    wrapper = tmp_path / "cancel_crosspargen_job.sh"
+    wrapper.write_text(_cancellation_wrapper(), encoding="utf-8")
+    wrapper.chmod(0o755)
+    environment = os.environ.copy()
+    environment["PATH"] = f"{bin_dir}:{environment['PATH']}"
+    environment["SCANCEL_ARGUMENTS"] = str(arguments)
+
+    completed = subprocess.run(
+        [str(wrapper), "12345"],
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stdout
+    assert arguments.read_text().splitlines() == [
+        "--batch",
+        "--signal=USR1",
+        "12345",
+    ]

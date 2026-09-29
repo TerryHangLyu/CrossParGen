@@ -93,14 +93,50 @@ CROSSPARGEN_COMPUTE_JOB_DIR=/store/users/$USER/crosspargen-jobs/system181 \
 ```
 
 The generated template requests one GPU and eight physical CPU threads. It
-copies the persistent job directory to a unique `/scratch/$USER` directory,
-runs CrossParGen there, and synchronizes all outputs back with `rsync` on normal
-completion, command failure, `TERM`, or Slurm's five-minute `USR1` warning.
+creates a unique `/scratch/$USER/CrossParGen-$SLURM_JOB_ID.*` directory and
+places four subtrees in it:
+
+- `crosspargen-slurm-bundle/`: a job-local copy of the compressed bundle and
+  application source;
+- `runtime/`: environments unpacked from the local bundle archives;
+- `work/`: the staged scientific job directory;
+- `tmp/`: temporary files.
+
+CrossParGen, Python, GROMACS, LAMMPS, imported modules, and shared libraries are
+therefore loaded from node-local scratch during the job. `/store` is used for
+the initial sequential bundle/job-data reads and the final result write, rather
+than for repeated runtime metadata access. The job synchronizes `work/` back
+with `rsync` on normal completion, command failure, `HUP`, `INT`, `TERM`, or
+Slurm's five-minute `USR1` warning. A successful synchronization is required
+before the complete per-job scratch tree, including the reproducible bundle and
+runtime copies, is removed. If synchronization fails, the scratch tree is
+retained and the batch job exits with status 74.
+
 Slurm stdout and stderr remain in the persistent job directory under
 `slurm_logs/`; that directory is excluded from both staging and synchronization
 so an exit-time `rsync` cannot replace a log file that Slurm is still writing.
-The large read-only CrossParGen environments remain on `/store`; only the frequently
-updated scientific working files use the node-local SSD.
+
+Use the bundle's graceful cancellation command for a user-requested stop:
+
+```bash
+"$CROSSPARGEN_BUNDLE_ROOT/cancel_crosspargen_job.sh" JOB_ID
+```
+
+It sends `USR1` only to the Slurm batch shell. The handler terminates the
+computation process group, allows up to 120 seconds for checkpoint-aware tools
+to stop, then performs the same final sync and cleanup. Override the grace
+period with `CROSSPARGEN_STOP_GRACE_SECONDS` when submitting if needed. A plain
+`scancel JOB_ID` sends `TERM` and is also handled, but the site
+may send `SIGKILL` after its configured `KillWait`; a large final transfer may
+not finish within that interval. No shell trap can guarantee recovery after
+`SIGKILL`, compute-node failure, power loss, or simultaneous loss of the shared
+filesystem. Long workflows should retain their own durable scientific
+checkpoints in addition to this exit-time synchronization.
+
+The scratch filesystem must have enough free space for the compressed bundle,
+all three unpacked environments, temporary extraction data, and the scientific
+work directory at the same time. None of the local bundle/runtime copies are
+copied back because they are reproducible from the persistent bundle.
 
 If the server exposes CUDA through environment modules:
 

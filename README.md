@@ -192,8 +192,11 @@ crosspargen slurm-bundle --out ./dist/crosspargen-slurm-bundle.tar
 ```
 
 The generated archive includes server installation, activation, compute-node
-doctor, and `sbatch` templates. See `docs/slurm_portable_bundle.md`. Licensed
-external tools such as BOSS and ORCA are not redistributed by this command.
+doctor, `sbatch`, and graceful-cancellation templates. Each batch job stages
+the bundle, unpacked runtime, and scientific work under one node-local scratch
+tree, then synchronizes work back before cleanup on handled exits. See
+`docs/slurm_portable_bundle.md`. Licensed external tools such as BOSS and ORCA
+are not redistributed by this command.
 
 ## Design Contract
 
