@@ -14005,3 +14005,11 @@ partition、8 个物理核心和 1 张 GPU，不指定具体节点。首批 091/
 旧包中 15.12 nm 历史盒长造成的装箱停滞。w000 的 Slurm 拓扑为 12 physical cores × 2
 threads/core；该任务 `ReqTRES=cpu=8`、`CPUs/Task=8`，但 core 粒度分配显示
 `AllocTRES=cpu=16`，这是 8 个物理核心对应的 16 个硬件线程，而不是申请了 16 个物理核心。
+
+首批任务日志还显示局部几何 QC/repair 子命令仍收到历史默认值 `--jobs 32`。Slurm cgroup
+会把这些 worker 限制在已经分配的 8 个物理核心内，因此没有越界占用节点资源，也不需要取消
+当前任务；但 4 倍超额订阅会增加调度开销，属于 bundle 收尾时应消除的内部硬编码。修复不应
+再增加一个让用户选择服务器架构或 worker 数的 CLI 选项，而应让 first-dry、pre-crosslink 和
+post-crosslink cleanup 的几何 worker 数统一继承已经过 `runtime_resources` 验证的有效物理核心
+宽度，并增加参数贯通测试。为保持本轮端到端验证的单变量性质，运行中的 `f56ab18` release
+暂不替换；先继续观察是否存在更高优先级的真实生产错误，再一次性完成 bundle 收尾修复。
