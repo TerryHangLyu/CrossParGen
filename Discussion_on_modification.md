@@ -12898,4 +12898,15 @@ bundle。已达成的部署方案是：保留旧 `xpoly-slurm-bundle` 作为回�
 `__pycache__` 和字节码，并在测试中直接检查 tar 成员。manifest 同时新增源码 Git 完整
 commit、短 commit 和 tracked-worktree dirty 状态，避免版本身份只存在于人工文件名中。
 修复后的归档必须重新打包、核对外层 SHA256、检查内部 manifest 和源码成员后，才进入
-服务器安装验证。目前状态：代码修改中，旧服务器 bundle 尚未删除，缺陷候选尚未部署。
+服务器安装验证。
+
+实现状态：已完成。运行时闭包修复提交为
+`504a7c7118af7288de21ffdba7b651a520123958`，bundle 专项测试为 `7 passed`，全量回归为
+`572 passed, 8 skipped`。最终归档为
+`dist/crosspargen-slurm-bundle-504a7c7.tar`，大小 `2,551,070,720` 字节，SHA256 为
+`123e7b08c795c9d4c4fd2c1dc805526ba690c0ebac8d38fbac1d119b59f4ac25`。内部 manifest
+记录同一完整 commit 且 `tracked_worktree_dirty=false`；归档已确认包含
+`crosspargen/`、`pe_cc_smoke/`、`xpoly_mainline/` 和包内 uniformity QC，不含 Python
+缓存，抽查的 `slurm_bundle.py` 与当前源码哈希一致。旧服务器 bundle 尚未删除，新归档
+尚未在服务器路径解包；下一状态是服务器侧安装、login-node auto doctor 和 compute-node
+GPU doctor/smoke 验证。首次缺陷候选明确标记为不可部署。
