@@ -13232,3 +13232,13 @@ release 为 `dist/server-releases/3b20388`，strict `auto-dry2d` doctor 为 `suc
 从 `w000` 直接 SSH 到 `v006`，又提交 CPU-only 清理探针 `2010214` 到同一节点；该作业
 1 秒完成并明确报告上述 scratch 根目录不存在。由此真实验证了正常完成路径的本地运行、
 回传和清理；错误与 `USR1` 取消路径则由执行生成 batch 脚本的 shell 集成测试覆盖。
+
+用户询问该 Slurm bundle 是否专门用于二维膜。结论需要区分“软件载荷”和“默认生产合同”：
+bundle 携带 CrossParGen main、QM 和 LAMMPS 三套环境以及完整包内运行代码，因此技术上不是
+只含 dry2d 的裁剪包，也可承载 bulk3d、doctor、参数化后构建和其他不依赖未打包外部商业
+程序的 CrossParGen 命令；但当前 `submit_crosspargen.slurm` 的 GPU/CPU/内存默认值、
+`gromacs-gpu-dry2d` compute-node doctor、job 示例以及 w000/v006 实机验收都以二维膜生产为
+基准。因此当前发布应称为“dry2d-first 的通用 CrossParGen bundle”：二维膜是已正式验证的
+主用途，其他工作流使用同一 bundle 前仍需根据其资源和外部工具需求调整 Slurm 参数并做
+对应 smoke。LigParGen/BOSS 和 ORCA 仍未随 bundle 分发；需要这些程序的在线参数化阶段不能
+因为 bundle 可运行 dry2d 就视为已自动满足。
