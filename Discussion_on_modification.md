@@ -12807,3 +12807,26 @@ pre-EM、分段退火或 post-EM `mdrun`，只重新包装终态并执行缺失�
 记录 `formal_dynamics_reused=true` 和
 `formal_dynamics_mdrun_invocations_current_run=0`。均匀性 report-only 仍完整记录严格阈值
 结果，但阈值超限不成为硬失败；工具异常、缺失输出、NaN 或 provenance 错误仍然失败。
+
+## 2026-09-29: 成品拓扑便携发布与周期均匀性语义修正
+
+四套 dry2d 成品检查发现，运行阶段的 formal topology bundle 虽然完整，但
+`best_observed_final_qc` 和 `make_membrane_crosslinked` 曾只复制 `topol.top`。其中保留的
+绝对 force-field include 依赖原 run-dir，且局部 `crosspargen_wall_atomtypes.itp`、
+`posre.itp` 等 closure 可能没有一起发布；移动成品后 `grompp` 会因缺 include 失败。
+最终 dry2d、adaptive QC 和 bulk3d 发布现在统一使用 topology bundle materializer。
+位于显式 package resolver root 内的绝对 include 会被复制并改写为相对路径；外部任意
+绝对依赖直接拒绝。目标 bundle 必须在不提供 resolver root 时仍能递归闭合，且全部为
+普通文件，并记录逐文件与 aggregate SHA256。
+
+旧 uniformity QC 还存在两个统计语义问题。第一，固定在盒原点的 XY 网格会使同一周期
+结构仅因整体 wrap 平移而得到不同 CV，甚至跨过 0.40 门槛。新版先做周期平移协变的
+中心化，再跨一个网格单元采样多个 origin phase，记录均值、最小值和最大值。第二，旧
+`chain_metrics` 把追加在聚合物之后的 XLK 残基计入链残基总数，改变了每链分块；现在
+明确排除交联剂，并用周期 XY 中心和最小镜像端到端方向计算链指标。严格阈值集中在
+uniformity 模块，选择器与 QC 不再各自复制一份常数。
+
+QC implementation version 因此升级。旧版本均匀性/选择审计不会直接作为当前终态复用，
+但 formal dynamics、post-EM 和其他兼容阶段仍按独立审计复用，只重跑便宜的 uniformity
+QC 与最终发布。`--uniformity-report-only` 继续保留全部严格检查结果，超阈值只报告；
+缺输入、非有限数值、provenance 错误和 topology bundle 不完整仍为硬错误。

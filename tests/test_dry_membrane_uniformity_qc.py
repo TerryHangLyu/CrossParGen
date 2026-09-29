@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from crosspargen import dry_membrane_uniformity_qc as qc
@@ -199,3 +200,72 @@ def test_uniformity_module_runs_from_isolated_package_copy(tmp_path: Path) -> No
     provenance = json.loads(audit.read_text(encoding="utf-8"))
     assert Path(provenance["implementation_source"]).is_relative_to(target)
     assert provenance["implementation_inside_crosspargen_package"] is True
+
+
+def test_periodic_grid_metrics_are_invariant_to_global_xy_translation() -> None:
+    rng = np.random.default_rng(20260929)
+    box = np.asarray([8.2, 7.4], dtype=float)
+    points = rng.random((240, 2)) * box
+    translated = np.mod(points + np.asarray([2.137, -1.913]), box)
+
+    original_cv = qc.phase_averaged_grid_cv(
+        points, box, (5, 5), periodic_axes=(0, 1)
+    )
+    translated_cv = qc.phase_averaged_grid_cv(
+        translated, box, (5, 5), periodic_axes=(0, 1)
+    )
+    original_occupancy = qc.phase_averaged_grid_occupancy(
+        points, box, (5, 5), periodic_axes=(0, 1)
+    )
+    translated_occupancy = qc.phase_averaged_grid_occupancy(
+        translated, box, (5, 5), periodic_axes=(0, 1)
+    )
+
+    np.testing.assert_allclose(translated_cv, original_cv, rtol=0.0, atol=1.0e-12)
+    np.testing.assert_allclose(
+        translated_occupancy, original_occupancy, rtol=0.0, atol=1.0e-12
+    )
+
+
+def test_chain_metrics_ignore_crosslinker_residues() -> None:
+    atoms: list[dict[str, str]] = []
+    coordinates: list[list[float]] = []
+    for chain in range(4):
+        for residue in range(5):
+            atoms.append(
+                {
+                    "resid": str(chain * 5 + residue + 1),
+                    "resname": "POL",
+                    "atomname": "C",
+                }
+            )
+            coordinates.append(
+                [
+                    (0.3 + 1.2 * chain + 0.12 * residue) % 5.0,
+                    (0.4 + 0.8 * chain + 0.07 * residue) % 5.0,
+                    0.5 + 0.02 * residue,
+                ]
+            )
+    box = np.asarray([5.0, 5.0, 2.0], dtype=float)
+    baseline = qc.chain_metrics(
+        atoms, np.asarray(coordinates), box, 4, crosslinker_resname="XLK"
+    )
+
+    augmented_atoms = list(atoms)
+    augmented_coordinates = list(coordinates)
+    for index in range(12):
+        augmented_atoms.append(
+            {"resid": str(100 + index), "resname": "XLK", "atomname": "X"}
+        )
+        augmented_coordinates.append(
+            [4.8 - 0.1 * (index % 3), 0.1 * (index % 4), 1.0]
+        )
+    augmented = qc.chain_metrics(
+        augmented_atoms,
+        np.asarray(augmented_coordinates),
+        box,
+        4,
+        crosslinker_resname="XLK",
+    )
+
+    np.testing.assert_allclose(augmented, baseline, rtol=0.0, atol=1.0e-12)

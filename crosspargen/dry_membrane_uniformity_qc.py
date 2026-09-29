@@ -17,10 +17,24 @@ import numpy as np
 from .audit import utc_timestamp, write_json
 
 
-UNIFORMITY_QC_IMPLEMENTATION_VERSION = "crosspargen_dry_membrane_uniformity_qc_v1"
+UNIFORMITY_QC_IMPLEMENTATION_VERSION = "crosspargen_dry_membrane_uniformity_qc_v2"
+INPLANE_RATIO_MAX = 1.05
+UNIFORMITY_GRID_PHASE_SAMPLES = 8
+STRICT_UNIFORMITY_LIMITS = {
+    "chain_endpoint_cv_max": 1.0e-12,
+    "chain_pair_coverage_min": 40.0,
+    "min_partner_degree_min": 7.0,
+    "chain_pair_max_max": 5.0,
+    "xl_xy5_cv_max": 0.40,
+    "xl_z10_cv_max": 0.40,
+    "thickness_cv_max": 0.035,
+    "inplane_ratio_max": INPLANE_RATIO_MAX,
+}
 REQUIRED_RUNTIME_FUNCTIONS = (
     "read_gro",
     "grid_counts",
+    "phase_averaged_grid_cv",
+    "phase_averaged_grid_occupancy",
     "robust_thickness_cv",
     "inplane_anisotropy",
     "chain_metrics",
@@ -29,6 +43,7 @@ REQUIRED_RUNTIME_FUNCTIONS = (
     "shape_kappa",
     "cv",
     "topology_metrics",
+    "strict_uniformity_checks",
     "run_uniformity_qc",
 )
 
@@ -99,9 +114,83 @@ def grid_counts(points: np.ndarray, box: np.ndarray, bins: tuple[int, ...]) -> n
         return counts
     fractions = (points % box_array) / box_array
     indices = np.minimum((fractions * bin_array).astype(int), bin_array - 1)
-    for item in indices:
-        counts[tuple(item)] += 1
-    return counts
+    flat = np.ravel_multi_index(indices.T, tuple(bin_array))
+    return np.bincount(flat, minlength=int(np.prod(bin_array))).reshape(
+        tuple(bin_array)
+    )
+
+
+def phase_averaged_grid_cv(
+    points: np.ndarray,
+    box: np.ndarray,
+    bins: tuple[int, ...],
+    *,
+    periodic_axes: tuple[int, ...],
+    phase_samples: int = UNIFORMITY_GRID_PHASE_SAMPLES,
+) -> tuple[float, float, float]:
+    """Average a grid CV over periodic origin phases.
+
+    A single fixed grid can change its pass/fail result after a physically
+    irrelevant periodic translation.  Sampling one cell width on every
+    periodic axis makes the reported value substantially origin independent
+    while preserving the historical grid-density interpretation.
+    """
+
+    if phase_samples < 1:
+        raise ValueError("phase_samples must be positive")
+    if len(points) == 0:
+        return 0.0, 0.0, 0.0
+    canonical = np.asarray(points, dtype=float).copy()
+    for axis in periodic_axes:
+        canonical[:, axis] = np.mod(
+            canonical[:, axis]
+            - _periodic_center(canonical[:, axis], float(box[axis])),
+            float(box[axis]),
+        )
+    values: list[float] = []
+    phase_shape = tuple(phase_samples for _ in periodic_axes)
+    for phase_indices in np.ndindex(phase_shape):
+        shifted = canonical.copy()
+        for axis, phase_index in zip(periodic_axes, phase_indices, strict=True):
+            shifted[:, axis] += (
+                phase_index
+                * float(box[axis])
+                / (phase_samples * int(bins[axis]))
+            )
+        values.append(cv(grid_counts(shifted, box, bins).ravel()))
+    array = np.asarray(values, dtype=float)
+    return float(array.mean()), float(array.min()), float(array.max())
+
+
+def phase_averaged_grid_occupancy(
+    points: np.ndarray,
+    box: np.ndarray,
+    bins: tuple[int, ...],
+    *,
+    periodic_axes: tuple[int, ...],
+    phase_samples: int = UNIFORMITY_GRID_PHASE_SAMPLES,
+) -> tuple[float, int, int]:
+    if len(points) == 0:
+        return 0.0, 0, 0
+    canonical = np.asarray(points, dtype=float).copy()
+    for axis in periodic_axes:
+        canonical[:, axis] = np.mod(
+            canonical[:, axis]
+            - _periodic_center(canonical[:, axis], float(box[axis])),
+            float(box[axis]),
+        )
+    values: list[int] = []
+    phase_shape = tuple(phase_samples for _ in periodic_axes)
+    for phase_indices in np.ndindex(phase_shape):
+        shifted = canonical.copy()
+        for axis, phase_index in zip(periodic_axes, phase_indices, strict=True):
+            shifted[:, axis] += (
+                phase_index
+                * float(box[axis])
+                / (phase_samples * int(bins[axis]))
+            )
+        values.append(int(np.sum(grid_counts(shifted, box, bins) > 0)))
+    return float(np.mean(values)), min(values), max(values)
 
 
 def inplane_anisotropy(points: np.ndarray) -> float:
@@ -115,21 +204,56 @@ def inplane_anisotropy(points: np.ndarray) -> float:
     return float(eigenvalues[0] / eigenvalues[-1])
 
 
+def _periodic_center(values: np.ndarray, length: float) -> float:
+    angles = 2.0 * math.pi * np.mod(values, length) / length
+    vector = complex(float(np.cos(angles).mean()), float(np.sin(angles).mean()))
+    if abs(vector) <= 1.0e-12:
+        reference = float(values[0])
+        shifted = reference + values - reference - length * np.round(
+            (values - reference) / length
+        )
+        return float(shifted.mean() % length)
+    angle = math.atan2(vector.imag, vector.real) % (2.0 * math.pi)
+    return float(angle * length / (2.0 * math.pi))
+
+
+def _periodic_xy_center(points: np.ndarray, box: np.ndarray) -> np.ndarray:
+    return np.asarray(
+        [
+            _periodic_center(points[:, 0], float(box[0])),
+            _periodic_center(points[:, 1], float(box[1])),
+        ],
+        dtype=float,
+    )
+
+
+def _periodic_inplane_anisotropy(points: np.ndarray, box: np.ndarray) -> float:
+    if len(points) < 3:
+        return 1.0
+    center = _periodic_xy_center(points, box)
+    delta = points[:, :2] - center
+    delta -= box[:2] * np.round(delta / box[:2])
+    return inplane_anisotropy(np.column_stack((delta, np.zeros(len(delta)))))
+
+
 def chain_metrics(
     atoms: list[dict[str, str]],
     coords: np.ndarray,
     box: np.ndarray,
     num_chains: int,
+    crosslinker_resname: str = "XLK",
 ) -> tuple[float, float]:
     polymer_items: list[tuple[int, np.ndarray]] = []
+    residue_ordinal = -1
+    previous_residue: tuple[str, str] | None = None
     for atom, xyz in zip(atoms, coords):
-        if atom["resname"] in {"SOL", "CL"}:
+        if atom["resname"] in {"SOL", "CL", crosslinker_resname}:
             continue
-        try:
-            residue_id = int(atom["resid"])
-        except ValueError:
-            continue
-        polymer_items.append((residue_id, xyz))
+        residue = (atom["resid"], atom["resname"])
+        if residue != previous_residue:
+            residue_ordinal += 1
+            previous_residue = residue
+        polymer_items.append((residue_ordinal, xyz))
     if not polymer_items or num_chains <= 1:
         return 1.0, 0.0
 
@@ -151,7 +275,8 @@ def chain_metrics(
     for chain in range(num_chains):
         points = np.asarray(chain_points.get(chain, []), dtype=float)
         if len(points):
-            centers.append(points.mean(axis=0))
+            xy_center = _periodic_xy_center(points, box)
+            centers.append(np.asarray([*xy_center, float(points[:, 2].mean())]))
         chain_residues = sorted(
             residue_id
             for candidate_chain, residue_id in residue_points
@@ -171,13 +296,27 @@ def chain_metrics(
             for point in residue_points[(chain, residue_id)]
         ]
         if first and last:
-            vector = np.asarray(last).mean(axis=0) - np.asarray(first).mean(axis=0)
+            first_array = np.asarray(first, dtype=float)
+            last_array = np.asarray(last, dtype=float)
+            first_center = np.asarray(
+                [
+                    *_periodic_xy_center(first_array, box),
+                    float(first_array[:, 2].mean()),
+                ]
+            )
+            last_center = np.asarray(
+                [
+                    *_periodic_xy_center(last_array, box),
+                    float(last_array[:, 2].mean()),
+                ]
+            )
+            vector = last_center - first_center
             vector[:2] -= box[:2] * np.round(vector[:2] / box[:2])
             if float(np.linalg.norm(vector[:2])) > 1.0e-8:
                 angles.append(math.atan2(float(vector[1]), float(vector[0])))
 
     center_ratio = (
-        inplane_anisotropy(np.asarray(centers, dtype=float))
+        _periodic_inplane_anisotropy(np.asarray(centers, dtype=float), box)
         if len(centers) >= 3
         else 1.0
     )
@@ -226,6 +365,37 @@ def robust_thickness_cv(
         cv(thicknesses),
         min(thicknesses) if thicknesses else 0.0,
         max(thicknesses) if thicknesses else 0.0,
+    )
+
+
+def phase_averaged_thickness_cv(
+    points: np.ndarray,
+    box: np.ndarray,
+    *,
+    bins: int = 5,
+    phase_samples: int = UNIFORMITY_GRID_PHASE_SAMPLES,
+) -> tuple[float, float, float, float, float]:
+    canonical = np.asarray(points, dtype=float).copy()
+    for axis in (0, 1):
+        canonical[:, axis] = np.mod(
+            canonical[:, axis]
+            - _periodic_center(canonical[:, axis], float(box[axis])),
+            float(box[axis]),
+        )
+    values: list[tuple[float, float, float]] = []
+    for x_phase in range(phase_samples):
+        for y_phase in range(phase_samples):
+            shifted = canonical.copy()
+            shifted[:, 0] += x_phase * box[0] / (phase_samples * bins)
+            shifted[:, 1] += y_phase * box[1] / (phase_samples * bins)
+            values.append(robust_thickness_cv(shifted, box, bins=bins))
+    array = np.asarray(values, dtype=float)
+    return (
+        float(array[:, 0].mean()),
+        float(array[:, 0].min()),
+        float(array[:, 0].max()),
+        float(array[:, 1].min()),
+        float(array[:, 2].max()),
     )
 
 
@@ -280,9 +450,19 @@ def summary_metrics(
     if len(polymer) == 0:
         raise ValueError(f"No polymer atoms found in {path}")
 
-    xy5 = grid_counts(polymer[:, :2], box[:2], (5, 5)).ravel()
-    xy8 = grid_counts(polymer[:, :2], box[:2], (8, 8)).ravel()
-    thickness_cv, thickness_min, thickness_max = robust_thickness_cv(
+    poly_xy5_cv, poly_xy5_cv_min, poly_xy5_cv_max = phase_averaged_grid_cv(
+        polymer[:, :2], box[:2], (5, 5), periodic_axes=(0, 1)
+    )
+    poly_xy8_cv, poly_xy8_cv_min, poly_xy8_cv_max = phase_averaged_grid_cv(
+        polymer[:, :2], box[:2], (8, 8), periodic_axes=(0, 1)
+    )
+    (
+        thickness_cv,
+        thickness_cv_min,
+        thickness_cv_max,
+        thickness_min,
+        thickness_max,
+    ) = phase_averaged_thickness_cv(
         polymer, box, bins=5
     )
     z_low = float(np.quantile(polymer[:, 2], 0.05))
@@ -291,7 +471,11 @@ def summary_metrics(
     below = int(np.sum(polymer[:, 2] < z_center))
     above = int(np.sum(polymer[:, 2] >= z_center))
     chain_com_ratio, chain_orientation_nematic = chain_metrics(
-        atoms, coords, box, num_chains
+        atoms,
+        coords,
+        box,
+        num_chains,
+        crosslinker_resname=crosslinker_resname,
     )
     _, membrane_z_low, membrane_z_high = membrane_relative_z(polymer[:, 2], box[2])
     crosslinkers = pbc_residue_centers(
@@ -301,8 +485,17 @@ def summary_metrics(
         re.compile(rf"^{re.escape(crosslinker_resname)}$"),
     )
     if len(crosslinkers):
-        xl_xy5 = grid_counts(crosslinkers[:, :2], box[:2], (5, 5)).ravel()
-        xl_xy8 = grid_counts(crosslinkers[:, :2], box[:2], (8, 8)).ravel()
+        xl_xy5_cv, xl_xy5_cv_min, xl_xy5_cv_max = phase_averaged_grid_cv(
+            crosslinkers[:, :2], box[:2], (5, 5), periodic_axes=(0, 1)
+        )
+        xl_xy8_cv, xl_xy8_cv_min, xl_xy8_cv_max = phase_averaged_grid_cv(
+            crosslinkers[:, :2], box[:2], (8, 8), periodic_axes=(0, 1)
+        )
+        xl_xy5_occ, xl_xy5_occ_min, xl_xy5_occ_max = (
+            phase_averaged_grid_occupancy(
+                crosslinkers[:, :2], box[:2], (5, 5), periodic_axes=(0, 1)
+            )
+        )
         wrapped_z = np.sort(np.mod(polymer[:, 2], box[2]))
         gaps = np.diff(np.r_[wrapped_z, wrapped_z[0] + box[2]])
         start = float(wrapped_z[(int(np.argmax(gaps)) + 1) % len(wrapped_z)])
@@ -317,12 +510,36 @@ def summary_metrics(
         xl_relative = np.column_stack(
             (crosslinkers[:, 0], crosslinkers[:, 1], xl_z_relative)
         )
-        xl_xyz5 = grid_counts(
-            xl_relative, np.asarray([box[0], box[1], 1.0]), (5, 5, 5)
-        ).ravel()
-        xl_shape = shape_kappa(crosslinkers)
+        xl_xyz5_cv, xl_xyz5_cv_min, xl_xyz5_cv_max = phase_averaged_grid_cv(
+            xl_relative,
+            np.asarray([box[0], box[1], 1.0]),
+            (5, 5, 5),
+            periodic_axes=(0, 1),
+        )
+        xl_xyz5_occ, xl_xyz5_occ_min, xl_xyz5_occ_max = (
+            phase_averaged_grid_occupancy(
+                xl_relative,
+                np.asarray([box[0], box[1], 1.0]),
+                (5, 5, 5),
+                periodic_axes=(0, 1),
+            )
+        )
+        xy_center = _periodic_xy_center(crosslinkers, box)
+        centered_crosslinkers = crosslinkers.copy()
+        centered_crosslinkers[:, :2] -= xy_center
+        centered_crosslinkers[:, :2] -= box[:2] * np.round(
+            centered_crosslinkers[:, :2] / box[:2]
+        )
+        xl_shape = shape_kappa(centered_crosslinkers)
     else:
-        xl_xy5 = xl_xy8 = xl_z10 = xl_xyz5 = np.asarray([], dtype=int)
+        xl_z10 = np.asarray([], dtype=int)
+        xl_xy5_cv = xl_xy5_cv_min = xl_xy5_cv_max = 0.0
+        xl_xy8_cv = xl_xy8_cv_min = xl_xy8_cv_max = 0.0
+        xl_xyz5_cv = xl_xyz5_cv_min = xl_xyz5_cv_max = 0.0
+        xl_xy5_occ = 0.0
+        xl_xy5_occ_min = xl_xy5_occ_max = 0
+        xl_xyz5_occ = 0.0
+        xl_xyz5_occ_min = xl_xyz5_occ_max = 0
         xl_shape = 0.0
 
     return {
@@ -331,24 +548,41 @@ def summary_metrics(
         "box_x": float(box[0]),
         "box_y": float(box[1]),
         "box_z": float(box[2]),
-        "poly_xy5_cv": cv(xy5),
-        "poly_xy8_cv": cv(xy8),
+        "uniformity_grid_phase_samples": UNIFORMITY_GRID_PHASE_SAMPLES,
+        "poly_xy5_cv": poly_xy5_cv,
+        "poly_xy5_cv_phase_min": poly_xy5_cv_min,
+        "poly_xy5_cv_phase_max": poly_xy5_cv_max,
+        "poly_xy8_cv": poly_xy8_cv,
+        "poly_xy8_cv_phase_min": poly_xy8_cv_min,
+        "poly_xy8_cv_phase_max": poly_xy8_cv_max,
         "thickness_cv": thickness_cv,
+        "thickness_cv_phase_min": thickness_cv_min,
+        "thickness_cv_phase_max": thickness_cv_max,
         "thickness_min": thickness_min,
         "thickness_max": thickness_max,
-        "inplane_ratio": inplane_anisotropy(polymer),
+        "inplane_ratio": _periodic_inplane_anisotropy(polymer, box),
         "top_bottom_imbalance": abs(above - below) / max(above + below, 1),
         "membrane_z_low": membrane_z_low,
         "membrane_z_high": membrane_z_high,
         "chain_com_inplane_ratio": chain_com_ratio,
         "chain_orientation_nematic": chain_orientation_nematic,
         "n_crosslinkers": int(len(crosslinkers)),
-        "xl_xy5_cv": cv(xl_xy5),
-        "xl_xy8_cv": cv(xl_xy8),
+        "xl_xy5_cv": xl_xy5_cv,
+        "xl_xy5_cv_phase_min": xl_xy5_cv_min,
+        "xl_xy5_cv_phase_max": xl_xy5_cv_max,
+        "xl_xy8_cv": xl_xy8_cv,
+        "xl_xy8_cv_phase_min": xl_xy8_cv_min,
+        "xl_xy8_cv_phase_max": xl_xy8_cv_max,
         "xl_z10_cv": cv(xl_z10),
-        "xl_xyz5_cv": cv(xl_xyz5),
-        "xl_xy5_occ": int(np.sum(xl_xy5 > 0)) if len(xl_xy5) else 0,
-        "xl_xyz5_occ": int(np.sum(xl_xyz5 > 0)) if len(xl_xyz5) else 0,
+        "xl_xyz5_cv": xl_xyz5_cv,
+        "xl_xyz5_cv_phase_min": xl_xyz5_cv_min,
+        "xl_xyz5_cv_phase_max": xl_xyz5_cv_max,
+        "xl_xy5_occ": xl_xy5_occ,
+        "xl_xy5_occ_phase_min": xl_xy5_occ_min,
+        "xl_xy5_occ_phase_max": xl_xy5_occ_max,
+        "xl_xyz5_occ": xl_xyz5_occ,
+        "xl_xyz5_occ_phase_min": xl_xyz5_occ_min,
+        "xl_xyz5_occ_phase_max": xl_xyz5_occ_max,
         "xl_shape_kappa": xl_shape,
         "crosslinker_resname": crosslinker_resname,
     }
@@ -390,6 +624,38 @@ def topology_metrics(path: Path | None) -> dict[str, float]:
     if values.get("chain_segments"):
         metrics["chain_endpoint_cv"] = cv(values["chain_segments"])
     return metrics
+
+
+def strict_uniformity_checks(
+    metrics: dict[str, Any], *, expected_crosslinks: int
+) -> dict[str, bool]:
+    def numeric(key: str) -> float:
+        try:
+            return float(metrics.get(key, float("inf")))
+        except (TypeError, ValueError):
+            return float("inf")
+
+    limits = STRICT_UNIFORMITY_LIMITS
+    return {
+        "exact_crosslink_count": numeric("n_crosslinkers")
+        == float(expected_crosslinks),
+        "chain_endpoint_cv": numeric("chain_endpoint_cv")
+        <= limits["chain_endpoint_cv_max"],
+        "chain_pair_coverage": numeric("chain_pair_coverage")
+        >= limits["chain_pair_coverage_min"],
+        "min_partner_degree": numeric("min_partner_degree")
+        >= limits["min_partner_degree_min"],
+        "chain_pair_max": numeric("chain_pair_max")
+        <= limits["chain_pair_max_max"],
+        "xy_crosslink_uniformity": numeric("xl_xy5_cv")
+        <= limits["xl_xy5_cv_max"],
+        "z_crosslink_uniformity": numeric("xl_z10_cv")
+        <= limits["xl_z10_cv_max"],
+        "thickness_cv": numeric("thickness_cv")
+        <= limits["thickness_cv_max"],
+        "inplane_ratio": numeric("inplane_ratio")
+        <= limits["inplane_ratio_max"],
+    }
 
 
 def score(metrics: dict[str, Any]) -> float:

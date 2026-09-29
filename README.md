@@ -748,6 +748,11 @@ published dependency, automatic resume can restore the closure only from the
 probe topology named by the topology-gate audit and only when its recorded
 SHA256 still matches. Otherwise the topology stage is marked stale and rebuilt;
 the workflow never searches arbitrary directories for a same-named file.
+Selected dry2d, adaptive-final-QC, and bulk3d outputs use the same closure
+materializer. Managed absolute force-field includes are rewritten to portable
+relative includes; an absolute dependency outside the declared package roots
+is a hard error. Thus a selected output remains usable after the source run
+directory is moved or removed.
 
 Post-annealing dry-membrane uniformity QC is implemented inside the installed
 `crosspargen.dry_membrane_uniformity_qc` module. The command-line wrapper no
@@ -761,6 +766,12 @@ uniformity QC is missing or stale, rerunning the complete command executes only
 the post-annealing QC and acceptance steps; it does not invoke formal `mdrun`
 again. `--uniformity-report-only` still records all finite metrics and a strict
 uniformity result without turning threshold exceedance into a hard failure.
+Grid CV and occupancy metrics are evaluated over periodic XY origin phases
+after translation-covariant centering, so a pure wrapped XY translation cannot
+change the reported pass/fail result. Chain center/orientation metrics exclude
+crosslinker residues and use periodic XY centers. The implementation version is
+part of QC provenance: upgrading this algorithm invalidates only uniformity and
+selection evidence, not compatible formal dynamics or post-EM coordinates.
 
 The post-`pdb2gmx` gate then requires zero missing parameters, exact RTP/topology
 equivalence, exact graph-distance-three 1-4 coverage, and no stock GROMACS

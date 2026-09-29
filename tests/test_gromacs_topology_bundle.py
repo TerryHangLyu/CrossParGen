@@ -211,6 +211,35 @@ def test_absolute_include_recursively_resolves_from_external_parent(
     )
 
 
+def test_absolute_managed_include_is_rewritten_as_portable_bundle(
+    tmp_path: Path,
+) -> None:
+    managed = tmp_path / "managed"
+    source = tmp_path / "source"
+    target = tmp_path / "published" / "topol.top"
+    (managed / "TEST.ff").mkdir(parents=True)
+    source.mkdir()
+    forcefield = managed / "TEST.ff" / "forcefield.itp"
+    forcefield.write_text('#include "ffnonbonded.itp"\n', encoding="ascii")
+    (forcefield.parent / "ffnonbonded.itp").write_text(
+        "[ atomtypes ]\n", encoding="ascii"
+    )
+    topology = source / "topol.top"
+    topology.write_text(f'#include "{forcefield.resolve()}"\n', encoding="ascii")
+
+    audit = materialize_topology_bundle(
+        topology, target, resolver_roots=[managed]
+    )
+
+    assert audit["accepted"] is True
+    assert audit["portable_without_resolver_roots"] is True
+    assert audit["rewritten_absolute_includes"]
+    assert str(managed.resolve()) not in target.read_text(encoding="ascii")
+    assert (target.parent / "TEST.ff" / "forcefield.itp").is_file()
+    assert (target.parent / "TEST.ff" / "ffnonbonded.itp").is_file()
+    assert inspect_topology_bundle(target)["accepted"] is True
+
+
 def test_managed_resolver_dependency_is_materialized_into_portable_bundle(
     tmp_path: Path,
 ) -> None:

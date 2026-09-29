@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import collections
 from collections import deque
 import hashlib
 import json
@@ -57,14 +56,10 @@ from crosspargen.lammps_acceleration import (  # noqa: E402
 )
 from crosspargen.lammps_mpi_affinity import (  # noqa: E402
     AFFINITY_AUDIT_TIMEOUT_S as LAMMPS_AFFINITY_AUDIT_TIMEOUT_S,
-    AFFINITY_FAILURE_RETURN_CODE as LAMMPS_AFFINITY_FAILURE_RETURN_CODE,
     build_lammps_cpu_mpi_command,
     build_lammps_kokkos_threaded_command,
     lammps_stage_environment,
-    physical_core_key as _physical_core_key,
-    plan_lammps_cpu_affinity,
     run_rank_affinity_logged,
-    runtime_rank_affinity_audit as _runtime_rank_affinity_audit,
 )
 from crosspargen.gromacs_wall import (  # noqa: E402
     preflight_gromacs_wall_contract,

@@ -20,7 +20,6 @@ from scipy.spatial import cKDTree
 
 from .audit import read_csv_rows, read_json, utc_timestamp, write_csv_rows, write_json
 from .cu_state_bonded_coverage import write_cu_state_bonded_coverage
-from .cu_state_forcefield import state_to_gromacs_residue
 from .effective_central_bond_topology import (
     install_effective_central_bond_parameters,
 )
@@ -86,22 +85,29 @@ from .dry2d_stage_resume import (
     evaluate_counterion_resume,
     migrate_counterion_audit,
 )
-from .dry_membrane_uniformity_qc import validate_uniformity_qc_provenance
+from .dry_membrane_uniformity_qc import (
+    STRICT_UNIFORMITY_LIMITS,
+    UNIFORMITY_QC_IMPLEMENTATION_VERSION,
+    strict_uniformity_checks,
+    validate_uniformity_qc_provenance,
+)
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import ensure_boss51_chloride_forcefield
 from .academic_opls_parameterization import (
     SUPPORTED_ACADEMIC_OPLS_BACKENDS,
-    backend_parameter_source,
     backend_root_name,
+)
+from .membrane_builder import (
+    build_all_atom_membrane,
+    resolve_membrane_plan,
+    write_membrane_plan as _write_membrane_plan,
 )
 
 # Compatibility alias for callers predating the ordinary-workflow module split.
 _complete_ordinary_dry2d = complete_ordinary_dry2d
-from .membrane_builder import (
-    build_all_atom_membrane,
-    resolve_membrane_plan,
-    write_membrane_plan,
-)
+write_membrane_plan = _write_membrane_plan
+# Compatibility export retained for callers that imported the historical gate.
+INPLANE_RATIO_MAX = float(STRICT_UNIFORMITY_LIMITS["inplane_ratio_max"])
 
 
 # MAINLINE_ROOT contains the installed package's configs and scripts. PROJECT_ROOT
@@ -110,7 +116,6 @@ from .membrane_builder import (
 MAINLINE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = MAINLINE_ROOT.parent
 DEFAULT_RUN_ROOT = MAINLINE_ROOT / "runs" / "dry2d_integrated"
-INPLANE_RATIO_MAX = 1.05
 SOURCE_PACKAGES = {
     "181": PROJECT_ROOT
     / "crosspargen_20260718"
@@ -4793,12 +4798,15 @@ def run_counterion_final_validation(
     return audit
 
 
-def _stage_formal_annealing_topology_bundle(
+def _materialize_package_topology_bundle(
     source_topology: Path,
-    workdir: Path,
+    target_topology: Path,
     forcefield_dir: Path,
+    *,
+    audit_path: Path,
+    stage: str,
 ) -> dict[str, Any]:
-    """Materialize the complete local include closure for formal annealing."""
+    """Publish a self-contained topology bundle from package-managed inputs."""
 
     # Historical topologies may still include ``10Q5.ff`` even when the
     # package-qualified force-field directory has another name.  Supply a
@@ -4813,11 +4821,27 @@ def _stage_formal_annealing_topology_bundle(
         )
         return materialize_topology_bundle(
             source_topology,
-            workdir / "topol.top",
+            target_topology,
             resolver_roots=[forcefield_dir.parent, resolver_root],
-            audit_path=workdir / "topology_bundle_staging_audit.json",
-            stage="formal_annealing_topology_bundle_staging",
+            audit_path=audit_path,
+            stage=stage,
         )
+
+
+def _stage_formal_annealing_topology_bundle(
+    source_topology: Path,
+    workdir: Path,
+    forcefield_dir: Path,
+) -> dict[str, Any]:
+    """Materialize the complete local include closure for formal annealing."""
+
+    return _materialize_package_topology_bundle(
+        source_topology,
+        workdir / "topol.top",
+        forcefield_dir,
+        audit_path=workdir / "topology_bundle_staging_audit.json",
+        stage="formal_annealing_topology_bundle_staging",
+    )
 
 
 def run_formal_post_crosslink_annealing(
@@ -6146,14 +6170,20 @@ def run_integrated_annealing_energy_search(
     best_gro = qc_dir / "best_observed_minimum.gro"
     topol = qc_dir / "topol.top"
     shutil.copy2(source_gro, best_gro)
-    shutil.copy2(source_top, topol)
+    final_topology_bundle = _materialize_package_topology_bundle(
+        source_top,
+        topol,
+        _single_forcefield_dir(package_dir),
+        audit_path=qc_dir / "topology_bundle_staging_audit.json",
+        stage="adaptive_annealing_final_topology_bundle_publication",
+    )
     xlink_summary = package_dir / "xlink_balance_summary.csv"
-    if xlink_summary.is_file():
-        shutil.copy2(xlink_summary, qc_dir / xlink_summary.name)
-    try:
-        _ensure_workdir_forcefield_alias(qc_dir, _single_forcefield_dir(package_dir))
-    except FileExistsError:
-        pass
+    if not xlink_summary.is_file():
+        raise FileNotFoundError(
+            "Crosslinked dry2d uniformity QC requires the selector topology "
+            f"summary: {xlink_summary}"
+        )
+    shutil.copy2(xlink_summary, qc_dir / xlink_summary.name)
 
     wrapped_name = "best_observed_minimum_xy_wrapped.gro"
     xy_wrap_audit = _wrap_gro_xy_for_qc(best_gro, qc_dir / wrapped_name)
@@ -6209,8 +6239,7 @@ def run_integrated_annealing_energy_search(
         uniformity_audit_path.name,
         "--overwrite",
     ]
-    if (qc_dir / "xlink_balance_summary.csv").is_file():
-        command.extend(["--xlink-summary", "xlink_balance_summary.csv"])
+    command.extend(["--xlink-summary", "xlink_balance_summary.csv"])
     dry_qc_rc = _run_logged(command, qc_dir, dry_qc_stdout, env=env)
     uniformity_qc = (
         read_json(uniformity_audit_path) if uniformity_audit_path.is_file() else {}
@@ -6269,6 +6298,7 @@ def run_integrated_annealing_energy_search(
         "unwrapped_post_em_structure": str(best_gro),
         "xy_unwrapped_visualization": visualization_audit,
         "final_topology": str(topol),
+        "final_topology_bundle": final_topology_bundle,
         "post_em_xy_wrap": xy_wrap_audit,
         "acceptance": {
             "missing_params": final_bond.get("missing_param_count"),
@@ -6430,19 +6460,9 @@ def run_final_candidate_selection(
     gate_rows: list[dict[str, Any]] = []
     accepted_rows: list[dict[str, Any]] = []
     for row in rows:
-        checks = {
-            "exact_crosslink_count": _float_or_inf(row.get("n_crosslinkers")) == float(crosslinks),
-            "chain_endpoint_cv": _float_or_inf(row.get("chain_endpoint_cv")) <= 1.0e-12,
-            "chain_pair_coverage": _float_or_inf(row.get("chain_pair_coverage")) >= 40.0,
-            "min_partner_degree": _float_or_inf(row.get("min_partner_degree")) >= 7.0,
-            "chain_pair_max": _float_or_inf(row.get("chain_pair_max")) <= 5.0,
-            "xy_crosslink_uniformity": _float_or_inf(row.get("xl_xy5_cv")) <= 0.40,
-            "z_crosslink_uniformity": _float_or_inf(row.get("xl_z10_cv")) <= 0.40,
-            "thickness_cv": _float_or_inf(row.get("thickness_cv")) <= 0.035,
-            "inplane_ratio": (
-                _float_or_inf(row.get("inplane_ratio")) <= INPLANE_RATIO_MAX
-            ),
-        }
+        checks = strict_uniformity_checks(
+            row, expected_crosslinks=crosslinks
+        )
         strict_uniformity_accepted = all(checks.values())
         accepted = bool(post_qc.get("accepted")) and bool(
             checks["exact_crosslink_count"]
@@ -6494,14 +6514,7 @@ def run_final_candidate_selection(
         "hard_gate_pass_count": len(accepted_rows),
         "hard_gates": {
             "exact_crosslink_count": crosslinks,
-            "chain_endpoint_cv_max": 1.0e-12,
-            "chain_pair_coverage_min": 40,
-            "min_partner_degree_min": 7,
-            "chain_pair_max_max": 5,
-            "xl_xy5_cv_max": 0.40,
-            "xl_z10_cv_max": 0.40,
-            "thickness_cv_max": 0.035,
-            "inplane_ratio_max": INPLANE_RATIO_MAX,
+            **STRICT_UNIFORMITY_LIMITS,
             "enforcement": (
                 "report_only_except_exact_crosslink_count_and_post_qc"
                 if uniformity_report_only
@@ -6526,6 +6539,7 @@ def run_final_candidate_selection(
     write_json(package_dir / "candidate_pareto_selection.json", selection)
 
     target_dir = package_dir / "make_membrane_crosslinked"
+    topology_bundle_publication: dict[str, Any] = {}
     if selected:
         target_dir.mkdir(parents=True, exist_ok=True)
         for source, name in (
@@ -6539,16 +6553,24 @@ def run_final_candidate_selection(
                 ),
                 "selected_dry_crosslinked_membrane.gro",
             ),
-            (
-                Path(str(post_qc.get("final_topology", formal_dir / "topol.top"))),
-                "topol.top",
-            ),
             (scores_path, "candidate_scores.tsv"),
             (package_dir / "candidate_hard_gate_scores.csv", "candidate_hard_gate_scores.csv"),
             (package_dir / "candidate_pareto_selection.json", "candidate_pareto_selection.json"),
         ):
             if source.is_file():
                 shutil.copy2(source, target_dir / name)
+        source_topology = Path(
+            str(post_qc.get("final_topology", formal_dir / "topol.top"))
+        ).resolve()
+        if not inspect_topology_bundle(source_topology)["accepted"]:
+            source_topology = (formal_dir / "topol.top").resolve()
+        topology_bundle_publication = _materialize_package_topology_bundle(
+            source_topology,
+            target_dir / "topol.top",
+            _single_forcefield_dir(package_dir),
+            audit_path=target_dir / "topology_bundle_publication_audit.json",
+            stage="dry2d_selected_output_topology_bundle_publication",
+        )
     dry_stage_complete = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_selected_output_package",
@@ -6557,6 +6579,7 @@ def run_final_candidate_selection(
         "target_dir": str(target_dir),
         "selected_candidate": selected.get("label") if selected else None,
         "reason_not_created": None if selected else selection["reason_not_accepted"],
+        "topology_bundle_publication": topology_bundle_publication,
     }
     if selected:
         write_json(target_dir / "dry_stage_complete.json", dry_stage_complete)
@@ -6746,24 +6769,43 @@ def _reuse_completed_candidate(
     if not same_request or not terminal:
         return None
 
+    effective_qc = existing.get("effective_final_post_annealing_qc") or (
+        existing.get("post_annealing_dry_qc", {})
+    )
+    uniformity_qc = effective_qc.get("uniformity_qc", {})
+    if (
+        uniformity_qc.get("implementation_version")
+        != UNIFORMITY_QC_IMPLEMENTATION_VERSION
+    ):
+        return None
+
     existing_report_only = bool(
         existing.get("candidate_final_selection", {}).get(
             "uniformity_report_only", False
         )
     )
-    if existing_report_only != uniformity_report_only:
-        candidate_package = completion_path.parent
+    candidate_package = completion_path.parent
+    selected_topology = candidate_package / "make_membrane_crosslinked" / "topol.top"
+    selected_bundle = (
+        inspect_topology_bundle(selected_topology)
+        if selected_topology.is_file()
+        else {"accepted": False, "includes": []}
+    )
+    selected_bundle_portable = bool(
+        selected_bundle.get("accepted")
+        and not any(
+            row.get("kind") == "external_absolute"
+            for row in selected_bundle.get("includes", [])
+        )
+    )
+    if existing_report_only != uniformity_report_only or not selected_bundle_portable:
         previous_selection = existing.get("candidate_final_selection", {})
         scores_value = previous_selection.get("candidate_scores")
         scores_path = Path(str(scores_value)) if scores_value else None
-        effective_qc = existing.get("effective_final_post_annealing_qc") or (
-            existing.get("post_annealing_dry_qc", {})
-        )
         refreshed_selection, refreshed_output = run_final_candidate_selection(
             candidate_package,
             system=system,
             crosslinks=crosslinks,
-            chains=chains,
             min_successful_candidates=1,
             scores_path_override=scores_path,
             post_qc_override=effective_qc,
@@ -7366,7 +7408,6 @@ def run_one_system(
     if ordinary_mode:
         execute_topology = False
         execute_formal_annealing = False
-        candidate_count = 1
     elif anneal_until_energy_saturated and not execute_formal_annealing:
         raise ValueError(
             "anneal_until_energy_saturated requires execute_formal_annealing"
@@ -8161,10 +8202,10 @@ def run_one_system(
             Path(str(final_topology_value)).resolve() if final_topology_value else None
         )
         published: list[str] = []
+        topology_bundle_publication: dict[str, Any] = {}
         if candidate_final_selection["accepted"]:
             for source_path, name in (
                 (final_structure_path, "selected_periodic_3d_crosslinked_bulk.gro"),
-                (final_topology_path, "topol.top"),
                 (selector_audit_path, "bulk3d_selector_audit.json"),
                 (
                     package_dir
@@ -8188,21 +8229,34 @@ def run_one_system(
                 if source_path is not None and source_path.is_file():
                     shutil.copy2(source_path, production_dir / name)
                     published.append(str(production_dir / name))
-            if final_topology_path is not None:
-                for support in sorted(final_topology_path.parent.glob("*.itp")):
-                    shutil.copy2(support, production_dir / support.name)
-                    published.append(str(production_dir / support.name))
+            if final_topology_path is None or not final_topology_path.is_file():
+                raise RuntimeError(
+                    "accepted_bulk3d_candidate_missing_final_topology_bundle"
+                )
             ff_dir = _single_forcefield_dir(package_dir)
-            ff_target = production_dir / ff_dir.name
-            if not ff_target.exists():
-                shutil.copytree(ff_dir, ff_target, symlinks=True)
-            published.append(str(ff_target))
+            topology_bundle_publication = _materialize_package_topology_bundle(
+                final_topology_path,
+                production_dir / "topol.top",
+                ff_dir,
+                audit_path=(
+                    production_dir / "topology_bundle_publication_audit.json"
+                ),
+                stage="bulk3d_selected_output_topology_bundle_publication",
+            )
+            published.extend(
+                str(row["target"])
+                for row in topology_bundle_publication.get("copied_files", [])
+            )
+            candidate_final_selection["topology_bundle_publication"] = (
+                topology_bundle_publication
+            )
         dry_stage_complete = {
             "created_at": utc_timestamp(),
             "phase": "periodic_3d_bulk_stage_complete",
             "accepted": bool(candidate_final_selection["accepted"]),
             "output_dir": str(production_dir),
             "published_files": published,
+            "topology_bundle_publication": topology_bundle_publication,
         }
         write_json(package_dir / "bulk3d_final_candidate_selection.json", candidate_final_selection)
         write_json(production_dir / "bulk3d_stage_complete.json", dry_stage_complete)
@@ -8213,9 +8267,9 @@ def run_one_system(
             crosslinks=crosslinks,
             min_successful_candidates=min_successful_candidates,
             scores_path_override=scores_path_override,
-        post_qc_override=effective_post_qc,
-        selection_source=selection_source,
-        uniformity_report_only=uniformity_report_only,
+            post_qc_override=effective_post_qc,
+            selection_source=selection_source,
+            uniformity_report_only=uniformity_report_only,
         )
     required_gate_status = {
         "execute_topology_and_missing_specbond_parameter_checks": bool(

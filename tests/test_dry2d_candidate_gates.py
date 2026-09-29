@@ -11,6 +11,17 @@ from crosspargen.dry2d_integrated import (
 def _write_candidate(package_dir: Path, inplane_ratio: float) -> None:
     formal_dir = package_dir / "formal_annealing"
     formal_dir.mkdir(parents=True, exist_ok=True)
+    (formal_dir / "formal_post_em_xy_wrapped.gro").write_text(
+        "selected fixture\n", encoding="ascii"
+    )
+    (formal_dir / "topol.top").write_text(
+        "[ system ]\nselected fixture\n", encoding="ascii"
+    )
+    forcefield = package_dir / "generated_forcefield" / "TEST.ff"
+    forcefield.mkdir(parents=True, exist_ok=True)
+    (forcefield / "forcefield.itp").write_text(
+        "[ defaults ]\n1 3 yes 0.5 0.5\n", encoding="ascii"
+    )
     fields = [
         "label",
         "n_crosslinkers",
@@ -100,6 +111,11 @@ def test_final_selection_can_package_best_observed_energy_structure(
     tmp_path: Path,
 ) -> None:
     _write_candidate(tmp_path, 1.04)
+    forcefield = tmp_path / "generated_forcefield" / "TEST.ff"
+    forcefield.mkdir(parents=True, exist_ok=True)
+    (forcefield / "forcefield.itp").write_text(
+        "[ defaults ]\n1 3 yes 0.5 0.5\n", encoding="ascii"
+    )
     formal_scores = tmp_path / "formal_annealing" / "post_annealing_candidate_scores.tsv"
     adaptive_dir = tmp_path / "annealing_energy_search" / "best_observed_final_qc"
     adaptive_dir.mkdir(parents=True)
@@ -108,7 +124,10 @@ def test_final_selection_can_package_best_observed_energy_structure(
     best_structure = adaptive_dir / "best_observed_minimum_xy_wrapped.gro"
     best_topology = adaptive_dir / "topol.top"
     best_structure.write_text("best-observed\n", encoding="utf-8")
-    best_topology.write_text("best-topology\n", encoding="utf-8")
+    (adaptive_dir / "support.itp").write_text("; support\n", encoding="ascii")
+    best_topology.write_text(
+        '#include "support.itp"\nbest-topology\n', encoding="utf-8"
+    )
     post_qc = {
         "accepted": True,
         "final_structure": str(best_structure),
@@ -134,4 +153,8 @@ def test_final_selection_can_package_best_observed_energy_structure(
     assert (target / "selected_dry_crosslinked_membrane.gro").read_text(
         encoding="utf-8"
     ) == "best-observed\n"
-    assert (target / "topol.top").read_text(encoding="utf-8") == "best-topology\n"
+    assert (target / "topol.top").read_text(encoding="utf-8") == (
+        '#include "support.itp"\nbest-topology\n'
+    )
+    assert (target / "support.itp").is_file()
+    assert complete["topology_bundle_publication"]["portable_without_resolver_roots"]

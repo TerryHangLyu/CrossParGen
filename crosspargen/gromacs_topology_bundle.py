@@ -284,19 +284,59 @@ def materialize_topology_bundle(
             f"unsafe={len(source['unsafe_include_paths'])}"
         )
     target_root = target_topology.parent
+    roots = [Path(path).resolve() for path in resolver_roots]
+
+    def portable_relative(row: dict[str, Any]) -> Path | None:
+        relative_value = row.get("relative_path")
+        if relative_value:
+            return Path(str(relative_value))
+        source_path = Path(str(row["source"])).resolve()
+        candidates: list[Path] = []
+        for resolver in roots:
+            try:
+                candidates.append(source_path.relative_to(resolver))
+            except ValueError:
+                continue
+        if not candidates:
+            return None
+        return min(candidates, key=lambda path: (len(path.parts), str(path)))
+
+    source_to_relative: dict[Path, Path] = {
+        source_topology: Path(target_topology.name)
+    }
+    unportable_external: list[dict[str, Any]] = []
+    for row in source["files"]:
+        source_path = Path(str(row["source"])).resolve()
+        if source_path == source_topology:
+            continue
+        relative = portable_relative(row)
+        if relative is None:
+            if row.get("kind") in {"external_absolute", "external_dependency"}:
+                unportable_external.append(row)
+            continue
+        previous = source_to_relative.get(source_path)
+        if previous is not None and previous != relative:
+            raise RuntimeError(
+                "ambiguous_gromacs_topology_bundle_target: "
+                f"{source_path} -> {previous} or {relative}"
+            )
+        source_to_relative[source_path] = relative
+    if unportable_external:
+        raise RuntimeError(
+            "unportable_absolute_gromacs_topology_include: provide a managed "
+            "resolver root containing every absolute dependency; unresolved="
+            + ",".join(str(row["source"]) for row in unportable_external)
+        )
+
     copied: list[dict[str, Any]] = []
     for row in source["files"]:
-        relative_value = row.get("relative_path")
-        if row.get("kind") not in {"topology_root", "local_relative"}:
+        source_path = Path(str(row["source"])).resolve()
+        relative = source_to_relative.get(source_path)
+        if relative is None:
             continue
-        if not relative_value:
-            continue
-        relative = Path(str(relative_value))
-        if row["kind"] == "topology_root":
-            relative = Path(target_topology.name)
         target = target_root / relative
         _prepare_regular_target(target, target_root)
-        shutil.copy2(Path(str(row["source"])), target, follow_symlinks=True)
+        shutil.copy2(source_path, target, follow_symlinks=True)
         copied.append(
             {
                 "source": row["source"],
@@ -306,8 +346,51 @@ def materialize_topology_bundle(
                 "target_is_symlink": target.is_symlink(),
             }
         )
+
+    rewritten_absolute_includes: list[dict[str, Any]] = []
+    for source_path, relative in source_to_relative.items():
+        target = target_root / relative
+        if not target.is_file():
+            continue
+        lines = target.read_text(encoding="utf-8", errors="ignore").splitlines(True)
+        changed = False
+        rewritten: list[str] = []
+        for line_number, raw in enumerate(lines, start=1):
+            match = _INCLUDE_RE.match(raw)
+            if not match or not Path(match.group(1)).is_absolute():
+                rewritten.append(raw)
+                continue
+            dependency = Path(match.group(1)).resolve()
+            dependency_relative = source_to_relative.get(dependency)
+            if dependency_relative is None:
+                raise RuntimeError(
+                    "unportable_absolute_gromacs_topology_include: "
+                    f"{source_path}:{line_number}: {dependency}"
+                )
+            replacement = os.path.relpath(
+                target_root / dependency_relative,
+                start=target.parent,
+            )
+            rewritten.append(
+                raw[: match.start(1)]
+                + Path(replacement).as_posix()
+                + raw[match.end(1) :]
+            )
+            rewritten_absolute_includes.append(
+                {
+                    "source_file": str(source_path),
+                    "target_file": str(target),
+                    "line_number": line_number,
+                    "original_include": match.group(1),
+                    "portable_include": Path(replacement).as_posix(),
+                }
+            )
+            changed = True
+        if changed:
+            target.write_text("".join(rewritten), encoding="utf-8")
+
     target = inspect_topology_bundle(
-        target_topology, resolver_roots=resolver_roots
+        target_topology
     )
     audit = {
         "created_at": utc_timestamp(),
@@ -319,6 +402,8 @@ def materialize_topology_bundle(
         "source_bundle": source,
         "target_bundle": target,
         "copied_files": copied,
+        "rewritten_absolute_includes": rewritten_absolute_includes,
+        "portable_without_resolver_roots": bool(target["accepted"]),
         "all_targets_regular_files": all(
             not Path(row["target"]).is_symlink() for row in copied
         ),

@@ -535,6 +535,11 @@ def test_generic_candidate_set_reuses_terminal_candidate_audit(
 def test_single_candidate_entry_reuses_terminal_completion(tmp_path: Path) -> None:
     package = tmp_path / "run" / "package"
     package.mkdir(parents=True)
+    selected = package / "make_membrane_crosslinked"
+    selected.mkdir()
+    (selected / "topol.top").write_text(
+        "[ system ]\nportable completed candidate\n", encoding="ascii"
+    )
     completed = {
         "system": "TEST",
         "candidate_index": 0,
@@ -549,6 +554,13 @@ def test_single_candidate_entry_reuses_terminal_completion(tmp_path: Path) -> No
             "executed": True,
             "accepted": True,
             "uniformity_report_only": True,
+        },
+        "effective_final_post_annealing_qc": {
+            "uniformity_qc": {
+                "implementation_version": (
+                    dry2d.UNIFORMITY_QC_IMPLEMENTATION_VERSION
+                )
+            }
         },
         "remaining_required_gates": [],
     }
