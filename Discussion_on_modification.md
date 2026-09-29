@@ -13159,3 +13159,26 @@ doctor 和 GROMACS CUDA 检查）运行 1 秒，v007 运行 2 秒，当前负载
 任务同时启动会形成 NFS 突发流量。正式长任务的建议是保持现有本地 scratch staging，四套
 任务错开约 30 至 60 秒提交，并避免把不需要续跑的大历史轨迹放入 job directory；不能为了
 减少 staging 而直接在共享 NFS 上执行高频轨迹写入。
+
+用户随后指出上述性能结论仍需收紧：工作目录位于 scratch 并不等于运行时完全脱离 NFS。
+当前 bundle batch 脚本先从 `/store/.../server-releases/13bd89e/runtime` 激活 main、QM 和
+LAMMPS 环境，再把 job directory 同步到本地 scratch；因此 Python 解释器、`.py` 模块、
+`.so` 动态库、GROMACS/LAMMPS 可执行文件以及 bundle `app/` 代码仍从 NFS 初次加载。
+Python import 的大量 `stat/open/read` 小文件操作、每个新子进程的动态库解析以及多个作业
+并发冷启动都可能受到 NFS metadata latency 影响。此前 v006/v007 的 1–2 秒 smoke 只能
+证明当时页缓存和 NFS 负载下启动正常，不能作为正式冷缓存或多任务并发性能上界。
+
+更准确的分层判断是：位于本地 scratch 的 GROMACS `mdrun`/LAMMPS 主循环及轨迹、坐标、
+checkpoint 高频 I/O 基本不受 NFS 影响；作业开始/结束的 job staging 明确受 NFS 影响；
+运行期间每次从 `/store` 启动 Python/GROMACS/LAMMPS 或延迟导入新模块也会周期性触发 NFS，
+通常远小于长时间 MD kernel，但在大量短阶段、候选循环或并发启动时可能可见。共享安装耗时
+约 19 分钟本身也说明“小文件写入 NFS”代价很高，不能据短 smoke 将其忽略。
+
+若以性能确定性为目标，后续可增加按 release 隔离的节点本地 runtime cache，例如
+`/scratch/$USER/.crosspargen-runtime-cache/13bd89e`：从 `/store` 顺序读取已校验的单个环境
+归档，在本地临时目录解压并运行 `conda-unpack`，同时缓存 bundle `app/`，验证 archive/
+manifest SHA256 后原子 rename，最后写 completed marker。使用 `flock` 保证同一节点多个
+作业只部署一次；后续作业通过现有 `CROSSPARGEN_BUNDLE_RUNTIME` 及新增的 app-root override
+全部从本地 cache 运行。未完成目录不得复用，cache 不应被每个 job 的退出 trap 删除。
+这一设计会把首次部署后的 Python、动态库、GROMACS 和 LAMMPS 加载也移出 NFS，但需要
+额外节点 scratch 容量和缓存清理策略。该优化在用户确认前不修改已验收的 `13bd89e` bundle。
