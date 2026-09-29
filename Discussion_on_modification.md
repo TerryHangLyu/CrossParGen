@@ -13810,3 +13810,44 @@ first-dry 相对路径消费，共 `25 passed`。本轮尚未发布新 bundle；
 
 扩大回归覆盖 PolyConf、first-dry、adaptive CLI 和 Slurm 后为 `72 passed`；最终完整测试为
 `587 passed, 8 skipped`。`compileall`、生成脚本的 `bash -n` 和 `git diff --check` 均通过。
+
+用户进一步用 GROMACS 举例明确架构边界：GROMACS 本身没有要求用户选择服务器存储架构的
+选项，`/store` 到临时目录的暂存与回传完全由 Slurm 脚本处理；CrossParGen 也应遵循同样原则。
+用户还要求在当前 bundle 问题完成后，继续审视主程序是否存在类似把内部状态暴露为用户选择的
+累赘接口，但不在当前生产修复中无边界扩张改动范围。
+
+统一工作区和 package-relative 装箱路径提交为
+`00e47b0fe2cfd9352c47bc6a5002f8b995751325`（`Unify Slurm workspaces and portable resume
+paths`）并推送 GitHub。由 clean commit 生成的 bundle 为
+`dist/crosspargen-slurm-bundle-00e47b0.tar`，大小 `2,551,101,440` 字节，SHA256
+`3fedd8044077fbf95156600a56f81c806feb6e1a08beb38ad3ed7c70d238ec83`；manifest 记录
+`tracked_worktree_dirty=false`。不可变 release 位于
+`dist/server-releases/00e47b0/crosspargen-slurm-bundle`，八套 80/100 提交脚本均切换到该目录，
+旧 release 未覆盖。
+
+最小 Slurm 验证作业 `2010401` 在 v006 用 8 CPU、1 GPU 于 59 秒完成，两个 strict doctor
+通过，8 个 MPI rank 分别绑定 CPU `0,2,4,6,8,10,12,14`，结果成功回传，唯一私有工作区
+`/scratch/terry/CrossParGen-2010401.gX4006` 随后删除。工作区审计明确记录
+`transactional_private_workspace_v1`、工作区根来源和 `rsync_then_remove_workspace`。
+
+随后 system091/80 续跑作业 `2010402` 在 12 分 09 秒后退出并安全回传。真实日志确认此前
+系统命名 force field 修复生效：`bond_length_param_qc.py` 正常解析
+`PYRIDINE_091_LIGPARGEN_FULL.ff`，`missing_params=0`，不再发生 `10Q5.ff` FileNotFoundError。
+程序复用原 20 万步 formal precleanup 输出，从现有 `make_dry_soft_min_z_centered.gro` 继续局部
+几何修复；本轮小型 InterMol/LAMMPS 将键长 fail 从 157 降为 0、最大偏差降至 `0.049480 Å`，
+穿环为 0。
+
+新失败发生在事务性几何检查点写入：旧实现只复制顶层 `topol.top` 到 iteration 目录，未复制
+其相对 include closure，解析 `[ molecules ]` 时因此找不到 `Other_chain_A` 的
+`[ moleculetype ]`。修复将 checkpoint contract 升级为 v3，复用统一
+`materialize_topology_bundle()` 发布顶层 topology、`.itp`、`.ff` 和递归依赖，记录完整 bundle
+SHA256，并在恢复时验证 include closure、顶层哈希、bundle 哈希、LAMMPS 语义哈希和 bond graph。
+同时 `input.gro`、`output.gro`、`topology.top` 和 latest checkpoint 指针均改存 iteration-relative
+路径，读取时绑定 iteration 根并拒绝路径穿越；函数返回值解析为当前绝对路径以保持调用者兼容。
+损坏或缺 include 的检查点 fail closed 为不可复用，不再抛出未分类解析异常。
+
+新增真实 include-closure 回归证明 checkpoint 会携带 `chain.itp`，跨目录读取路径正确，删除
+依赖后检查点失效。针对性结果 `46 passed, 1 skipped`，完整结果
+`588 passed, 8 skipped`；compileall 和 `git diff --check` 通过。作业 `2010402` 在 completed audit
+原子写入前退出，因此其本轮局部修复属于未完成 iteration；下一版本允许只重做该局部轮次，
+仍不得退回已完成的 20 万步 formal precleanup。

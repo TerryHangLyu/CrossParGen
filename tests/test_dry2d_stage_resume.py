@@ -126,6 +126,60 @@ def test_completed_checkpoint_rejects_mutated_topology_copy(
     assert completed_geometry_checkpoints(root) == []
 
 
+def test_geometry_checkpoint_publishes_portable_topology_include_closure(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "geometry_repair"
+    source = tmp_path / "source"
+    source.mkdir()
+    input_gro = source / "input.gro"
+    output_gro = source / "output.gro"
+    topology = source / "topol.top"
+    molecule = source / "chain.itp"
+    input_gro.write_text("input\n0\n1 1 10\n", encoding="ascii")
+    output_gro.write_text("output\n0\n1 1 10\n", encoding="ascii")
+    molecule.write_text(
+        "[ moleculetype ]\nPOL 3\n[ atoms ]\n"
+        "1 C 1 POL C1 1 0 12\n"
+        "2 C 1 POL C2 2 0 12\n"
+        "[ bonds ]\n1 2 1\n",
+        encoding="ascii",
+    )
+    topology.write_text(
+        '#include "chain.itp"\n[ system ]\ntest\n[ molecules ]\nPOL 1\n',
+        encoding="ascii",
+    )
+
+    checkpoint = write_geometry_checkpoint(
+        root,
+        iteration=0,
+        input_gro=input_gro,
+        output_gro=output_gro,
+        topology=topology,
+        qc={"accepted": True},
+        accepted=True,
+        kind="geometry_repair_round",
+        physical_context={"wall_model": "same"},
+        runtime_resources={"lammps_ranks": 8},
+        previous_checkpoint_id=None,
+    )
+
+    iteration = root / "iteration_000"
+    persisted = json.loads(
+        (iteration / "completed_audit.json").read_text(encoding="utf-8")
+    )
+    assert persisted["output_gro"] == "output.gro"
+    assert persisted["topology"] == "topology.top"
+    assert (iteration / "chain.itp").is_file()
+    assert Path(checkpoint["topology"]) == iteration / "topology.top"
+    completed = completed_geometry_checkpoints(root)
+    assert len(completed) == 1
+    assert Path(completed[0]["output_gro"]) == iteration / "output.gro"
+
+    (iteration / "chain.itp").unlink()
+    assert completed_geometry_checkpoints(root) == []
+
+
 def test_lammps_hash_includes_ion_parameters_but_covalent_comparison_does_not(
     tmp_path: Path,
 ) -> None:

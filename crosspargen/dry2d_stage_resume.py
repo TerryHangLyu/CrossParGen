@@ -16,11 +16,15 @@ from .gromacs_wall import (
     GROMACS_WALL_OVERLAY_FILENAME,
     LEGACY_GROMACS_WALL_OVERLAY_FILENAMES,
 )
+from .gromacs_topology_bundle import (
+    inspect_topology_bundle,
+    materialize_topology_bundle,
+)
 from .topology import parse_gromacs_system_topology
 
 
 STAGE_RESUME_CONTRACT_VERSION = "crosspargen_stage_resume_contract_v2"
-GEOMETRY_REPAIR_CHECKPOINT_VERSION = "crosspargen_geometry_repair_checkpoint_v2"
+GEOMETRY_REPAIR_CHECKPOINT_VERSION = "crosspargen_geometry_repair_checkpoint_v3"
 COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v3"
 COUNTERION_CLEARANCE_ATTEMPTS_NM = (0.35, 0.30, 0.10, 0.001)
 COUNTERION_BASE_SEED = 5821
@@ -678,6 +682,30 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _resolve_checkpoint_path(directory: Path, value: str | Path) -> Path:
+    path = Path(value)
+    if path.is_absolute():
+        return path.resolve()
+    root = directory.resolve()
+    resolved = (root / path).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"Geometry checkpoint path escapes iteration root: {value}")
+    return resolved
+
+
+def _resolved_checkpoint_audit(
+    directory: Path, audit: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        **audit,
+        **{
+            key: str(_resolve_checkpoint_path(directory, audit[key]))
+            for key in ("input_gro", "output_gro", "topology")
+            if audit.get(key)
+        },
+    }
+
+
 def completed_geometry_checkpoints(root: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if not root.is_dir():
@@ -687,9 +715,17 @@ def completed_geometry_checkpoints(root: Path) -> list[dict[str, Any]]:
         if not audit_path.is_file():
             continue
         audit = read_json(audit_path)
-        output = Path(str(audit.get("output_gro") or ""))
-        topology = Path(str(audit.get("topology") or ""))
-        topology_graph = gromacs_bond_graph_identity(topology)
+        output = _resolve_checkpoint_path(directory, audit.get("output_gro") or "")
+        topology = _resolve_checkpoint_path(directory, audit.get("topology") or "")
+        topology_bundle = inspect_topology_bundle(topology)
+        try:
+            topology_graph = (
+                gromacs_bond_graph_identity(topology)
+                if topology_bundle.get("accepted")
+                else None
+            )
+        except (OSError, RuntimeError, ValueError):
+            topology_graph = None
         recorded_graph = audit.get("topology_bond_graph")
         if (
             audit.get("version") == GEOMETRY_REPAIR_CHECKPOINT_VERSION
@@ -698,6 +734,9 @@ def completed_geometry_checkpoints(root: Path) -> list[dict[str, Any]]:
             and audit.get("output_gro_sha256") == sha256_file(output)
             and topology.is_file()
             and audit.get("topology_sha256") == sha256_file(topology)
+            and topology_bundle.get("accepted")
+            and audit.get("topology_bundle_sha256")
+            == topology_bundle.get("bundle_sha256")
             and audit.get("lammps_topology_semantic_sha256")
             == lammps_topology_semantic_sha256(topology)
             and isinstance(recorded_graph, dict)
@@ -708,7 +747,7 @@ def completed_geometry_checkpoints(root: Path) -> list[dict[str, Any]]:
             and recorded_graph.get("bond_graph_sha256")
             == (topology_graph or {}).get("bond_graph_sha256")
         ):
-            rows.append(audit)
+            rows.append(_resolved_checkpoint_audit(directory, audit))
     return rows
 
 
@@ -733,7 +772,12 @@ def write_geometry_checkpoint(
     topology_copy = directory / "topology.top"
     input_copy.write_bytes(input_gro.read_bytes())
     output_copy.write_bytes(output_gro.read_bytes())
-    topology_copy.write_bytes(topology.read_bytes())
+    topology_bundle = materialize_topology_bundle(
+        topology,
+        topology_copy,
+        audit_path=directory / "topology_bundle_audit.json",
+        stage="geometry_repair_checkpoint_topology_bundle",
+    )
     topology_graph = gromacs_bond_graph_identity(topology_copy) or {
         "source": str(topology_copy),
         "atom_count": None,
@@ -747,6 +791,7 @@ def write_geometry_checkpoint(
             "input": sha256_file(input_copy),
             "output": sha256_file(output_copy),
             "topology": lammps_topology_semantic_sha256(topology_copy),
+            "topology_bundle": topology_bundle["target_bundle"]["bundle_sha256"],
             "physical_context": physical_context,
             "previous": previous_checkpoint_id,
         }
@@ -759,12 +804,16 @@ def write_geometry_checkpoint(
         "previous_checkpoint_id": previous_checkpoint_id,
         "iteration": iteration,
         "kind": kind,
-        "input_gro": str(input_copy),
+        "input_gro": input_copy.name,
         "input_gro_sha256": sha256_file(input_copy),
-        "output_gro": str(output_copy),
+        "output_gro": output_copy.name,
         "output_gro_sha256": sha256_file(output_copy),
-        "topology": str(topology_copy),
+        "topology": topology_copy.name,
         "topology_sha256": sha256_file(topology_copy),
+        "topology_bundle_sha256": topology_bundle["target_bundle"][
+            "bundle_sha256"
+        ],
+        "topology_bundle_policy_version": topology_bundle["policy_version"],
         "lammps_topology_semantic_sha256": lammps_topology_semantic_sha256(
             topology_copy
         ),
@@ -783,7 +832,9 @@ def write_geometry_checkpoint(
             "version": GEOMETRY_REPAIR_CHECKPOINT_VERSION,
             "checkpoint_id": checkpoint_id,
             "iteration": iteration,
-            "completed_audit": str(directory / "completed_audit.json"),
+            "completed_audit": str(
+                (directory / "completed_audit.json").relative_to(root)
+            ),
         },
     )
-    return audit
+    return _resolved_checkpoint_audit(directory, audit)
