@@ -12910,3 +12910,19 @@ commit、短 commit 和 tracked-worktree dirty 状态，避免版本身份只存
 缓存，抽查的 `slurm_bundle.py` 与当前源码哈希一致。旧服务器 bundle 尚未删除，新归档
 尚未在服务器路径解包；下一状态是服务器侧安装、login-node auto doctor 和 compute-node
 GPU doctor/smoke 验证。首次缺陷候选明确标记为不可部署。
+
+## 2026-09-29: 非共享挂载服务器的源码更新与 bundle 传输边界
+
+用户确认还需要更新另一台与开发服务器没有共享挂载关系的服务器。部署结论是必须区分
+源码更新和 Slurm bundle 部署：该服务器现有 `/home/hlyu/CrossParGen` 是 editable
+installation，可通过 `git pull --ff-only` 更新源码，并在 `crosspargen-gpu` 环境中再次
+执行 `python -m pip install -e .`，以同步包元数据和入口点；随后必须核对 Git commit、
+editable project location，并运行 strict doctor。这个操作不会取得 `dist/` 下的 Slurm
+bundle，因为约 2.4 GB 的归档是被 Git 忽略的部署产物，没有上传到 GitHub。
+
+如果非共享服务器也需要新的 Slurm bundle，必须从开发服务器使用 `rsync` 或 `scp`
+单独传输 `crosspargen-slurm-bundle-504a7c7.tar` 及其 `.sha256` 文件，在目标服务器校验
+SHA256 后再解包和运行 `install_on_server.sh`。不得传输或部署已经标记为
+`INVALID_DO_NOT_DEPLOY` 的 `8f46681` 候选。旧环境和旧 bundle 应保留到新版本 strict
+doctor 与计算节点 smoke job 均通过后再决定是否移除。目前状态：更新/传输命令已明确，
+非共享服务器上的实际执行和验证仍待用户完成。
