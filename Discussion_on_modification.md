@@ -13143,3 +13143,19 @@ submission wrapper 必须继续传入 `CROSSPARGEN_COMPUTE_JOB_DIR` 并使用 `s
 GROMACS GPU 路径已实测；v005/v008 无需重新安装，但应在 GPU 空闲后运行同一短 GPU
 doctor smoke，才能把其 GPU 路径提升为已验证状态。LAMMPS 仍应使用 `auto`，在 GPU
 架构不满足其独立安全门槛时回退到已验证的多 rank CPU 路径。
+
+用户进一步询问共享 NFS 上的 bundle 是否会降低正式计算速度。当前设计有意把只读程序、
+Python 包和共享库保留在 `/store`，但在 batch 开始时将每个独立 job directory 同步到节点
+本地 `/scratch/$USER`，随后在 scratch 上读写坐标、拓扑、轨迹、checkpoint、日志和临时
+文件；退出时再增量 rsync 回 `/store`。因此 NFS 主要承担一次性的 executable/library
+加载和作业开始/结束同步，不位于 GROMACS GPU kernel、LAMMPS CPU ranks 或 Python 内存
+算法的主计算路径。Linux 页缓存也会复用同一节点已经读取的只读库。
+
+实际 Slurm accounting 显示 v006 的完整 GPU capability smoke（bundle activation、包导入、
+doctor 和 GROMACS CUDA 检查）运行 1 秒，v007 运行 2 秒，当前负载下未观察到有意义的运行时
+加载瓶颈。把约数 GB 的整个 relocatable runtime 在每个作业开始时再次复制到 scratch 反而
+会增加 NFS 流量、启动时间和失败面，因此不采用这种方案。需要关注的性能边界是大 run-dir
+的 staging：首次运行或含大量旧轨迹的恢复目录可能在开始和退出时额外消耗数分钟，且多个
+任务同时启动会形成 NFS 突发流量。正式长任务的建议是保持现有本地 scratch staging，四套
+任务错开约 30 至 60 秒提交，并避免把不需要续跑的大历史轨迹放入 job directory；不能为了
+减少 staging 而直接在共享 NFS 上执行高频轨迹写入。
