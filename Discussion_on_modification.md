@@ -13046,3 +13046,22 @@ LAMMPS 三个内嵌归档 SHA256 全部 `OK`；由于直接向 NFS `/store` 展�
 `success=True`、`failures=0`、`warnings=0`，安装 stderr 为空。当前状态：bundle 服务器
 安装门槛已通过；下一步是固定 `w000`、申请 1 GPU 与 12 个物理 CPU 的计算节点 smoke，
 smoke 通过后才能建立正式体系作业。
+
+固定 `w000` 的计算节点 smoke 作业 `2009999` 已产生结果，但在约 3 秒后以
+`ExitCode=2:0` 退出。Slurm 资源分配本身符合要求：节点为 `w000`，申请 1 GPU、每任务
+12 个物理 CPU、32 GiB 内存并启用 exclusive；作业先生成的 `auto-dry2d` doctor 审计也
+已经证明 GPU 可见（token `0`）、GROMACS 为 CUDA build，且基础运行时完整。因此这不是
+CUDA、GROMACS、LAMMPS CPU fallback 或 bundle 安装失败。
+
+直接根因是 doctor 实现已经注册 `gromacs-gpu-dry2d`，但 `crosspargen doctor` 的 argparse
+`choices` 仍维护一份旧的硬编码列表，遗漏了该 profile。smoke 的第二次 doctor 因而在进入
+能力检查前即以参数错误退出。该注册逻辑现改为直接读取唯一的
+`doctor.PROFILE_REQUIREMENTS`，并增加真实 parser 回归测试，防止实现与 CLI 再次漂移。
+
+排查同时确认一个独立的 Slurm 日志生命周期缺陷。旧模板把 `%x_%j.out/.err` 放在持久 job
+目录根部，而该目录会整体复制到 scratch，并在退出 trap 中 rsync 回原目录；rsync 可能在
+Slurm 仍持有日志文件描述符时替换其路径，导致用户看到的日志停在同步前，掩盖真正的参数
+错误及后续同步消息。新模板将 stdout/stderr 固定在持久目录的 `slurm_logs/`，submission
+wrapper 在 `sbatch` 前创建该目录，且两个方向的 rsync 都明确排除它。针对性 doctor/bundle
+测试为 `20 passed`。现有 `7e80066` 部署不能作为正式制膜版本；需在完整回归通过后生成、
+安装新的不可变 bundle，并重新执行同一计算节点 smoke。smoke 通过前仍不得启动正式制膜。

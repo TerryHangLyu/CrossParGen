@@ -261,9 +261,11 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert "#SBATCH --threads-per-core=1" in script
     assert "#SBATCH --gres=gpu:1" in script
     assert "#SBATCH --signal=B:USR1@300" in script
+    assert "#SBATCH --output=slurm_logs/%x_%j.out" in script
+    assert "#SBATCH --error=slurm_logs/%x_%j.err" in script
     assert "CROSSPARGEN_SCRATCH_ROOT:-/scratch/${USER}" in script
-    assert 'rsync -a --partial "$persistent_job_dir/" "$scratch_work/"' in script
-    assert 'rsync -a --partial "$scratch_work/" "$persistent_job_dir/"' in script
+    assert 'rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"' in script
+    assert 'rsync -a --partial --exclude=/slurm_logs/ "$scratch_work/" "$persistent_job_dir/"' in script
     assert "trap sync_back EXIT" in script
     assert 'CROSSPARGEN_GPU_DOCTOR_PROFILE:-gromacs-gpu-dry2d' in script
     assert '--profile "$gpu_doctor_profile"' in script
@@ -272,6 +274,7 @@ def test_slurm_template_stages_work_on_node_local_scratch() -> None:
     assert 'persistent_job_dir="${2:-${CROSSPARGEN_JOB_DIR:-${SLURM_SUBMIT_DIR:-}}}"' in script
     assert "BASH_SOURCE[0]" not in script
     wrapper = _submission_wrapper()
+    assert 'mkdir -p "$job_dir/slurm_logs"' in wrapper
     assert 'compute_bundle_root="${CROSSPARGEN_COMPUTE_BUNDLE_ROOT:-$bundle_root}"' in wrapper
     assert 'compute_job_dir="${CROSSPARGEN_COMPUTE_JOB_DIR:-$job_dir}"' in wrapper
     assert '--chdir="$compute_job_dir"' in wrapper

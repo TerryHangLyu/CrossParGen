@@ -96,6 +96,9 @@ The generated template requests one GPU and eight physical CPU threads. It
 copies the persistent job directory to a unique `/scratch/$USER` directory,
 runs CrossParGen there, and synchronizes all outputs back with `rsync` on normal
 completion, command failure, `TERM`, or Slurm's five-minute `USR1` warning.
+Slurm stdout and stderr remain in the persistent job directory under
+`slurm_logs/`; that directory is excluded from both staging and synchronization
+so an exit-time `rsync` cannot replace a log file that Slurm is still writing.
 The large read-only CrossParGen environments remain on `/store`; only the frequently
 updated scientific working files use the node-local SSD.
 

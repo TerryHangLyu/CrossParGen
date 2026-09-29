@@ -57,7 +57,7 @@ from .dry2d_integrated import (
     run_one_system as run_one_dry2d_system,
     run_systems as run_dry2d_integrated_systems,
 )
-from .doctor import write_doctor_report
+from .doctor import PROFILE_REQUIREMENTS, write_doctor_report
 from .external_tools import resolve_md_runtime
 from .gromacs_bootstrap import run_gromacs_bootstrap
 from .slurm_bundle import create_slurm_bundle
@@ -3351,7 +3351,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor.add_argument(
         "--profile",
-        choices=("core", "typing", "resp", "dry2d", "gpu-dry2d", "auto-dry2d", "full"),
+        choices=tuple(PROFILE_REQUIREMENTS),
         default="full",
     )
     doctor.add_argument("--out", default="crosspargen_doctor.json")

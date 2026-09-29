@@ -3,6 +3,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from crosspargen import doctor
+from crosspargen.cli import build_parser
+
+
+def test_gromacs_gpu_profile_is_registered_with_cli() -> None:
+    args = build_parser().parse_args(["doctor", "--profile", "gromacs-gpu-dry2d"])
+
+    assert args.profile == "gromacs-gpu-dry2d"
 
 
 def test_core_profile_reports_required_packages(monkeypatch) -> None:

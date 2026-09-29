@@ -318,8 +318,8 @@ def _slurm_script() -> str:
 #SBATCH --mem=32G
 #SBATCH --time=3-00:00:00
 #SBATCH --signal=B:USR1@300
-#SBATCH --output=%x_%j.out
-#SBATCH --error=%x_%j.err
+#SBATCH --output=slurm_logs/%x_%j.out
+#SBATCH --error=slurm_logs/%x_%j.err
 
 set -euo pipefail
 
@@ -380,7 +380,7 @@ mkdir -p "$scratch_work"
 
 echo "CrossParGen: persistent job directory: $persistent_job_dir"
 echo "CrossParGen: node-local scratch directory: $scratch_root"
-rsync -a --partial "$persistent_job_dir/" "$scratch_work/"
+rsync -a --partial --exclude=/slurm_logs/ "$persistent_job_dir/" "$scratch_work/"
 
 export CROSSPARGEN_PERSISTENT_JOB_DIR="$persistent_job_dir"
 export CROSSPARGEN_SCRATCH_JOB_DIR="$scratch_work"
@@ -391,7 +391,7 @@ sync_back() {
   local status="$?"
   trap - EXIT INT TERM USR1
   echo "CrossParGen: synchronizing scratch results back to $persistent_job_dir"
-  if ! rsync -a --partial "$scratch_work/" "$persistent_job_dir/"; then
+  if ! rsync -a --partial --exclude=/slurm_logs/ "$scratch_work/" "$persistent_job_dir/"; then
     echo "CrossParGen: result synchronization failed; retained scratch at $scratch_root" >&2
     [[ "$status" -eq 0 ]] && status=74
     exit "$status"
@@ -467,6 +467,7 @@ if [[ ! -f "$job_dir/job_command.sh" ]]; then
   echo "CrossParGen: missing job command file: $job_dir/job_command.sh" >&2
   exit 2
 fi
+mkdir -p "$job_dir/slurm_logs"
 
 compute_bundle_root="${CROSSPARGEN_COMPUTE_BUNDLE_ROOT:-$bundle_root}"
 compute_job_dir="${CROSSPARGEN_COMPUTE_JOB_DIR:-$job_dir}"
@@ -525,7 +526,10 @@ crosspargen doctor --profile auto-dry2d --require-managed-env-tools --strict
 Create a separate persistent job directory on `/store`, copy `job_command.sh`
 there, edit it, and submit the bundle template from that directory. The batch
 script stages this job directory to `/scratch/$USER`, runs there, and rsyncs all
-results back even after a handled termination signal:
+results back even after a handled termination signal. Slurm stdout and stderr
+remain under the persistent job directory's `slurm_logs/` directory, which is
+excluded from staging and synchronization so the active log files are never
+replaced by exit-time `rsync`:
 
 ```bash
 mkdir -p /store/users/$USER/crosspargen-jobs/system181
