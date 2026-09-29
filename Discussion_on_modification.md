@@ -13087,3 +13087,29 @@ activation 非零返回仍会传播为硬错误。新增回归精确模拟“继
 `deactivate`、启用 `set -Eeuo pipefail` 与 ERR trap”的 Slurm shell，针对性测试仍为
 `20 passed`。必须从包含此修复的下一干净提交重新生成最终 bundle，不能把已展开的
 `8d69735` release 直接认定为正式发布版本。
+
+strict-shell activation 修复提交为 `13bd89ef4e581a15ca7d238da6fb0f7f40cb1067`，提交前
+再次完成 `574 passed, 8 skipped`、`compileall` 和 `git diff --check`。最终 bundle
+`crosspargen-slurm-bundle-13bd89e.tar` 大小为 `2,551,080,960` 字节，SHA256 为
+`3d13207583ca7a0dcf72d3770ab89e4cee66636f01d688972953134c081dee39`；manifest 记录
+commit=`13bd89e`、`tracked_worktree_dirty=false`、GROMACS 2024.5 CUDA/AVX2_256。
+
+固定 `w000` 的最终安装作业 `2010031` 以 `COMPLETED`、`ExitCode=0:0` 结束，运行
+19 分 27 秒。三个环境校验与解压完成后，同一干净 Slurm shell 中的 activation、包内
+`crosspargen`/`pe_cc_smoke` 导入以及 strict `auto-dry2d` doctor 全部通过，最终 release 为
+`dist/server-releases/13bd89e`。
+
+随后提交的真实计算节点 capability smoke 为 `2010047`，同样以 `COMPLETED`、
+`ExitCode=0:0` 结束。资源审计确认固定节点 `w000`、1 GPU、12 个物理 CPU、32 GiB、
+exclusive；作业内 `CUDA_VISIBLE_DEVICES=0`，GPU 是 NVIDIA RTX 6000 Ada Generation，
+GROMACS 2024.5 报告 CUDA support 且包含 `sm_89` native code。模板的 strict
+`auto-dry2d` 与 `gromacs-gpu-dry2d` doctor、job command 自身再次执行的
+`gromacs-gpu-dry2d` doctor 均为 `success=True`、零 failures/warnings，三个审计均已从
+scratch 同步回持久 job 目录。stderr 为 0 字节。
+
+新日志生命周期也在真实失败后重新验收：stdout/stderr 位于持久
+`slurm_logs/cpg-smoke-13bd89e_2010047.*`，stdout 完整保留了末尾 PASS 和
+`synchronizing scratch results back`，证明 exit-time rsync 不再替换 Slurm 正在写入的
+日志路径。至此 `13bd89e` bundle 已通过源码回归、不可变归档校验、固定节点安装、严格
+非交互激活、GPU/CPU 资源分配和 compute-node doctor 门槛，可以开始建立正式制膜 job
+目录；旧 `7e80066` 与 `8d69735` release 仅保留作审计，不应再用于新生产任务。
