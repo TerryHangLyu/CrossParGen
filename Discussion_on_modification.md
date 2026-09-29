@@ -13398,3 +13398,45 @@ provenance，不需要重跑 LigParGen、BOSS 或 QM。外层 transfer 目录是
 压缩包用于搬运整个交付目录；在新版 CrossParGen 中只启动构建时，应优先把对应 `.cpgpkg`
 作为 `--chemistry-package` 输入，并由新命令显式给出链数、DP、交联量和目标几何，避免沿用
 2026-09-24 示例脚本中固定的 120-XLK 参数。
+
+## 2026-09-29: 旧四套 `.cpgpkg` 在当前 CrossParGen 中的可用性复核
+
+用户转述非共享服务器对旧包的审计并询问现在是否仍会出问题。针对共享盘上实际四个归档，
+在当前 `dcdea88` 代码上重新执行 `crosspargen package-validate`。system091、181、271、361
+全部 `accepted=True`，manifest 的 atom typing、RESP production、bonded coverage、source
+isolation 和 PolyConf topology probe 五项 gate 均为 true；归档内容/尺寸/SHA256/package ID
+完整。每包只报告相同三条 warning：旧顶层 `box_nm`、旧顶层 packing settings 以及 chain
+source 尚非 `crosspargen.uncrosslinked_chain_source/v2`。这三项均属于已识别的旧元数据，
+不是力场或化学验收失败。
+
+代码路径复核确认，dry2d 未显式传 `--box-nm` 时，`initial_packing_box_preflight()` 按当前
+chain PDB 原子数、链数、可用 z 高度、目标原子密度和分子包络重新计算 xy；旧 source contract
+盒子只写入 `source_contract_box`，同时明确记录 `source_contract_box_ignored=true` 和
+`source_contract_box_used=false`。因此 system271 的历史 15.12 nm bulk3d 盒不会再成为新的
+dry2d xy 默认值。四个归档都不含 `target_system.json`，所以链数、DP、交联量和目标几何仍
+是运行输入；同一归档可分别用于 80/100/120/140 XLK，不会因旧 120-XLK 示例而触发 target
+contract 冲突。bulk3d 则继续要求显式 `--box-nm`，也不会静默继承旧 source box。
+
+四套展开 `chemistry_package` 的化学、RESP charge table、RTP、ffnonbonded、ffbonded、模型数
+和 PolyConf 模板数继续通过已提交回归答案。`tests/test_portable_package.py` 与
+`tests/test_polyconf_dry_builder.py` 共 `32 passed`，覆盖实际四体系回归、旧盒分类、动态装箱
+和不可变归档消费。由此可判定：在当前版本或后续包含这些保护的版本上，旧归档的已知
+metadata 缺陷不会重现此前装箱问题；任何 80/100/140 selector 无解仍应归因于相应实际几何
+和硬约束，而不能自动归因于旧 `box_nm`。
+
+还需保留两个兼容性边界。第一，这些旧包不得交给不含 legacy-box 修复的旧 CrossParGen。
+第二，归档内仍有早期 `parameter_readiness_audit.json`，其 `production_ready=false` 和
+`bonded_parameter_completeness=not_established` 与最终状态不一致；当前运行不以该旧文件为
+验收依据，而以 manifest gates、RESP/coverage/topology-probe 审计和运行期 coverage gate
+为准，所以它不会阻塞制膜，但会误导人工 provenance 阅读。用户转述的绝对路径
+`rtp_forcefield_reuse_audit.json` 存在于外层展开包；实测四个 `.cpgpkg` 不含该成员，因为
+exporter 会主动排除这种临时 staging 审计。
+
+为验证迁移能力，四套展开源又在 `/tmp` 非破坏性重导出并重新校验，全部
+`accepted=True, warnings=0`。新归档把历史盒子移入 `box_provenance.legacy_box_nm`、设置
+`usable_as_build_default=false`，并把旧 packing 参数移入 `legacy_packing_context`；原始归档
+未被修改。不过当前重导出仍原样携带陈旧 `parameter_readiness_audit.json`，所以“warnings=0”
+只表示 chain-source portability 已清理，不等于所有历史审计语义都已迁移。当前结论是：
+旧包配合最新版代码可安全投入构建；若要制作完全自解释的新一代正式归档，应先统一最终
+readiness provenance，再以新文件名重导出，不能覆盖原 immutable package 后宣称 package ID
+未变化。
