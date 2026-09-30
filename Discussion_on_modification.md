@@ -14201,3 +14201,37 @@ system271/100 作业 `2011207` 正常运行，正式退火已推进至约 2.93 n
 `dist/server-releases/8b3ff2c/crosspargen-slurm-bundle`，没有覆盖任何旧 release。八份 80/100
 未来提交脚本统一切换到该目录并全部通过 `bash -n`；服务器架构选择、scratch staging、退出同步
 仍完全由同一 Slurm wrapper 生命周期处理，没有增加 CrossParGen CLI 模式或用户选项。
+
+system361/100 使用该 bundle 恢复为作业 `2011329` 后，日志在 package validate 之后长时间没有新
+输出。只读重算 resume planner 发现它错误选择了 `all_atom_crosslinked_build`：旧
+`full_raw_build_audit.json`、`copolymer_topology_audit.json` 和 counterion audit 保存的是前一作业
+私有 `/scratch/terry/CrossParGen-<job>/work/run/package/...` 绝对路径；结果同步回共享目录并清理
+私有 scratch 后，这些路径必然失效。作业因而重建交联结构和 topology，并会使此前完成的 LAMMPS
+及几何修复检查点失配。确认作业仍处于可安全事务同步的阶段后取消 `2011329`；Slurm 最终为
+`CANCELLED 0:0`，wrapper 已把工作目录同步回共享 run-dir 并清理私有 scratch，没有遗留进程。
+
+本次讨论进一步明确了设计边界：CrossParGen 不应增加“共享盘服务器/本地 SSD 服务器”模式或让
+用户选择 staging 策略。CrossParGen 只维护一套相对于 `run/package` 的工作流；是否复制到节点
+scratch、退出时 rsync 以及临时目录生命周期均由 Slurm wrapper 负责。这样同一程序也可在全 SSD
+服务器直接运行。审计文件以后将 package 内产物写为相对路径；旧绝对路径只允许按精确
+`<run-dir>/package` 后缀重定位到当前 package，拒绝目录遍历、任意 basename 搜索和无来源文件。
+topology include 采用同一受控重定位规则，并在重新发布时改写为可移植相对 include。
+
+检查还发现，旧作业其实已留下六轮完整事务检查点
+`geometry_repair/iteration_000..005/completed_audit.json`。每轮都自带输入/输出 GRO、完整 topology
+include closure、文件哈希、LAMMPS 语义哈希、bond graph、边界条件和 counterion 数量。因此，后来
+无意重建的上游 raw topology 不应反向否定这个更靠后的、自包含的物理状态。恢复规则改为先验证
+检查点内部哈希与 include closure，再验证 PBC、盒高、墙模型、Cl- 数量、GRO/topology 原子映射及
+bond graph 绑定；全部通过后，成对恢复该检查点的 GRO 与 topology，运行当前版本 fresh full QC。
+它不会直接被标成 accepted；QC 合格才进入 GROMACS，不合格则从该轮之后继续局部修复，绝不重跑
+最初 20 万步 LAMMPS。任何 counterion 数、边界、原子映射或 topology 图变化仍会硬拒绝复用。
+
+针对 system361/100 共享目录的只读 planner 验证显示：all-atom build、pdb2gmx topology 和
+counterion insertion 均为 `valid/reuse`；post-crosslink LAMMPS 为
+`superseded_pending_validation/validate_downstream_checkpoint`；pre-EM 为
+`resumable/resume_next_iteration`，选择 `iteration_005`，恢复边界为
+`pre_em_geometry_repair`。验证过程中禁止 planner 写生产目录，没有启动 LAMMPS、GROMACS 或正式
+制膜。新增回归覆盖受控旧路径重定位、路径穿越拒绝、检查点目标不变量、planner/executor 一致性，
+并用“调用即报错”的 fake precleanup 证明恢复会成对物化 checkpoint GRO/topology 而不会重跑
+LAMMPS。相关测试 `83 passed`，全量测试 `604 passed, 8 skipped`，compileall 与
+`git diff --check` 均通过。

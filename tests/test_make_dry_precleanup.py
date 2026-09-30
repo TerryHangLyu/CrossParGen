@@ -7,6 +7,12 @@ from pathlib import Path
 import pytest
 
 from crosspargen import copolymer_cleanup, make_dry_cleanup
+from crosspargen.dry2d_stage_resume import (
+    gromacs_bond_graph_identity,
+    lammps_topology_semantic_sha256,
+    write_geometry_checkpoint,
+)
+from crosspargen.fixed_z_box import DRY2D_LAMMPS_WALL_MODEL_VERSION
 from crosspargen.gromacs_wall import provision_gromacs_wall_contract
 
 
@@ -326,6 +332,142 @@ def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
     assert migration["accepted"] is True
     assert migration["status"] == "migrated_valid"
     assert migration["source"] == "legacy_cleanup_loop_candidate"
+
+
+def test_cleanup_restores_atomic_checkpoint_pair_without_rerunning_precleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_package = tmp_path / "run" / "package"
+    package = run_package / "cleanup_profiles" / "post_crosslink_product"
+    workdir = package / "workdir"
+    workdir.mkdir(parents=True)
+    current_gro = workdir / "conf.gro"
+    current_topology = workdir / "topol.top"
+    current_gro.write_text("regenerated upstream\n0\n1 1 10\n", encoding="ascii")
+    current_topology.write_text("[ system ]\nregenerated\n", encoding="ascii")
+    (package / "packing_audit.json").write_text(
+        json.dumps({"target_dir": str(workdir), "target_label": "post_crosslink"}),
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        json.dumps({"success": True, "system": "TEST"}), encoding="utf-8"
+    )
+    (run_package / "systemTEST_counterion_insertion_audit.json").write_text(
+        json.dumps({"passed": True, "counterion_count": 0}), encoding="utf-8"
+    )
+
+    checkpoint_source = tmp_path / "checkpoint_source"
+    checkpoint_source.mkdir()
+    checkpoint_gro = checkpoint_source / "output.gro"
+    checkpoint_topology = checkpoint_source / "topol.top"
+    checkpoint_gro.write_text("trusted downstream\n0\n1 1 10\n", encoding="ascii")
+    checkpoint_topology.write_text("[ system ]\ntrusted\n", encoding="ascii")
+    graph = gromacs_bond_graph_identity(checkpoint_topology)
+    semantic = lammps_topology_semantic_sha256(checkpoint_topology)
+    checkpoint = write_geometry_checkpoint(
+        package / "geometry_repair",
+        iteration=5,
+        input_gro=checkpoint_gro,
+        output_gro=checkpoint_gro,
+        topology=checkpoint_topology,
+        qc={"accepted": False},
+        accepted=False,
+        kind="geometry_repair_round",
+        physical_context={
+            "pbc_dimensions": "xy",
+            "target_box_height_nm": 10.0,
+            "wall_model_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+            "counterion_count": 0,
+            "counterion_source_gro_sha256": "old-upstream-hash",
+            "topology_lammps_semantic_sha256": semantic,
+            "topology_bond_graph_sha256": graph["bond_graph_sha256"],
+        },
+        runtime_resources={"lammps_ranks": 8},
+        previous_checkpoint_id=None,
+    )
+
+    clean = {
+        "bond": {"missing_param_count": 0, "fail_count": 0},
+        "angle": {"missing_params": 0, "fail_count": 0},
+        "detect": {"piercing_count": 0},
+        "planarity": {"failure_count": 0},
+    }
+
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_run_formal_make_dry_precleanup",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("atomic downstream checkpoint must supersede precleanup")
+        ),
+    )
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "evaluate_lammps_cleanup_resume",
+        lambda *_args, **_kwargs: {
+            "checks": {
+                "source_topology_lammps_semantics": True,
+                "completed_lammps_bond_graph_identity": True,
+            }
+        },
+    )
+    monkeypatch.setattr(copolymer_cleanup, "_qc", lambda *_args, **_kwargs: clean)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_fresh_pre_em_validation",
+        lambda *_args, **_kwargs: {
+            "accepted": True,
+            "geometry": clean,
+            "wall": {"accepted": True},
+            "counterions": {"accepted": True, "expected_count": 0},
+            "connectivity": {"accepted": True},
+            "box": {"accepted": True},
+        },
+    )
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_repair_to_pre_em_clean",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("accepted checkpoint should proceed directly to GROMACS")
+        ),
+    )
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "_restore_box_floor",
+        lambda _workdir, gro, *_args, **_kwargs: (gro, {"changed": False}),
+    )
+
+    def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
+        assert gro == "resumed_geometry_checkpoint.gro"
+        (workdir / "final.gro").write_text("final\n0\n1 1 10\n", encoding="ascii")
+        return "final.gro", {
+            "lbfgs_ok": True,
+            "maximum_force": 10.0,
+            "grompp_returncode": 0,
+        }
+
+    monkeypatch.setattr(copolymer_cleanup, "_run_lbfgs", fake_lbfgs)
+
+    result = copolymer_cleanup.run_copolymer_cleanup(
+        package,
+        request_gpu=False,
+        target_box_height_nm=10.0,
+        resume_stage_actions={
+            "post_crosslink_lammps_cleanup": "validate_downstream_checkpoint",
+            "pre_em_geometry_repair": "resume_next_iteration",
+        },
+    )
+
+    assert result["accepted"] is True
+    assert result["pre_em_resume"]["source"] == (
+        "transactional_geometry_checkpoint"
+    )
+    assert result["formal_make_dry_precleanup"]["downstream_checkpoint"][
+        "checkpoint_id"
+    ] == checkpoint["checkpoint_id"]
+    assert (workdir / "resumed_geometry_checkpoint.gro").read_text(
+        encoding="ascii"
+    ).startswith("trusted downstream")
+    assert "trusted" in (workdir / "topol.top").read_text(encoding="ascii")
 
 
 def test_legacy_pre_em_angle_failure_repairs_from_candidate_not_formal_start(

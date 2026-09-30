@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -893,7 +894,71 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     assert downstream_lammps["action"] == "validate_downstream_checkpoint"
     assert "post_crosslink_lammps_cleanup" not in downstream_plan["reuse_stages"]
 
+    checkpoint_graph = gromacs_bond_graph_identity(probe_topology)
+    checkpoint_semantic = lammps_topology_semantic_sha256(probe_topology)
+    checkpoint = write_geometry_checkpoint(
+        post_dir / "geometry_repair",
+        iteration=5,
+        input_gro=pre_em,
+        output_gro=pre_em,
+        topology=probe_topology,
+        qc={"accepted": False},
+        accepted=False,
+        kind="geometry_repair_round",
+        physical_context={
+            "pbc_dimensions": "xy",
+            "target_box_height_nm": 10.0,
+            "wall_model_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+            "counterion_count": 0,
+            "counterion_source_gro_sha256": "superseded-upstream-hash",
+            "topology_lammps_semantic_sha256": checkpoint_semantic,
+            "topology_bond_graph_sha256": checkpoint_graph["bond_graph_sha256"],
+        },
+        runtime_resources={"lammps_ranks": 8},
+        previous_checkpoint_id=None,
+    )
     identity_ok["value"] = False
+    checkpoint_plan = build_dry2d_resume_plan(
+        package,
+        expected_target_fingerprint=target_fingerprint,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+        expected_counterions=0,
+    )
+    checkpoint_lammps = next(
+        row
+        for row in checkpoint_plan["stages"]
+        if row["stage"] == "post_crosslink_lammps_cleanup"
+    )
+    checkpoint_pre_em = next(
+        row
+        for row in checkpoint_plan["stages"]
+        if row["stage"] == "pre_em_geometry_repair"
+    )
+    assert checkpoint_plan["selected_resume_boundary"] == (
+        "pre_em_geometry_repair"
+    )
+    assert checkpoint_lammps["action"] == "validate_downstream_checkpoint"
+    assert checkpoint_lammps["reasons"] == [
+        "trusted_atomic_downstream_checkpoint_supersedes_regenerated_upstream"
+    ]
+    assert checkpoint_pre_em["status"] == "resumable"
+    assert checkpoint_pre_em["action"] == "resume_next_iteration"
+    assert checkpoint_pre_em["compatible_geometry_checkpoint"][
+        "checkpoint_id"
+    ] == checkpoint["checkpoint_id"]
+
+    shutil.rmtree(post_dir / "geometry_repair")
     mismatched_plan = build_dry2d_resume_plan(
         package,
         expected_target_fingerprint=target_fingerprint,

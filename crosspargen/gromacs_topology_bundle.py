@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Iterable
 
-from .audit import utc_timestamp, write_json
+from .audit import resolve_topology_include, utc_timestamp, write_json
 
 
 TOPOLOGY_BUNDLE_POLICY_VERSION = "crosspargen_gromacs_topology_bundle_v1"
@@ -100,7 +100,7 @@ def inspect_topology_bundle(
             }
             include_path = Path(include)
             if include_path.is_absolute():
-                child = include_path.resolve()
+                child = resolve_topology_include(actual, include)
                 row.update(
                     {
                         "kind": "external_absolute",
@@ -360,7 +360,7 @@ def materialize_topology_bundle(
             if not match or not Path(match.group(1)).is_absolute():
                 rewritten.append(raw)
                 continue
-            dependency = Path(match.group(1)).resolve()
+            dependency = resolve_topology_include(source_path, match.group(1))
             dependency_relative = source_to_relative.get(dependency)
             if dependency_relative is None:
                 raise RuntimeError(

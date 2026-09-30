@@ -6,7 +6,7 @@ from collections import Counter, defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-from .audit import write_csv_rows, write_json
+from .audit import resolve_topology_include, write_csv_rows, write_json
 
 
 def parse_gromacs_topology(path: Path) -> tuple[dict[int, dict[str, Any]], set[tuple[int, int]]]:
@@ -64,7 +64,7 @@ def _parse_gromacs_molecule_templates(
         if stripped.startswith("#include"):
             fields = stripped.split('"')
             if len(fields) >= 2:
-                include = (path.parent / fields[1]).resolve()
+                include = resolve_topology_include(path, fields[1])
                 included_templates, included_molecules = _parse_gromacs_molecule_templates(
                     include, visited=visited
                 )

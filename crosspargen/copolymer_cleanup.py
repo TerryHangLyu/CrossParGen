@@ -21,6 +21,7 @@ from .fixed_z_box import (
 )
 from .gromacs_wall import GROMACS_DRY2D_WALL_POLICY_VERSION
 from .dry2d_stage_resume import (
+    assess_geometry_checkpoint_target,
     assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
     evaluate_lammps_cleanup_resume,
@@ -29,6 +30,7 @@ from .dry2d_stage_resume import (
     lammps_topology_semantic_sha256,
     write_geometry_checkpoint,
 )
+from .gromacs_topology_bundle import materialize_topology_bundle
 from .pe_aromatic_cleanup import (
     PROJECT_ROOT,
     REFERENCE_CLEANUP_DIR,
@@ -988,6 +990,9 @@ def run_copolymer_cleanup(
         raise ValueError("A fixed nonperiodic z height is not valid for periodic xyz cleanup")
 
     geometry_root = package_dir / "geometry_repair"
+    planned_post_lammps_action = (resume_stage_actions or {}).get(
+        "post_crosslink_lammps_cleanup"
+    )
     current_checkpoint_context = {
         "pbc_dimensions": pbc_dimensions,
         "target_box_height_nm": target_box_height_nm,
@@ -1003,11 +1008,38 @@ def run_copolymer_cleanup(
             gromacs_bond_graph_identity(workdir / "topol.top") or {}
         ).get("bond_graph_sha256"),
     }
+    all_completed_checkpoints = completed_geometry_checkpoints(geometry_root)
     completed_checkpoints = [
         row
-        for row in completed_geometry_checkpoints(geometry_root)
+        for row in all_completed_checkpoints
         if row.get("physical_context") == current_checkpoint_context
     ]
+    checkpoint_target_assessments = [
+        {
+            "checkpoint": row,
+            "assessment": assess_geometry_checkpoint_target(
+                row,
+                pbc_dimensions=pbc_dimensions,
+                target_box_height_nm=target_box_height_nm,
+                wall_model_version=(
+                    DRY2D_LAMMPS_WALL_MODEL_VERSION
+                    if pbc_dimensions == "xy"
+                    else None
+                ),
+                counterion_count=current_checkpoint_context["counterion_count"],
+            ),
+        }
+        for row in all_completed_checkpoints
+    ]
+    if (
+        not completed_checkpoints
+        and planned_post_lammps_action == "validate_downstream_checkpoint"
+    ):
+        completed_checkpoints = [
+            row["checkpoint"]
+            for row in checkpoint_target_assessments
+            if row["assessment"]["accepted"]
+        ]
     previous_checkpoint_id = (
         str(completed_checkpoints[-1]["checkpoint_id"])
         if completed_checkpoints
@@ -1058,14 +1090,21 @@ def run_copolymer_cleanup(
         legacy_candidate_evidence_unbound
         and legacy_candidate_identity["accepted"]
     )
-    planned_post_lammps_action = (resume_stage_actions or {}).get(
-        "post_crosslink_lammps_cleanup"
-    )
     resume_candidate_name: str | None = None
     resume_candidate_source = None
     if completed_checkpoints:
-        checkpoint_output = Path(str(completed_checkpoints[-1]["output_gro"]))
+        selected_checkpoint = completed_checkpoints[-1]
+        checkpoint_output = Path(str(selected_checkpoint["output_gro"]))
+        checkpoint_topology = Path(str(selected_checkpoint["topology"]))
         shutil.copy2(checkpoint_output, workdir / "resumed_geometry_checkpoint.gro")
+        materialize_topology_bundle(
+            checkpoint_topology,
+            workdir / "topol.top",
+            audit_path=package_dir
+            / "geometry_checkpoint_resume_topology_audit.json",
+            stage="geometry_checkpoint_resume_topology",
+        )
+        current_checkpoint_context = dict(selected_checkpoint["physical_context"])
         resume_candidate_name = "resumed_geometry_checkpoint.gro"
         resume_candidate_source = "transactional_geometry_checkpoint"
     elif legacy_candidate_evidence:
@@ -1130,6 +1169,12 @@ def run_copolymer_cleanup(
             "downstream_candidate_gro_sha256": _sha256(
                 workdir / resume_candidate_name
             ),
+            "downstream_checkpoint": (
+                completed_checkpoints[-1]
+                if resume_candidate_source == "transactional_geometry_checkpoint"
+                else None
+            ),
+            "checkpoint_target_assessments": checkpoint_target_assessments,
             "source_cleanup_loop_audit": str(prior_cleanup_path),
             "topology_coordinate_mapping_assessment": supersession_assessment,
             "legacy_candidate_identity": legacy_candidate_identity,

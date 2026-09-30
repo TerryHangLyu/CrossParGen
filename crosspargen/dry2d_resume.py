@@ -8,7 +8,12 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable
 
-from .audit import read_json, utc_timestamp, write_json
+from .audit import (
+    read_json,
+    resolve_package_audit_path,
+    utc_timestamp,
+    write_json,
+)
 from .gromacs_topology_bundle import (
     TOPOLOGY_BUNDLE_POLICY_VERSION,
     assess_topology_bundle_migration,
@@ -17,6 +22,7 @@ from .gromacs_topology_bundle import (
 from .gromacs_wall import inspect_gromacs_wall_contract
 from .dry2d_stage_resume import (
     COUNTERION_INSERTION_POLICY_VERSION,
+    assess_geometry_checkpoint_target,
     assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
     evaluate_counterion_resume,
@@ -870,11 +876,22 @@ def build_dry2d_resume_plan(
     )
     raw_audit_path = package_dir / "full_raw_build_audit.json"
     raw_payload = read_json(raw_audit_path) if raw_audit_path.is_file() else {}
-    raw_artifacts = [
-        Path(str(raw_payload.get(key) or package_dir / f".missing_{key}"))
-        .expanduser()
-        for key in ("raw_pdb", "residue_inventory", "crosslink_insertion_map")
-    ]
+    raw_dir = package_dir / "crosslinked_full_2d_raw"
+    raw_artifacts = []
+    for key, default_name in (
+        ("raw_pdb", ".missing_raw_pdb"),
+        ("residue_inventory", "full_residue_inventory.csv"),
+        ("crosslink_insertion_map", "full_crosslink_insertion_map.csv"),
+    ):
+        recorded = raw_payload.get(key)
+        raw_artifacts.append(
+            resolve_package_audit_path(
+                package_dir,
+                recorded,
+                fallback=raw_dir
+                / (Path(str(recorded)).name if recorded else default_name),
+            )
+        )
     raw = _audit_stage(
         package_dir,
         stage="all_atom_crosslinked_build",
@@ -886,11 +903,18 @@ def build_dry2d_resume_plan(
     topology_payload = (
         read_json(topology_audit_path) if topology_audit_path.is_file() else {}
     )
-    topology_artifacts = [
-        Path(str(topology_payload.get(key) or package_dir / f".missing_{key}"))
-        .expanduser()
-        for key in ("topology", "coordinates")
-    ]
+    probe_dir = raw_dir / "pdb2gmx_probe_current_resp"
+    topology_artifacts = []
+    for key in ("topology", "coordinates"):
+        recorded = topology_payload.get(key)
+        topology_artifacts.append(
+            resolve_package_audit_path(
+                package_dir,
+                recorded,
+                fallback=probe_dir
+                / (Path(str(recorded)).name if recorded else f".missing_{key}"),
+            )
+        )
     topology = _audit_stage(
         package_dir,
         stage="pdb2gmx_topology_gate",
@@ -899,16 +923,23 @@ def build_dry2d_resume_plan(
         artifacts=topology_artifacts,
     )
     raw_pdb_value = raw_payload.get("raw_pdb")
-    published_topology = (
-        Path(str(raw_pdb_value)).expanduser().resolve().parent / "topol.top"
-        if raw_pdb_value
-        else package_dir / "crosslinked_full_2d_raw" / "topol.top"
+    resolved_raw_pdb = resolve_package_audit_path(
+        package_dir,
+        raw_pdb_value,
+        fallback=raw_dir
+        / (Path(str(raw_pdb_value)).name if raw_pdb_value else ".missing_raw_pdb"),
     )
+    published_topology = resolved_raw_pdb.parent / "topol.top"
     provenance_topology_value = topology_payload.get("topology")
-    provenance_topology = (
-        Path(str(provenance_topology_value)).expanduser().resolve()
-        if provenance_topology_value
-        else package_dir / ".missing_probe_topology"
+    provenance_topology = resolve_package_audit_path(
+        package_dir,
+        provenance_topology_value,
+        fallback=probe_dir
+        / (
+            Path(str(provenance_topology_value)).name
+            if provenance_topology_value
+            else ".missing_probe_topology"
+        ),
     )
     trusted_topology_sha256 = topology_payload.get("resume_provenance", {}).get(
         "topology_sha256"
@@ -958,15 +989,28 @@ def build_dry2d_resume_plan(
         if counterion_path is not None and counterion_path.is_file()
         else {}
     )
-    counterion_gro = Path(
-        str(counterion_payload.get("output_gro") or package_dir / ".missing_output_gro")
-    ).expanduser()
-    counterion_top = Path(
-        str(
-            counterion_payload.get("output_topology")
-            or package_dir / ".missing_output_topology"
-        )
-    ).expanduser()
+    counterion_gro_value = counterion_payload.get("output_gro")
+    counterion_top_value = counterion_payload.get("output_topology")
+    counterion_gro = resolve_package_audit_path(
+        package_dir,
+        counterion_gro_value,
+        fallback=raw_dir
+        / (
+            Path(str(counterion_gro_value)).name
+            if counterion_gro_value
+            else ".missing_output_gro"
+        ),
+    )
+    counterion_top = resolve_package_audit_path(
+        package_dir,
+        counterion_top_value,
+        fallback=raw_dir
+        / (
+            Path(str(counterion_top_value)).name
+            if counterion_top_value
+            else ".missing_output_topology"
+        ),
+    )
     counterion_source_top = provenance_topology
     wall_clearance = (
         audit_gro_wall_clearance(
@@ -1078,15 +1122,39 @@ def build_dry2d_resume_plan(
             )
         ),
     }
+    all_geometry_checkpoints = completed_geometry_checkpoints(
+        post_lammps_dir / "geometry_repair"
+    )
     compatible_checkpoints = [
         row
-        for row in completed_geometry_checkpoints(post_lammps_dir / "geometry_repair")
+        for row in all_geometry_checkpoints
         if row.get("physical_context") == checkpoint_context
     ]
-    if compatible_checkpoints and not pre_em_clean:
-        pre_em_status = "resumable"
-    elif pre_em_path.is_file() and pre_em_clean and legacy_candidate_mapping_proven:
+    target_checkpoint_assessments = [
+        {
+            "checkpoint": row,
+            "assessment": assess_geometry_checkpoint_target(
+                row,
+                pbc_dimensions=checkpoint_context["pbc_dimensions"],
+                target_box_height_nm=checkpoint_context["target_box_height_nm"],
+                wall_model_version=checkpoint_context["wall_model_version"],
+                counterion_count=checkpoint_context["counterion_count"],
+            ),
+        }
+        for row in all_geometry_checkpoints
+    ]
+    target_compatible_checkpoints = [
+        row["checkpoint"]
+        for row in target_checkpoint_assessments
+        if row["assessment"]["accepted"]
+    ]
+    resumable_checkpoints = (
+        compatible_checkpoints or target_compatible_checkpoints
+    )
+    if pre_em_path.is_file() and pre_em_clean and legacy_candidate_mapping_proven:
         pre_em_status = "valid"
+    elif resumable_checkpoints:
+        pre_em_status = "resumable"
     elif legacy_candidate:
         pre_em_status = "migrated_pending_validation"
     elif not cleanup_loop_path.is_file():
@@ -1105,13 +1173,14 @@ def build_dry2d_resume_plan(
         "legacy_candidate_evidence": legacy_candidate_evidence,
         "topology_coordinate_mapping": legacy_candidate_identity,
         "compatible_geometry_checkpoint": (
-            compatible_checkpoints[-1] if compatible_checkpoints else None
+            resumable_checkpoints[-1] if resumable_checkpoints else None
         ),
+        "geometry_checkpoint_target_assessments": target_checkpoint_assessments,
         "reasons": (
             []
             if pre_em_path.is_file() and pre_em_clean and legacy_candidate_mapping_proven
             else ["resume_from_last_completed_geometry_repair_iteration"]
-            if compatible_checkpoints
+            if resumable_checkpoints
             else ["legacy_pre_em_candidate_requires_current_full_qc"]
             if legacy_candidate
             else ["legacy_candidate_topology_coordinate_mapping_unproven"]
@@ -1120,7 +1189,7 @@ def build_dry2d_resume_plan(
         ),
     }
     downstream_candidate = (
-        compatible_checkpoints[-1] if compatible_checkpoints else None
+        resumable_checkpoints[-1] if resumable_checkpoints else None
     )
     if downstream_candidate is None and legacy_candidate:
         downstream_candidate = {
@@ -1128,10 +1197,12 @@ def build_dry2d_resume_plan(
             "path": str(pre_em_path),
             "sha256": sha256_file(pre_em_path),
         }
-    if (
-        downstream_candidate is not None
-        and post_lammps.get("status") == "stale"
-        and set(post_lammps.get("failures", [])) == {"source_gro_byte_identical"}
+    checkpoint_supersedes_regenerated_upstream = bool(
+        target_compatible_checkpoints and not compatible_checkpoints
+    )
+    if downstream_candidate is not None and post_lammps.get("status") == "stale" and (
+        set(post_lammps.get("failures", [])) == {"source_gro_byte_identical"}
+        or checkpoint_supersedes_regenerated_upstream
     ):
         post_lammps = {
             **post_lammps,
@@ -1140,8 +1211,13 @@ def build_dry2d_resume_plan(
             "superseded_by": "pre_em_geometry_repair",
             "downstream_candidate": downstream_candidate,
             "reasons": [
-                "legacy_lammps_source_bytes_changed_but_a_trusted_downstream_"
-                "candidate_requires_current_full_qc"
+                (
+                    "trusted_atomic_downstream_checkpoint_supersedes_"
+                    "regenerated_upstream"
+                    if checkpoint_supersedes_regenerated_upstream
+                    else "legacy_lammps_source_bytes_changed_but_a_trusted_"
+                    "downstream_candidate_requires_current_full_qc"
+                )
             ],
         }
     final_qc = _audit_stage(

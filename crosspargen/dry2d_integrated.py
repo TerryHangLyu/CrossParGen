@@ -18,7 +18,15 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .audit import read_csv_rows, read_json, utc_timestamp, write_csv_rows, write_json
+from .audit import (
+    package_audit_path,
+    read_csv_rows,
+    read_json,
+    resolve_package_audit_path,
+    utc_timestamp,
+    write_csv_rows,
+    write_json,
+)
 from .cu_state_bonded_coverage import write_cu_state_bonded_coverage
 from .effective_central_bond_topology import (
     install_effective_central_bond_parameters,
@@ -298,21 +306,14 @@ def _package_audit_path(package_dir: Path, path: Path) -> str:
     root = package_dir.resolve()
     resolved = path.resolve()
     if resolved.is_relative_to(root):
-        return resolved.relative_to(root).as_posix()
+        return package_audit_path(root, resolved)
     return str(resolved)
 
 
 def _resolve_package_audit_path(package_dir: Path, value: str | Path) -> Path:
     """Resolve a package-relative audit path and reject relative traversal."""
 
-    path = Path(value)
-    if path.is_absolute():
-        return path.resolve()
-    root = package_dir.resolve()
-    resolved = (root / path).resolve()
-    if not resolved.is_relative_to(root):
-        raise ValueError(f"Package audit path escapes package root: {value}")
-    return resolved
+    return resolve_package_audit_path(package_dir, value)
 
 
 def _forcefield_dirs(generated_root: Path) -> list[Path]:
@@ -1061,11 +1062,14 @@ def write_first_relaxation_plan(
         raise FileNotFoundError(
             f"Validated first-dry MDP files are missing: {validated_em} {validated_anneal}"
         )
-    input_pdb = (
-        _resolve_package_audit_path(package_dir, str(unlinked_audit.get("pdb", "")))
-        if unlinked_audit and unlinked_audit.get("accepted")
-        else None
-    )
+    accepted_unlinked = bool(unlinked_audit and unlinked_audit.get("accepted"))
+    recorded_input_pdb = unlinked_audit.get("pdb") if unlinked_audit else None
+    if accepted_unlinked and recorded_input_pdb:
+        input_pdb = _resolve_package_audit_path(package_dir, recorded_input_pdb)
+    elif execute and accepted_unlinked:
+        raise ValueError("Accepted unlinked audit does not record its input PDB")
+    else:
+        input_pdb = None
     input_pdb_sha256 = _sha256(input_pdb) if input_pdb and input_pdb.is_file() else None
     completed_stage = evaluate_completed_first_dry(
         package_dir,
@@ -4086,6 +4090,27 @@ def _canonical_payload_sha256(payload: dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _write_counterion_insertion_audit(
+    package_dir: Path,
+    system: str,
+    audit: dict[str, Any],
+) -> None:
+    recorded = dict(audit)
+    for key in ("source_gro", "output_gro", "source_topology", "output_topology"):
+        value = audit.get(key)
+        if value:
+            recorded[key] = _package_audit_path(package_dir, Path(str(value)))
+    value = audit.get("post_pdb2gmx_xlink_wall_audit_path")
+    if value:
+        recorded["post_pdb2gmx_xlink_wall_audit_path"] = _package_audit_path(
+            package_dir, Path(str(value))
+        )
+    write_json(
+        package_dir / f"system{system}_counterion_insertion_audit.json",
+        recorded,
+    )
+
+
 def add_chloride_counterions(
     package_dir: Path,
     topology: dict[str, Any],
@@ -4103,7 +4128,21 @@ def add_chloride_counterions(
     top_success = bool(topology.get("success"))
     if not top_success:
         raise ValueError("Counterion insertion requires a successful topology gate")
-    raw_dir = Path(topology["coordinates"]).resolve().parents[1]
+    recorded_coordinates = Path(str(topology["coordinates"])).expanduser()
+    if recorded_coordinates.is_absolute() and recorded_coordinates.is_file():
+        topology_coordinates = recorded_coordinates.resolve()
+    else:
+        topology_coordinates = resolve_package_audit_path(
+            package_dir,
+            recorded_coordinates,
+            fallback=(
+                package_dir
+                / "crosslinked_full_2d_raw"
+                / "pdb2gmx_probe_current_resp"
+                / recorded_coordinates.name
+            ),
+        )
+    raw_dir = topology_coordinates.parents[1]
     ff_dir = _single_forcefield_dir(package_dir)
     normalized_path = package_dir / "normalized_chemical_input.json"
     normalized = read_json(normalized_path) if normalized_path.is_file() else {}
@@ -4119,8 +4158,8 @@ def add_chloride_counterions(
         raise FileNotFoundError(
             f"Counterion insertion requires an ions.itp in {ff_dir}"
         )
+    prefix = output_prefix or f"system{system}"
     source_gro = source_gro_override.resolve() if source_gro_override else raw_dir / "conf.gro"
-    source_top = Path(topology["topology"]).resolve()
     installed_top = raw_dir / "topol.top"
     lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
     existing_gro_count = _count_gro_resname(source_gro, "CL")
@@ -4129,6 +4168,29 @@ def add_chloride_counterions(
         if installed_top.is_file()
         else 0
     )
+    prior_audit_path = package_dir / f"system{system}_counterion_insertion_audit.json"
+    prior_audit = read_json(prior_audit_path) if prior_audit_path.is_file() else {}
+    covalent_top = raw_dir / f"{prefix}_covalent.top"
+    if existing_top_count == 0 and installed_top.is_file():
+        shutil.copy2(installed_top, covalent_top)
+    source_top_value = prior_audit.get("source_topology")
+    recorded_source_top = Path(
+        str(source_top_value or topology["topology"])
+    ).expanduser()
+    if covalent_top.is_file():
+        source_top = covalent_top
+    elif recorded_source_top.is_absolute() and recorded_source_top.is_file():
+        source_top = recorded_source_top.resolve()
+    else:
+        source_top = resolve_package_audit_path(
+            package_dir,
+            recorded_source_top,
+            fallback=(
+                raw_dir
+                / "pdb2gmx_probe_current_resp"
+                / Path(str(topology["topology"])).name
+            ),
+        )
     pre_insertion_centering: dict[str, Any] | None = None
     if pbc_dimensions == "xy" and not existing_gro_count and not existing_top_count:
         centered_source = source_gro.with_name(
@@ -4187,8 +4249,6 @@ def add_chloride_counterions(
     source_gro_sha256_before_insertion = _sha256_file(source_gro)
     source_topology_sha256_before_insertion = _sha256_file(source_top)
     if existing_gro_count or existing_top_count:
-        prior_audit_path = package_dir / f"system{system}_counterion_insertion_audit.json"
-        prior_audit = read_json(prior_audit_path) if prior_audit_path.is_file() else {}
         existing = audit_existing_chloride_counterions(
             package_dir,
             topology,
@@ -4272,11 +4332,11 @@ def add_chloride_counterions(
             "config_sha256": bool(
                 resume_assessment.get("checks", {}).get("config_sha256")
             ),
-            "source_or_output_gro_path": str(source_gro)
-            in {
-                str(prior_audit.get("source_gro")),
-                str(prior_audit.get("output_gro")),
-            },
+            "source_or_output_gro_path": bool(
+                resume_assessment.get("checks", {}).get(
+                    "source_or_output_gro_path"
+                )
+            ),
             "source_gro_lineage_present": bool(
                 prior_audit.get("source_gro_sha256_before_insertion")
                 or prior_audit.get("source_gro_lineage", {}).get(
@@ -4379,9 +4439,8 @@ def add_chloride_counterions(
                     package_dir / f"system{system}_stale_counterion_audit.json"
                 )
                 recovered["stale_counterion_recovery"] = stale_audit["recovery"]
-                write_json(
-                    package_dir / f"system{system}_counterion_insertion_audit.json",
-                    recovered,
+                _write_counterion_insertion_audit(
+                    package_dir, system, recovered
                 )
                 return recovered
             raise ValueError(
@@ -4442,7 +4501,7 @@ def add_chloride_counterions(
         ):
             if prior_audit.get(key) is not None:
                 audit[key] = prior_audit[key]
-        write_json(package_dir / f"system{system}_counterion_insertion_audit.json", audit)
+        _write_counterion_insertion_audit(package_dir, system, audit)
         return audit
     if required_resume_action in {"reuse", "migrate_then_reuse"}:
         raise RuntimeError(
@@ -4492,7 +4551,6 @@ def add_chloride_counterions(
     if len(placed) != count:
         raise RuntimeError(f"Could only place {len(placed)} of {count} chloride ions")
 
-    prefix = output_prefix or f"system{system}"
     output_gro = raw_dir / f"{prefix}_CL{count}.gro"
     output_top = raw_dir / f"{prefix}_CL{count}.top"
     body = lines[2 : 2 + atom_count]
@@ -4510,7 +4568,10 @@ def add_chloride_counterions(
     )
 
     top_lines = source_top.read_text(encoding="utf-8").splitlines()
-    ions_include = f'#include "{ff_dir.resolve() / "ions.itp"}"'
+    bundled_ff_dir = raw_dir / ff_dir.name
+    bundled_ff_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ff_dir / "ions.itp", bundled_ff_dir / "ions.itp")
+    ions_include = f'#include "{ff_dir.name}/ions.itp"'
     if not any("ions.itp" in line for line in top_lines):
         forcefield_include_indices = [
             index
@@ -4624,7 +4685,7 @@ def add_chloride_counterions(
     )
     audit["passed"] = bool(audit["passed"] and installed["passed"])
     audit["post_insertion_validation"] = installed
-    write_json(package_dir / f"system{system}_counterion_insertion_audit.json", audit)
+    _write_counterion_insertion_audit(package_dir, system, audit)
     return audit
 
 
@@ -7010,13 +7071,34 @@ def _reuse_all_atom_raw_build(
     raw_pdb_value = existing.get("raw_pdb")
     inventory_value = existing.get("residue_inventory")
     insertion_value = existing.get("crosslink_insertion_map")
+    raw_dir = package_dir / "crosslinked_full_2d_raw"
     paths = {
-        "raw_pdb": Path(str(raw_pdb_value)).resolve() if raw_pdb_value else None,
+        "raw_pdb": (
+            resolve_package_audit_path(
+                package_dir,
+                raw_pdb_value,
+                fallback=raw_dir / Path(str(raw_pdb_value)).name,
+            )
+            if raw_pdb_value
+            else None
+        ),
         "residue_inventory": (
-            Path(str(inventory_value)).resolve() if inventory_value else None
+            resolve_package_audit_path(
+                package_dir,
+                inventory_value,
+                fallback=raw_dir / Path(str(inventory_value)).name,
+            )
+            if inventory_value
+            else None
         ),
         "crosslink_insertion_map": (
-            Path(str(insertion_value)).resolve() if insertion_value else None
+            resolve_package_audit_path(
+                package_dir,
+                insertion_value,
+                fallback=raw_dir / Path(str(insertion_value)).name,
+            )
+            if insertion_value
+            else None
         ),
     }
     paths_exist = all(path is not None and path.is_file() for path in paths.values())
@@ -7056,8 +7138,9 @@ def _reuse_all_atom_raw_build(
     )
     if not compatible:
         return None
-    reused = {
+    runtime = {
         **existing,
+        **{name: str(path) for name, path in paths.items() if path is not None},
         "target_system_fingerprint": target_system_fingerprint,
         "resume_semantics_version": RESUME_SEMANTICS_VERSION,
         "resume_status": "valid" if provenance else "migrated_valid",
@@ -7068,8 +7151,19 @@ def _reuse_all_atom_raw_build(
             "output_sha256": current_hashes,
         },
     }
-    write_json(audit_path, reused)
-    return reused
+    recorded = {
+        **runtime,
+        **{
+            name: package_audit_path(package_dir, path)
+            for name, path in paths.items()
+            if path is not None
+        },
+    }
+    write_json(audit_path, recorded)
+    target_audit = paths["raw_pdb"].parent / "full_raw_build_audit.json"
+    if target_audit.parent.is_dir():
+        write_json(target_audit, recorded)
+    return runtime
 
 
 def _record_raw_build_resume_provenance(
@@ -7084,8 +7178,9 @@ def _record_raw_build_resume_provenance(
         "residue_inventory": Path(str(raw["residue_inventory"])).resolve(),
         "crosslink_insertion_map": Path(str(raw["crosslink_insertion_map"])).resolve(),
     }
-    raw = {
+    runtime = {
         **raw,
+        **{name: str(path) for name, path in paths.items()},
         "target_system_fingerprint": target_system_fingerprint,
         "resume_semantics_version": RESUME_SEMANTICS_VERSION,
         "resume_provenance": {
@@ -7096,11 +7191,18 @@ def _record_raw_build_resume_provenance(
             },
         },
     }
-    write_json(package_dir / "full_raw_build_audit.json", raw)
-    target_audit = Path(str(raw.get("raw_pdb", ""))).resolve().parent / "full_raw_build_audit.json"
+    recorded = {
+        **runtime,
+        **{
+            name: package_audit_path(package_dir, path)
+            for name, path in paths.items()
+        },
+    }
+    write_json(package_dir / "full_raw_build_audit.json", recorded)
+    target_audit = paths["raw_pdb"].parent / "full_raw_build_audit.json"
     if target_audit.parent.is_dir():
-        write_json(target_audit, raw)
-    return raw
+        write_json(target_audit, recorded)
+    return runtime
 
 
 def _reuse_topology_gate(
@@ -7116,11 +7218,36 @@ def _reuse_topology_gate(
     if not audit_path.is_file() or not raw.get("reused_existing_completed_stage"):
         return None
     existing = read_json(audit_path)
-    raw_pdb = Path(str(raw.get("raw_pdb", ""))).resolve()
+    raw_pdb = resolve_package_audit_path(
+        package_dir,
+        raw.get("raw_pdb"),
+        fallback=(
+            package_dir
+            / "crosslinked_full_2d_raw"
+            / Path(str(raw.get("raw_pdb", "raw.pdb"))).name
+        ),
+    )
     topology_value = existing.get("topology")
     coordinates_value = existing.get("coordinates")
-    topology = Path(str(topology_value)).resolve() if topology_value else None
-    coordinates = Path(str(coordinates_value)).resolve() if coordinates_value else None
+    probe_dir = raw_pdb.parent / "pdb2gmx_probe_current_resp"
+    topology = (
+        resolve_package_audit_path(
+            package_dir,
+            topology_value,
+            fallback=probe_dir / Path(str(topology_value)).name,
+        )
+        if topology_value
+        else None
+    )
+    coordinates = (
+        resolve_package_audit_path(
+            package_dir,
+            coordinates_value,
+            fallback=probe_dir / Path(str(coordinates_value)).name,
+        )
+        if coordinates_value
+        else None
+    )
     provenance = existing.get("resume_provenance", {})
     published_topology = raw_pdb.parent / "topol.top"
     published_coordinates = raw_pdb.parent / "conf.gro"
@@ -7202,7 +7329,12 @@ def _reuse_topology_gate(
         and existing.get("pbc_dimensions") in (None, pbc_dimensions)
         and existing.get("target_system_fingerprint")
         in (None, target_system_fingerprint)
-        and Path(str(existing.get("raw_pdb", ""))).resolve() == raw_pdb
+        and resolve_package_audit_path(
+            package_dir,
+            existing.get("raw_pdb") or raw.get("raw_pdb"),
+            fallback=raw_pdb,
+        )
+        == raw_pdb
         and raw_pdb.is_file()
         and topology is not None
         and topology.is_file()
@@ -7217,8 +7349,11 @@ def _reuse_topology_gate(
     )
     if not compatible:
         return None
-    reused = {
+    runtime = {
         **existing,
+        "raw_pdb": str(raw_pdb),
+        "topology": str(topology),
+        "coordinates": str(coordinates),
         "pbc_dimensions": pbc_dimensions,
         "target_system_fingerprint": target_system_fingerprint,
         "resume_semantics_version": RESUME_SEMANTICS_VERSION,
@@ -7231,8 +7366,18 @@ def _reuse_topology_gate(
         "topology_bundle_policy_version": TOPOLOGY_BUNDLE_POLICY_VERSION,
         "topology_bundle_resume_migration": bundle_migration,
     }
-    write_json(audit_path, reused)
-    return reused
+    recorded = {
+        **runtime,
+        "raw_pdb": package_audit_path(package_dir, raw_pdb),
+        "topology": package_audit_path(package_dir, topology),
+        "coordinates": package_audit_path(package_dir, coordinates),
+        "published_topology": package_audit_path(package_dir, published_topology),
+        "published_coordinates": package_audit_path(
+            package_dir, published_coordinates
+        ),
+    }
+    write_json(audit_path, recorded)
+    return runtime
 
 
 def _record_topology_gate_resume_provenance(
@@ -7272,8 +7417,11 @@ def _record_topology_gate_resume_provenance(
         "published_topology_bundle_sha256": published_bundle["bundle_sha256"],
         "published_topology_bundle_files": published_bundle["files"],
     }
-    recorded = {
+    runtime = {
         **topology_gate,
+        "raw_pdb": str(raw_pdb),
+        "topology": str(topology),
+        "coordinates": str(coordinates),
         "pbc_dimensions": pbc_dimensions,
         "target_system_fingerprint": target_system_fingerprint,
         "resume_semantics_version": RESUME_SEMANTICS_VERSION,
@@ -7283,6 +7431,16 @@ def _record_topology_gate_resume_provenance(
         "published_coordinates": str(published_coordinates),
         "topology_bundle_policy_version": TOPOLOGY_BUNDLE_POLICY_VERSION,
     }
+    recorded = {
+        **runtime,
+        "raw_pdb": package_audit_path(package_dir, raw_pdb),
+        "topology": package_audit_path(package_dir, topology),
+        "coordinates": package_audit_path(package_dir, coordinates),
+        "published_topology": package_audit_path(package_dir, published_topology),
+        "published_coordinates": package_audit_path(
+            package_dir, published_coordinates
+        ),
+    }
     write_json(package_dir / "copolymer_topology_audit.json", recorded)
     system = str(recorded.get("system", ""))
     if system:
@@ -7291,7 +7449,7 @@ def _record_topology_gate_resume_provenance(
             / f"system{system}_current_resp_topology_parameter_probe_audit.json",
             recorded,
         )
-    return recorded
+    return runtime
 
 
 def _runtime_command_provenance(

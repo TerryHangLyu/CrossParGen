@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from crosspargen.dry2d_stage_resume import (
+    assess_geometry_checkpoint_target,
     assess_legacy_geometry_candidate_identity,
     counterion_covalent_topology_semantic_sha256,
     completed_geometry_checkpoints,
@@ -14,6 +15,7 @@ from crosspargen.dry2d_stage_resume import (
     sha256_file,
     write_geometry_checkpoint,
 )
+from crosspargen.fixed_z_box import DRY2D_LAMMPS_WALL_MODEL_VERSION
 
 
 def test_incomplete_next_geometry_iteration_keeps_last_completed_checkpoint(
@@ -178,6 +180,76 @@ def test_geometry_checkpoint_publishes_portable_topology_include_closure(
 
     (iteration / "chain.itp").unlink()
     assert completed_geometry_checkpoints(root) == []
+
+
+def test_atomic_checkpoint_target_validation_is_independent_of_regenerated_upstream(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "geometry_repair"
+    input_gro = tmp_path / "input.gro"
+    output_gro = tmp_path / "output.gro"
+    topology = tmp_path / "topol.top"
+    gro = (
+        "checkpoint\n3\n"
+        "    1POL     C1    1   0.100   0.100   5.000\n"
+        "    2CL      CL    2   1.000   1.000   4.000\n"
+        "    3CL      CL    3   2.000   2.000   6.000\n"
+        "3.0 3.0 10.0\n"
+    )
+    input_gro.write_text(gro, encoding="ascii")
+    output_gro.write_text(gro, encoding="ascii")
+    topology.write_text(
+        "[ moleculetype ]\nPOL 3\n[ atoms ]\n"
+        "1 C 1 POL C1 1 0 12\n"
+        "[ moleculetype ]\nCL 1\n[ atoms ]\n"
+        "1 CL 1 CL CL 1 -1 35.45\n"
+        "[ system ]\nprobe\n[ molecules ]\nPOL 1\nCL 2\n",
+        encoding="ascii",
+    )
+    graph = gromacs_bond_graph_identity(topology)
+    semantic = lammps_topology_semantic_sha256(topology)
+    checkpoint = write_geometry_checkpoint(
+        root,
+        iteration=0,
+        input_gro=input_gro,
+        output_gro=output_gro,
+        topology=topology,
+        qc={"accepted": False},
+        accepted=False,
+        kind="geometry_repair_round",
+        physical_context={
+            "pbc_dimensions": "xy",
+            "target_box_height_nm": 10.0,
+            "wall_model_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+            "counterion_count": 2,
+            "counterion_source_gro_sha256": "older-upstream-byte-hash",
+            "topology_lammps_semantic_sha256": semantic,
+            "topology_bond_graph_sha256": graph["bond_graph_sha256"],
+        },
+        runtime_resources={"lammps_ranks": 8},
+        previous_checkpoint_id=None,
+    )
+
+    accepted = assess_geometry_checkpoint_target(
+        checkpoint,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        wall_model_version=DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        counterion_count=2,
+    )
+    changed_count = assess_geometry_checkpoint_target(
+        checkpoint,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        wall_model_version=DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        counterion_count=3,
+    )
+
+    assert accepted["accepted"] is True
+    assert changed_count["accepted"] is False
+    assert "counterion_context" in changed_count["failures"]
+    assert "counterion_coordinates" in changed_count["failures"]
+    assert "counterion_topology" in changed_count["failures"]
 
 
 def test_lammps_hash_includes_ion_parameters_but_covalent_comparison_does_not(

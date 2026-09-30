@@ -7,7 +7,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .audit import read_json, utc_timestamp, write_json
+from .audit import (
+    read_json,
+    resolve_package_audit_path,
+    resolve_topology_include,
+    utc_timestamp,
+    write_json,
+)
 from .fixed_z_box import (
     DRY2D_LAMMPS_WALL_MODEL_VERSION,
     FIXED_Z_BOX_POLICY_VERSION,
@@ -35,7 +41,10 @@ def gromacs_bond_graph_identity(path: Path) -> dict[str, Any] | None:
 
     if not path.is_file():
         return None
-    atoms, bonds, parser = parse_gromacs_system_topology(path)
+    try:
+        atoms, bonds, parser = parse_gromacs_system_topology(path)
+    except (OSError, ValueError):
+        return None
     normalized = sorted((min(int(a), int(b)), max(int(a), int(b))) for a, b in bonds)
     return {
         "source": str(path),
@@ -244,9 +253,7 @@ def _normalized_lammps_topology_lines(
                     continue
                 if ignore_counterion_additions and name.lower() == "ions.itp":
                     continue
-                child = Path(include)
-                if not child.is_absolute():
-                    child = current.parent / child
+                child = resolve_topology_include(current, include)
                 retained.extend(expand(child))
                 continue
             if not stripped:
@@ -336,6 +343,28 @@ def evaluate_counterion_resume(
     accepted_config_sha256s: set[str] | None = None,
 ) -> dict[str, Any]:
     audit = read_json(audit_path) if audit_path.is_file() else {}
+    recorded_gro_paths: set[Path] = set()
+    for key in ("source_gro", "output_gro"):
+        value = audit.get(key)
+        if not value:
+            continue
+        recorded = Path(str(value)).expanduser()
+        if (
+            recorded.is_absolute()
+            and recorded.is_file()
+            and recorded.resolve() == current_gro.resolve()
+        ):
+            recorded_gro_paths.add(recorded.resolve())
+            continue
+        try:
+            recorded_gro_paths.add(
+                resolve_package_audit_path(
+                    audit_path.parent,
+                    value,
+                )
+            )
+        except ValueError:
+            continue
     recorded_config = audit.get("insertion_config")
     recorded_config_hash = (
         stable_sha256(recorded_config) if isinstance(recorded_config, dict) else None
@@ -391,11 +420,8 @@ def evaluate_counterion_resume(
         "wall_policy_version": audit.get("wall_clearance_policy_version")
         == expected_wall_policy_version,
         "config_sha256": config_allowed,
-        "source_or_output_gro_path": str(current_gro)
-        in {
-            str(audit.get("source_gro")),
-            str(audit.get("output_gro")),
-        },
+        "source_or_output_gro_path": current_gro.resolve()
+        in {path.resolve() for path in recorded_gro_paths},
         "pre_insertion_centering": bool(
             expected_pbc_dimensions == "xyz"
             or (
@@ -749,6 +775,84 @@ def completed_geometry_checkpoints(root: Path) -> list[dict[str, Any]]:
         ):
             rows.append(_resolved_checkpoint_audit(directory, audit))
     return rows
+
+
+def assess_geometry_checkpoint_target(
+    checkpoint: dict[str, Any],
+    *,
+    pbc_dimensions: str,
+    target_box_height_nm: float | None,
+    wall_model_version: str | None,
+    counterion_count: int,
+) -> dict[str, Any]:
+    """Validate a self-contained checkpoint against target-level invariants.
+
+    Byte identity with a subsequently regenerated upstream GRO is deliberately
+    excluded.  A completed checkpoint owns its coordinate/topology pair and can
+    safely supersede an upstream copy when its internal hashes, include closure,
+    atom mapping, boundary policy, and composition remain valid.
+    """
+
+    context = checkpoint.get("physical_context", {})
+    output = Path(str(checkpoint.get("output_gro") or "/nonexistent"))
+    topology = Path(str(checkpoint.get("topology") or "/nonexistent"))
+    graph = checkpoint.get("topology_bond_graph") or {}
+    try:
+        gro_atom_count = int(
+            output.read_text(encoding="utf-8", errors="ignore").splitlines()[1]
+        )
+    except (IndexError, OSError, ValueError):
+        gro_atom_count = -1
+    height_compatible = bool(
+        target_box_height_nm is None
+        and context.get("target_box_height_nm") is None
+        or target_box_height_nm is not None
+        and context.get("target_box_height_nm") is not None
+        and abs(
+            float(context["target_box_height_nm"])
+            - float(target_box_height_nm)
+        )
+        <= 1.0e-6
+    )
+    checks = {
+        "completed_checkpoint_contract": bool(
+            checkpoint.get("completed")
+            and checkpoint.get("version") == GEOMETRY_REPAIR_CHECKPOINT_VERSION
+        ),
+        "pbc_dimensions": context.get("pbc_dimensions") == pbc_dimensions,
+        "target_box_height_nm": height_compatible,
+        "wall_model_version": context.get("wall_model_version")
+        == wall_model_version,
+        "counterion_context": int(context.get("counterion_count", -1))
+        == int(counterion_count),
+        "counterion_coordinates": _gro_residue_count(output, "CL")
+        == int(counterion_count),
+        "counterion_topology": _topology_molecule_count(topology, "CL")
+        == int(counterion_count),
+        "coordinate_topology_atom_count": bool(
+            gro_atom_count >= 0
+            and int(graph.get("atom_count", -1)) == gro_atom_count
+        ),
+        "topology_bond_graph_bound": bool(
+            graph.get("bond_graph_sha256")
+            and graph.get("bond_graph_sha256")
+            == context.get("topology_bond_graph_sha256")
+        ),
+        "topology_semantics_bound": bool(
+            checkpoint.get("lammps_topology_semantic_sha256")
+            and checkpoint.get("lammps_topology_semantic_sha256")
+            == context.get("topology_lammps_semantic_sha256")
+        ),
+    }
+    return {
+        "accepted": all(checks.values()),
+        "checkpoint_id": checkpoint.get("checkpoint_id"),
+        "iteration": checkpoint.get("iteration"),
+        "output_gro": str(output),
+        "topology": str(topology),
+        "checks": checks,
+        "failures": [name for name, passed in checks.items() if not passed],
+    }
 
 
 def write_geometry_checkpoint(
