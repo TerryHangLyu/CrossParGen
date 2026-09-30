@@ -14302,3 +14302,22 @@ full QC；只有 QC 通过才继续 GROMACS。检查点不匹配时仍硬拒绝�
 绝对路径，统一接入 package 路径解析后，真实 selector provenance 验证变为 `accepted=True`、无失败
 项并明确要求相对路径迁移。针对性测试最终为 `39 passed`，全量测试为
 `606 passed, 8 skipped`；compileall 和 `git diff --check` 通过。
+
+使用该实现和不可变 `a44e6f2` bundle 提交的 system361/100 作业 `2011607` 证明，规划器与执行器
+已经在昂贵阶段上对齐：任务没有重跑 selector、Cl- 插入或最初 20 万步 LAMMPS，而是成对恢复
+检查点并从 `geometry_repair/iteration_006` 继续。该轮短 soft-LAMMPS 后 bond fail=0、angle
+fail=0、piercing=0；独立 `pre_em_geometry_repair_audit.json`、cleanup L-BFGS 和 cleanup final QC
+均 accepted，L-BFGS Fmax 为 `89.242188`。任务最终仍退出的原因不是结构失败，而是最终中和验收
+重新读取了 `crosslinked_full_2d_raw/topol.top`。这个上游 raw topology 来自 counterion 中间阶段
+被下游检查点取代之前，`[ molecules ]` 中没有 `CL`；与此同时真正完成 cleanup 的
+`cleanup_profiles/post_crosslink_product/workdir/topol.top` 明确含有 `CL 200`，配对终态 GRO 也
+含有 200 个 Cl-。旧验收于是错误报告 topology_counterion_count=0、gro_counterion_count=200。
+
+修复让最终中和验收显式消费 cleanup profile 返回的成对终态
+`final_structure + final_topology`，要求二者位于同一个 staged workspace，任一缺失或只提供一项
+都会 fail closed。第二次中和 L-BFGS、counterion 数量/电荷、网络连通性和全部几何硬门槛仍照常
+执行；没有复制或猜测旧 raw topology，也没有降低门槛。审计新增
+`validation_input_source`、`validation_input_structure` 和 `validation_input_topology`，可直接证明最终
+消费者使用的是哪一对终态。回归测试专门构造“raw topology 无 CL、可信 cleanup topology 有
+CL 2”的恢复场景，确认只接受 cleanup 配对拓扑并完成最终验收。针对性测试为 `39 passed`，全量
+测试为 `607 passed, 8 skipped`，compileall 和 `git diff --check` 均通过。

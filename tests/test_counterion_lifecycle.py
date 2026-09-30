@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ from crosspargen.dry2d_integrated import (
     add_chloride_counterions,
     add_chloride_counterions_with_retries,
     audit_existing_chloride_counterions,
+    run_counterion_final_validation,
 )
 
 
@@ -164,6 +166,85 @@ def test_counterion_reuse_accepts_the_recorded_named_output_path(
 
     assert resumed["reused_existing_counterions"] is True
     assert all(resumed["reuse_provenance_validation"].values())
+
+
+def test_final_validation_consumes_cleanup_terminal_topology_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package, topology, raw_dir = _write_case(tmp_path)
+    inserted = add_chloride_counterions(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+    )
+    assert inserted["passed"]
+
+    cleanup_dir = package / "cleanup_profiles" / "post_crosslink_product" / "workdir"
+    cleanup_dir.mkdir(parents=True)
+    cleanup_gro = cleanup_dir / "final_lbfgs.gro"
+    cleanup_top = cleanup_dir / "topol.top"
+    shutil.copy2(raw_dir / "conf.gro", cleanup_gro)
+    shutil.copy2(raw_dir / "topol.top", cleanup_top)
+
+    # Reproduce a resumed run where the raw topology predates counterion
+    # insertion but the trusted downstream cleanup checkpoint is complete.
+    dry2d._remove_topology_molecule_in_place(raw_dir / "topol.top", "CL")
+
+    import crosspargen.membrane_geometry_qc as membrane_qc
+    import crosspargen.pe_aromatic_cleanup as cleanup
+    import crosspargen.topology as topology_module
+
+    def fake_lbfgs(
+        workdir: Path,
+        gro: str,
+        prefix: str,
+        *_args: object,
+        **_kwargs: object,
+    ) -> tuple[str, dict[str, object]]:
+        output = workdir / f"{prefix}.gro"
+        shutil.copy2(workdir / gro, output)
+        return output.name, {"lbfgs_ok": True, "maximum_force": 10.0}
+
+    monkeypatch.setattr(cleanup, "_run_lbfgs", fake_lbfgs)
+    monkeypatch.setattr(
+        cleanup,
+        "_qc",
+        lambda *_args, **_kwargs: {
+            "bond": {"missing_param_count": 0, "fail_count": 0},
+            "detect": {"piercing_count": 0},
+            "angle": {"missing_params": 0, "fail_count": 0},
+            "planarity": {"failure_count": 0},
+        },
+    )
+    monkeypatch.setattr(
+        membrane_qc,
+        "run_membrane_visual_geometry_qc",
+        lambda *_args, **_kwargs: {"accepted_membrane_geometry": True},
+    )
+    monkeypatch.setattr(
+        topology_module,
+        "audit_network_connectivity",
+        lambda *_args, **_kwargs: {"accepted": True, "component_count": 1},
+    )
+
+    result = run_counterion_final_validation(
+        package,
+        topology,
+        system="probe",
+        count=2,
+        source_gro_override=cleanup_gro,
+        source_topology_override=cleanup_top,
+    )
+
+    assert result["accepted"] is True
+    assert result["counterions"]["topology_counterion_count"] == 2
+    assert result["validation_input_source"] == "cleanup_profile_terminal"
+    assert Path(result["validation_input_topology"]) == cleanup_top.resolve()
+    assert Path(result["final_topology"]) == cleanup_top.resolve()
 
 
 def test_counterion_xyz_placement_uses_periodic_spatial_index(

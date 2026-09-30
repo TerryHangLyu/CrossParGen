@@ -4832,20 +4832,41 @@ def run_counterion_final_validation(
     jobs: int = 32,
     ntomp: int = 8,
     pbc_dimensions: str = "xy",
+    source_gro_override: Path | None = None,
+    source_topology_override: Path | None = None,
 ) -> dict[str, Any]:
     from .pe_aromatic_cleanup import _qc, _run_lbfgs
     from .membrane_geometry_qc import run_membrane_visual_geometry_qc
     from .topology import audit_network_connectivity
 
-    raw_dir = Path(topology["coordinates"]).resolve().parents[1]
-    cleanup_audit = read_json(package_dir / "cleanup_loop_audit.json")
-    cleanup_gro_name = cleanup_audit.get("final_em_gro")
-    if cleanup_gro_name and (raw_dir / cleanup_gro_name).is_file():
-        source_gro = raw_dir / cleanup_gro_name
+    if (source_gro_override is None) != (source_topology_override is None):
+        raise ValueError(
+            "Counterion final validation requires structure and topology "
+            "overrides as one provenance pair."
+        )
+    if source_gro_override is not None and source_topology_override is not None:
+        source_gro = source_gro_override.resolve()
+        installed_top = source_topology_override.resolve()
+        if source_gro.parent != installed_top.parent:
+            raise ValueError(
+                "Counterion final validation requires the cleanup terminal "
+                "structure and topology to share one staged workspace."
+            )
+        raw_dir = installed_top.parent
+        validation_input_source = "cleanup_profile_terminal"
     else:
-        cleanup_final = read_json(package_dir / "final_qc.json")
-        source_gro = Path(cleanup_final["final_structure"]).resolve()
-    installed_top = raw_dir / "topol.top"
+        raw_dir = Path(topology["coordinates"]).resolve().parents[1]
+        cleanup_audit = read_json(package_dir / "cleanup_loop_audit.json")
+        cleanup_gro_name = cleanup_audit.get("final_em_gro")
+        if cleanup_gro_name and (raw_dir / cleanup_gro_name).is_file():
+            source_gro = raw_dir / cleanup_gro_name
+        else:
+            cleanup_final = read_json(package_dir / "final_qc.json")
+            source_gro = Path(cleanup_final["final_structure"]).resolve()
+        installed_top = raw_dir / "topol.top"
+        validation_input_source = "legacy_raw_build_workspace"
+    if not source_gro.is_file():
+        raise FileNotFoundError(source_gro)
     if not installed_top.is_file():
         raise FileNotFoundError(installed_top)
     counterions = audit_existing_chloride_counterions(
@@ -4929,6 +4950,9 @@ def run_counterion_final_validation(
         "system": system,
         "accepted": accepted,
         "counterions": counterions,
+        "validation_input_source": validation_input_source,
+        "validation_input_structure": str(source_gro),
+        "validation_input_topology": str(installed_top),
         "covalent_cleanup_final_qc": str(package_dir / "final_qc.json"),
         "workdir": str(raw_dir),
         "final_gro": str(raw_dir / final_em_gro),
@@ -8407,6 +8431,8 @@ def run_one_system(
                 gmx_executable=resolved_gmx,
                 ntomp=gromacs_ntomp,
                 pbc_dimensions=pbc_dimensions,
+                source_gro_override=Path(str(cleanup["final_structure"])),
+                source_topology_override=Path(str(cleanup["final_topology"])),
             )
             counterions = {
                 "executed": True,
