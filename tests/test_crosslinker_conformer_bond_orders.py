@@ -5,7 +5,9 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
+import crosspargen.membrane_builder as membrane_builder
 from crosspargen.membrane_builder import (
+    _fit_crosslinker_with_target_fallback,
     _load_resp_crosslinker_template,
     _orient_crosslinker_about_endpoint_axis,
     _relax_crosslinker_to_endpoints,
@@ -222,3 +224,157 @@ def test_endpoint_axis_rotation_reports_unavoidable_z_overflow() -> None:
 
     assert audit["z_bounds_satisfied"] is False
     assert audit["z_out_of_bounds_atom_count"] >= 2
+
+
+def test_full_envelope_target_fallback_tries_next_direction(monkeypatch) -> None:
+    fit_calls: list[float] = []
+
+    def fake_relax(
+        _template,
+        _bonds,
+        _elements,
+        _charges,
+        endpoint_names,
+        target_a,
+        target_b,
+    ):
+        fit_calls.append(float(target_a[2]))
+        return {
+            endpoint_names[0]: np.asarray(target_a, dtype=float),
+            "M": (np.asarray(target_a) + np.asarray(target_b)) / 2.0,
+            endpoint_names[1]: np.asarray(target_b, dtype=float),
+        }, {"fit_marker": float(target_a[2])}
+
+    def fake_orient(fitted, _endpoint_names, **_kwargs):
+        feasible = bool(fitted["A"][2] > 0.5)
+        return fitted, {
+            "z_bounds_satisfied": feasible,
+            "z_out_of_bounds_atom_count": 0 if feasible else 1,
+            "maximum_z_overflow_A": 0.0 if feasible else 0.09,
+            "severe_overlap_count_below_0_8_A": 0,
+            "minimum_nonendpoint_clearance_A": 2.0,
+        }
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", fake_relax
+    )
+    monkeypatch.setattr(
+        membrane_builder, "_orient_crosslinker_about_endpoint_axis", fake_orient
+    )
+    candidates = [
+        {
+            "score": (0, 0.0, -10.0, 0),
+            "candidate_order": 0,
+            "target_a": np.array([0.0, 0.0, 0.0]),
+            "target_b": np.array([2.0, 0.0, 0.0]),
+            "clearance": 10.0,
+            "audit": {"wall_out_of_bounds_endpoint_count": 0},
+        },
+        {
+            "score": (0, 0.0, -9.0, 1),
+            "candidate_order": 1,
+            "target_a": np.array([0.0, 0.0, 1.0]),
+            "target_b": np.array([2.0, 0.0, 1.0]),
+            "clearance": 9.0,
+            "audit": {"wall_out_of_bounds_endpoint_count": 0},
+        },
+    ]
+
+    _fitted, audit, target_audit, clearance = (
+        _fit_crosslinker_with_target_fallback(
+            target_candidates=candidates,
+            linker_template={},
+            linker_bonds=[],
+            linker_elements={},
+            linker_formal_charges={},
+            endpoint_names=("A", "B"),
+            existing_points_A=np.empty((0, 3)),
+            box_z_A=100.0,
+        )
+    )
+
+    fallback = audit["full_envelope_target_fallback"]
+    assert fit_calls == [0.0, 1.0]
+    assert fallback["fallback_used"] is True
+    assert fallback["attempts_evaluated"] == 2
+    assert fallback["selected_candidate_rank"] == 1
+    assert fallback["selected_z_bounds_satisfied"] is True
+    assert target_audit["candidate_rank"] == 1
+    assert clearance == 9.0
+
+
+def test_full_envelope_target_fallback_preserves_feasible_first_choice(
+    monkeypatch,
+) -> None:
+    fit_calls = 0
+
+    def fake_relax(
+        _template,
+        _bonds,
+        _elements,
+        _charges,
+        endpoint_names,
+        target_a,
+        target_b,
+    ):
+        nonlocal fit_calls
+        fit_calls += 1
+        return {
+            endpoint_names[0]: np.asarray(target_a, dtype=float),
+            endpoint_names[1]: np.asarray(target_b, dtype=float),
+        }, {}
+
+    def fake_orient(fitted, _endpoint_names, **_kwargs):
+        return fitted, {
+            "z_bounds_satisfied": True,
+            "z_out_of_bounds_atom_count": 0,
+            "maximum_z_overflow_A": 0.0,
+            "severe_overlap_count_below_0_8_A": 0,
+            "minimum_nonendpoint_clearance_A": 3.0,
+        }
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", fake_relax
+    )
+    monkeypatch.setattr(
+        membrane_builder, "_orient_crosslinker_about_endpoint_axis", fake_orient
+    )
+    candidates = [
+        {
+            "score": (0, 0.0, -10.0, 0),
+            "candidate_order": 0,
+            "target_a": np.array([0.0, 0.0, 1.0]),
+            "target_b": np.array([2.0, 0.0, 1.0]),
+            "clearance": 10.0,
+            "audit": {"wall_out_of_bounds_endpoint_count": 0},
+        },
+        {
+            "score": (0, 0.0, -9.0, 1),
+            "candidate_order": 1,
+            "target_a": np.array([0.0, 0.0, 2.0]),
+            "target_b": np.array([2.0, 0.0, 2.0]),
+            "clearance": 9.0,
+            "audit": {"wall_out_of_bounds_endpoint_count": 0},
+        },
+    ]
+
+    _fitted, audit, target_audit, clearance = (
+        _fit_crosslinker_with_target_fallback(
+            target_candidates=candidates,
+            linker_template={},
+            linker_bonds=[],
+            linker_elements={},
+            linker_formal_charges={},
+            endpoint_names=("A", "B"),
+            existing_points_A=np.empty((0, 3)),
+            box_z_A=100.0,
+        )
+    )
+
+    fallback = audit["full_envelope_target_fallback"]
+    assert fit_calls == 1
+    assert fallback["fallback_used"] is False
+    assert fallback["attempts_evaluated"] == 1
+    assert fallback["selected_candidate_rank"] == 0
+    assert target_audit["candidate_rank"] == 0
+    assert clearance == 10.0

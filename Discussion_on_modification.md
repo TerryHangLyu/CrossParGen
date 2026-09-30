@@ -14013,3 +14013,27 @@ threads/core；该任务 `ReqTRES=cpu=8`、`CPUs/Task=8`，但 core 粒度分配
 post-crosslink cleanup 的几何 worker 数统一继承已经过 `runtime_resources` 验证的有效物理核心
 宽度，并增加参数贯通测试。为保持本轮端到端验证的单变量性质，运行中的 `f56ab18` release
 暂不替换；先继续观察是否存在更高优先级的真实生产错误，再一次性完成 bundle 收尾修复。
+
+system091/100 作业 `2010691` 使用 `f56ab18` bundle，于完成 first-dry、pre-crosslink cleanup
+和 100 对正式 selector 后，在全原子交联结构生成阶段退出；未启动 post-crosslink topology、
+counterion、LAMMPS 或 GROMACS。根因不是 selector 约束、墙 cutoff 或通信距离，而是 link 12
+的 XLK 完整原子包络：旧实现先按两个连接端点的墙距和支化位点 clearance 选定唯一目标方向，
+随后只允许完整 XLK 绕端点连线旋转。对该已选方向做 `0.01 degree` 全周扫描后，最佳最小墙距
+仍只有约 `1.45465 A`，低于既定 `1.5 A` 原始放置硬门槛；因此单纯加密轴向旋转不足以解决，
+也不能通过降低门槛掩盖。
+
+修复保持 selector 的 100 对交联边和所有硬约束不变，并保持 `1.5 A` 墙距不变。构建器先尝试
+原有首选端点目标方向；只有完整 XLK 经固定端点 UFF 拟合和轴向旋转后仍无法满足墙距时，才按
+既有、确定排序尝试其他端点目标方向。每个候选仍执行完整包络、严重重叠和墙距评价；首选可行
+时仍只拟合一次。审计新增 fallback policy、候选总数、实际尝试数、选择 rank/order 和逐次结果。
+若所有候选仍不可行，原有硬失败保持不变，不会接受危险结构。
+
+在生产 package 的只读精简副本上复用原 100 对 selector plan 做真实 raw-build 回归，100 个
+XLK 全部生成且 `crosslinker_z_bounds_failure_count=0`。原失败 link 12 在第二个排序候选
+（原始生成顺序 55）即满足完整包络墙距，其他 99 个 link 保持首选路径。针对性测试为
+`49 passed`，完整测试为 `593 passed, 8 skipped`；compileall 和 `git diff --check` 通过。
+
+用户再次要求审视 CrossParGen 是否因持续兼容修复积累了过多状态、选项和重复判断。该审查是
+必要的，但当前仍先集中完成不可变 Slurm bundle 与八套生产任务；不会在这个故障修复中混入
+全仓状态机重构。生产验证完成后将单独盘点 planner/executor 重复状态、兼容迁移、审计层级、
+路径别名和可合并参数，并以删除冗余而不是新增用户选项为原则处理。

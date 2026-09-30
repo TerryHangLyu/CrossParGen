@@ -38,6 +38,9 @@ SELECTOR_PLAN_PROVENANCE_VERSION = "selector_plan_single_invocation_v1"
 CROSSLINKER_AXIS_ORIENTATION_POLICY_VERSION = (
     "crosslinker_endpoint_axis_wall_orientation_v2"
 )
+CROSSLINKER_TARGET_FALLBACK_POLICY_VERSION = (
+    "crosslinker_full_envelope_target_fallback_v1"
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -1976,6 +1979,149 @@ def _orient_crosslinker_about_endpoint_axis(
     return oriented, metrics
 
 
+def _fit_crosslinker_with_target_fallback(
+    *,
+    target_candidates: list[dict[str, Any]],
+    linker_template: dict[str, np.ndarray],
+    linker_bonds: list[tuple[str, str, float | str]],
+    linker_elements: dict[str, str],
+    linker_formal_charges: dict[str, int],
+    endpoint_names: tuple[str, str],
+    existing_points_A: np.ndarray,
+    box_z_A: float | None,
+) -> tuple[dict[str, np.ndarray], dict[str, Any], dict[str, Any], float]:
+    """Fit the preferred endpoint targets, then try alternatives if wall-infeasible."""
+
+    if not target_candidates:
+        raise ValueError("No crosslinker endpoint target candidates were generated")
+
+    attempts: list[dict[str, Any]] = []
+    best_fallback: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+    selected: dict[str, Any] | None = None
+    for rank, candidate in enumerate(target_candidates):
+        target_a = np.asarray(candidate["target_a"], dtype=float)
+        target_b = np.asarray(candidate["target_b"], dtype=float)
+        target_length = float(np.linalg.norm(target_b - target_a))
+        target_audit = {
+            **candidate["audit"],
+            "candidate_rank": rank,
+            "candidate_count": len(target_candidates),
+        }
+        if target_length <= 1.0e-12:
+            attempts.append(
+                {
+                    "candidate_rank": rank,
+                    "candidate_order": int(candidate["candidate_order"]),
+                    "fit_succeeded": False,
+                    "failure": "degenerate_target_endpoints",
+                    "endpoint_target_selection": target_audit,
+                }
+            )
+            continue
+        try:
+            fitted, fit_audit = _relax_crosslinker_to_endpoints(
+                linker_template,
+                linker_bonds,
+                linker_elements,
+                linker_formal_charges,
+                endpoint_names,
+                target_a,
+                target_b,
+            )
+            fitted, orientation = _orient_crosslinker_about_endpoint_axis(
+                fitted,
+                endpoint_names,
+                box_z_A=box_z_A,
+                existing_points_A=existing_points_A,
+            )
+        except (RuntimeError, ValueError) as exc:
+            attempts.append(
+                {
+                    "candidate_rank": rank,
+                    "candidate_order": int(candidate["candidate_order"]),
+                    "fit_succeeded": False,
+                    "failure": f"{type(exc).__name__}: {exc}",
+                    "endpoint_target_selection": target_audit,
+                }
+            )
+            continue
+
+        fit_audit["endpoint_axis_orientation"] = orientation
+        fit_audit["endpoint_target_selection"] = target_audit
+        attempt = {
+            "candidate_rank": rank,
+            "candidate_order": int(candidate["candidate_order"]),
+            "fit_succeeded": True,
+            "z_bounds_satisfied": bool(orientation["z_bounds_satisfied"]),
+            "z_out_of_bounds_atom_count": int(
+                orientation["z_out_of_bounds_atom_count"]
+            ),
+            "maximum_z_overflow_A": float(orientation["maximum_z_overflow_A"]),
+            "severe_overlap_count_below_0_8_A": int(
+                orientation["severe_overlap_count_below_0_8_A"]
+            ),
+            "minimum_nonendpoint_clearance_A": orientation[
+                "minimum_nonendpoint_clearance_A"
+            ],
+            "endpoint_target_selection": target_audit,
+        }
+        attempts.append(attempt)
+        minimum_clearance = orientation["minimum_nonendpoint_clearance_A"]
+        fallback_score = (
+            0 if orientation["z_bounds_satisfied"] else 1,
+            int(orientation["z_out_of_bounds_atom_count"]),
+            round(float(orientation["maximum_z_overflow_A"]), 12),
+            int(orientation["severe_overlap_count_below_0_8_A"]),
+            -float(minimum_clearance)
+            if minimum_clearance is not None
+            else math.inf,
+            tuple(candidate["score"]),
+        )
+        result = {
+            "fitted": fitted,
+            "fit_audit": fit_audit,
+            "target_audit": target_audit,
+            "clearance": float(candidate["clearance"]),
+            "candidate_rank": rank,
+            "candidate_order": int(candidate["candidate_order"]),
+        }
+        if best_fallback is None or fallback_score < best_fallback[0]:
+            best_fallback = (fallback_score, result)
+        if orientation["z_bounds_satisfied"]:
+            selected = result
+            break
+
+    if selected is None and best_fallback is not None:
+        selected = best_fallback[1]
+    if selected is None:
+        failures = [row.get("failure", "unknown") for row in attempts]
+        raise ValueError(
+            "No crosslinker endpoint target candidate could be fitted: "
+            + "; ".join(failures)
+        )
+
+    selected["fit_audit"]["full_envelope_target_fallback"] = {
+        "policy_version": CROSSLINKER_TARGET_FALLBACK_POLICY_VERSION,
+        "candidate_count": len(target_candidates),
+        "attempts_evaluated": len(attempts),
+        "selected_candidate_rank": int(selected["candidate_rank"]),
+        "selected_candidate_order": int(selected["candidate_order"]),
+        "fallback_used": bool(selected["candidate_rank"] > 0),
+        "selected_z_bounds_satisfied": bool(
+            selected["fit_audit"]["endpoint_axis_orientation"][
+                "z_bounds_satisfied"
+            ]
+        ),
+        "attempts": attempts,
+    }
+    return (
+        selected["fitted"],
+        selected["fit_audit"],
+        selected["target_audit"],
+        selected["clearance"],
+    )
+
+
 def _dedup_projected_rows(rows: list[dict[str, str]]) -> dict[str, list[dict[str, str]]]:
     grouped: dict[str, dict[str, dict[str, str]]] = collections.defaultdict(dict)
     for row in rows:
@@ -2738,11 +2884,10 @@ def build_all_atom_membrane(
             vector = np.array([1.0, 0.0, 0.0])
             distance = float(np.linalg.norm(vector))
         base_unit = vector / distance
-        unit = base_unit
-        best_target_score: tuple[Any, ...] | None = None
-        best_targets = None
-        best_target_audit: dict[str, Any] | None = None
-        for candidate_unit in endpoint_unit_candidates(base_unit):
+        target_candidates: list[dict[str, Any]] = []
+        for candidate_order, candidate_unit in enumerate(
+            endpoint_unit_candidates(base_unit)
+        ):
             candidate_a = point_a + target_distance_a_A * candidate_unit
             candidate_b = point_b_for_linker - target_distance_b_A * candidate_unit
             clearance = endpoint_clearance(candidate_a, candidate_b, key_a, key_b)
@@ -2758,62 +2903,51 @@ def build_all_atom_membrane(
                 int(np.count_nonzero(wall_overflows > 1.0e-9)),
                 round(float(wall_overflows.max(initial=0.0)), 12),
                 -clearance,
+                candidate_order,
             )
-            if best_target_score is None or target_score < best_target_score:
-                best_target_score = target_score
-                unit = candidate_unit
-                best_targets = (candidate_a, candidate_b)
-                best_target_audit = {
-                    "wall_out_of_bounds_endpoint_count": target_score[0],
-                    "maximum_wall_overflow_A": target_score[1],
-                    "minimum_branch_site_clearance_A": (
-                        clearance if math.isfinite(clearance) else None
-                    ),
-                    "z_margin_A": (
-                        DRY2D_XLINK_PLACEMENT_MARGIN_A
-                        if relaxed_box is not None
-                        and geometry_mode != "periodic_3d_bulk"
-                        else None
-                    ),
+            target_candidates.append(
+                {
+                    "score": target_score,
+                    "candidate_order": candidate_order,
+                    "target_a": candidate_a,
+                    "target_b": candidate_b,
+                    "clearance": clearance,
+                    "audit": {
+                        "wall_out_of_bounds_endpoint_count": target_score[0],
+                        "maximum_wall_overflow_A": target_score[1],
+                        "minimum_branch_site_clearance_A": (
+                            clearance if math.isfinite(clearance) else None
+                        ),
+                        "z_margin_A": (
+                            DRY2D_XLINK_PLACEMENT_MARGIN_A
+                            if relaxed_box is not None
+                            and geometry_mode != "periodic_3d_bulk"
+                            else None
+                        ),
+                    },
                 }
-        target_a = point_a + target_distance_a_A * unit
-        target_b = point_b_for_linker - target_distance_b_A * unit
-        if best_targets is not None:
-            target_a, target_b = best_targets
-        best_clearance = (
-            float(best_target_audit["minimum_branch_site_clearance_A"])
-            if best_target_audit is not None
-            and best_target_audit["minimum_branch_site_clearance_A"] is not None
-            else float("inf")
-        )
-        target_vector = target_b - target_a
-        target_length = float(np.linalg.norm(target_vector))
-        if target_length <= 1.0e-12:
-            raise ValueError(f"XLINK {link_id} target endpoints are degenerate")
-        fitted_linker, fitted_linker_audit = _relax_crosslinker_to_endpoints(
-            linker_template,
-            linker_bonds,
-            linker_elements,
-            linker_formal_charges,
-            (linker_atoms[0], linker_atoms[1]),
-            target_a,
-            target_b,
-        )
-        existing_points = np.array([atom["xyz"] for atom in atoms], dtype=float)
-        fitted_linker, axial_orientation_audit = (
-            _orient_crosslinker_about_endpoint_axis(
-                fitted_linker,
-                (linker_atoms[0], linker_atoms[1]),
-                box_z_A=(
-                    float(relaxed_box[2])
-                    if relaxed_box is not None and geometry_mode != "periodic_3d_bulk"
-                    else None
-                ),
-                existing_points_A=existing_points,
             )
+        target_candidates.sort(key=lambda row: row["score"])
+        existing_points = np.array([atom["xyz"] for atom in atoms], dtype=float)
+        (
+            fitted_linker,
+            fitted_linker_audit,
+            best_target_audit,
+            best_clearance,
+        ) = _fit_crosslinker_with_target_fallback(
+            target_candidates=target_candidates,
+            linker_template=linker_template,
+            linker_bonds=linker_bonds,
+            linker_elements=linker_elements,
+            linker_formal_charges=linker_formal_charges,
+            endpoint_names=(linker_atoms[0], linker_atoms[1]),
+            existing_points_A=existing_points,
+            box_z_A=(
+                float(relaxed_box[2])
+                if relaxed_box is not None and geometry_mode != "periodic_3d_bulk"
+                else None
+            ),
         )
-        fitted_linker_audit["endpoint_axis_orientation"] = axial_orientation_audit
-        fitted_linker_audit["endpoint_target_selection"] = best_target_audit
         linker_fit_audits.append({"link_id": link_id, **fitted_linker_audit})
         atom_start = serial
         endpoint_serial: dict[str, int] = {}
@@ -3027,6 +3161,9 @@ def build_all_atom_membrane(
         "crosslinker_z_bounds_passed": not crosslinker_z_bounds_failures,
         "crosslinker_axis_orientation_policy_version": (
             CROSSLINKER_AXIS_ORIENTATION_POLICY_VERSION
+        ),
+        "crosslinker_target_fallback_policy_version": (
+            CROSSLINKER_TARGET_FALLBACK_POLICY_VERSION
         ),
         "crosslinker_z_margin_A": DRY2D_XLINK_PLACEMENT_MARGIN_A,
         "crosslinker_z_bounds_failures": [
