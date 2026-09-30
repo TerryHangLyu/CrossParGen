@@ -173,6 +173,14 @@ def validate_build_resources(
             f"LAMMPS Kokkos requested {lammps_kokkos_threads} host threads but "
             f"only {len(physical)} distinct physical cores are available"
         )
+    cleanup_jobs = min(
+        len(physical),
+        max(
+            gromacs_ntomp,
+            lammps_ranks,
+            lammps_gpu_ranks * lammps_kokkos_threads,
+        ),
+    )
     return {
         **resources,
         "accepted": not failures,
@@ -183,6 +191,8 @@ def validate_build_resources(
         "available_physical_core_count": len(physical),
         "available_physical_core_cpu_ids": physical_cpu_ids,
         "available_physical_cores": [list(value) for value in physical],
+        "effective_cleanup_jobs": cleanup_jobs,
+        "cleanup_jobs_source": "derived_from_validated_build_resources",
         "gromacs_required": require_gromacs,
         "lammps_required": require_lammps,
     }

@@ -92,6 +92,36 @@ def test_noncontiguous_twelve_core_affinity_is_accepted(monkeypatch) -> None:
     assert audit["accepted"] is True
     assert audit["parent_cpus_allowed_list"] == cpus
     assert audit["available_physical_core_cpu_ids"] == cpus
+    assert audit["effective_cleanup_jobs"] == 12
+    assert audit["cleanup_jobs_source"] == (
+        "derived_from_validated_build_resources"
+    )
+
+
+def test_cleanup_jobs_follow_requested_width_without_using_extra_cores(
+    monkeypatch,
+) -> None:
+    cpus = [2, 4, 7, 11, 16, 22, 29, 37, 46, 56, 67, 79]
+    monkeypatch.setattr(
+        runtime_resources,
+        "reserved_cpu_candidates",
+        lambda: (cpus, "test_noncontiguous_cpuset"),
+    )
+    monkeypatch.setattr(
+        runtime_resources, "physical_core_key", lambda cpu: (0, cpu)
+    )
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(cpus))
+    request = runtime_resources.resolve_build_resource_options(
+        gromacs_ntomp=8,
+        annealing_ntomp=None,
+        lammps_ranks=8,
+    )
+
+    audit = runtime_resources.validate_build_resources(request)
+
+    assert audit["accepted"] is True
+    assert audit["available_physical_core_count"] == 12
+    assert audit["effective_cleanup_jobs"] == 8
 
 
 def test_thirteen_ranks_fail_with_twelve_allowed_cores(monkeypatch) -> None:

@@ -356,6 +356,7 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
         assert kwargs["execute"] is True
         assert kwargs["ntomp"] == 12
         assert kwargs["lammps_ranks"] == 12
+        assert kwargs["cleanup_jobs"] == 12
         assert kwargs["initial_cleanup_contract"].profile.value == "initial_packed_source"
         assert kwargs["initial_cleanup_contract"].expected_component_count == 10
         workdir = target / "first_dry_relaxation"
@@ -385,6 +386,7 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
     def fake_cleanup(_target, **kwargs):
         assert kwargs["ntomp"] == 12
         assert kwargs["lammps_ranks"] == 12
+        assert kwargs["jobs"] == 12
         return {
             "accepted": True,
             "final_structure": str(kwargs["source_gro"]),
@@ -443,6 +445,10 @@ def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
     assert result["source_cleanup"]["accepted"] is True
     assert result["runtime_resources"]["effective_gromacs_ntomp"] == 12
     assert result["runtime_resources"]["effective_lammps_ranks"] == 12
+    assert result["runtime_resources"]["effective_cleanup_jobs"] == 12
+    assert result["runtime_resources"]["cleanup_jobs_source"] == (
+        "derived_from_validated_build_resources"
+    )
 
 
 def test_auto_resp_materializes_requested_ordinary_chain(

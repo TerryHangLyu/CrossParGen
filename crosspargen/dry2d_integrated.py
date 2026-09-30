@@ -7483,6 +7483,7 @@ def run_one_system(
     lammps_kokkos_threads = int(
         runtime_resources.get("effective_lammps_kokkos_threads", 1)
     )
+    cleanup_jobs = int(runtime_resources["effective_cleanup_jobs"])
     annealing_energy_search_options = dict(
         annealing_energy_search_options or {}
     )
@@ -7866,6 +7867,7 @@ def run_one_system(
             else None
         ),
         cleanup_system=system,
+        cleanup_jobs=cleanup_jobs,
         lammps_command=resolved_lammps,
         lammps_cpu_command=resolved_lammps_cpu,
         mpiexec_command=resolved_mpiexec,
@@ -7910,6 +7912,7 @@ def run_one_system(
                 crosslinker_resname=None,
             ),
             gmx_executable=resolved_gmx,
+            jobs=cleanup_jobs,
             ntomp=gromacs_ntomp,
             request_gpu=request_gpu,
             lammps_command=resolved_lammps,
@@ -8186,6 +8189,7 @@ def run_one_system(
                 expected_crosslinker_external_bonds=2,
             ),
             gmx_executable=resolved_gmx,
+            jobs=cleanup_jobs,
             ntomp=gromacs_ntomp,
             request_gpu=request_gpu,
             lammps_command=resolved_lammps,

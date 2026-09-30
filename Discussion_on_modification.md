@@ -14037,3 +14037,21 @@ XLK 全部生成且 `crosslinker_z_bounds_failure_count=0`。原失败 link 12 �
 必要的，但当前仍先集中完成不可变 Slurm bundle 与八套生产任务；不会在这个故障修复中混入
 全仓状态机重构。生产验证完成后将单独盘点 planner/executor 重复状态、兼容迁移、审计层级、
 路径别名和可合并参数，并以删除冗余而不是新增用户选项为原则处理。
+
+XLK 方向回退修复提交为
+`ad4c8b6eac46f74df8292390b6d1d2c433e7b40d`（`Retry wall-safe crosslinker target
+directions`）。对应不可变 bundle 为 `dist/crosspargen-slurm-bundle-ad4c8b6.tar`，大小
+`2,551,121,920` 字节，SHA256
+`bf715ee15b085dc51eb8c67661bffac844bb5af88e8159391412d67f57a82b9d`。解包后的三套环境
+归档均通过 SHA256 校验；manifest 记录同一完整 commit、`tracked_worktree_dirty=false`，应用
+源码包含 `crosslinker_full_envelope_target_fallback_v1`。八套提交脚本均已指向该 release；
+system091/100 使用原 run-dir 的恢复任务为 `2010770`，提交时因四个计算节点均被现有生产任务
+占用而排队，不影响已运行任务的私有 bundle 副本。
+
+等待生产 slot 期间，针对日志中的 `--jobs 32` 做了最小资源收口。cleanup worker 数不新增 CLI，
+而由唯一的 `validate_build_resources()` 根据已验证的 GROMACS ntomp、LAMMPS CPU ranks、GPU
+ranks/Kokkos threads 计算，并受当前可用物理核心数上限约束；dry2d、bulk3d、ordinary mode 的
+first-dry、pre-crosslink 和 post-crosslink cleanup 只消费该审计结果。因而 8-core Slurm 作业
+自动得到 `--jobs 8`，12-core 作业得到 12；即使 cpuset CPU 编号不连续也不作连续编号假设，
+有额外空闲核心时也不会超过用户已请求的计算宽度。针对性测试为 `45 passed, 1 skipped`，完整
+测试为 `594 passed, 8 skipped`，compileall 与 `git diff --check` 通过。
