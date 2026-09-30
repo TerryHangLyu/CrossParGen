@@ -14332,3 +14332,29 @@ dictionary 仍原样保留 `2011607` 私有 scratch 中的 `final_structure`/`fi
 cleanup audit 的两个路径改成已删除 Slurm scratch 形式，确认复用结果返回当前 package 中真实文件
 且不会再次调用 cleanup。针对性测试为 `39 passed`，全量测试为 `607 passed, 8 skipped`，
 compileall 和 `git diff --check` 通过。
+
+用户准备把已经完成的四套 80-crosslink 干膜转移到另一台服务器做溶胀模拟。核查确认正式交付物不是
+中间 `formal_annealing/` 或某个 adaptive cycle，而是每个 run-dir 下通过最终候选选择后发布的
+`run/package/make_membrane_crosslinked/` 自包含目录。该目录包含
+`selected_dry_crosslinked_membrane.gro`、`topol.top`、体系命名的
+`PYRIDINE_*_LIGPARGEN_FULL.ff/`、`posre.itp`、`crosspargen_wall_atomtypes.itp`、候选评分以及
+`dry_stage_complete.json`/topology bundle 审计。相对 include closure 已完整发布，四套目录约
+13--17 MB；跨服务器传输应整体复制该目录，避免只复制 GRO/TOP 而遗漏力场或辅助 ITP。
+四个正式 GRO 的盒高均核验为 `10.00000 nm`；完整盒子分别为 091/80
+`5.69180 x 5.69180 x 10.00000 nm`、181/80 `6.05704 x 6.05704 x 10.00000 nm`、271/80
+`6.31266 x 6.31266 x 10.00000 nm`、361/80 `6.53081 x 6.53081 x 10.00000 nm`。
+
+终态拓扑 lineage 修复提交为 `0cf4c2a4bc9872797e4fca6437aa14dbaa46ca97`，随后真实作业
+`2011662` 又在任何模拟启动前暴露 cleanup reuse 返回值仍保留旧 scratch 字符串的问题；路径返回
+修复提交为 `f70a42808e4a54d213eb3bee8686a591f61db443`。对应不可变 bundle
+`crosspargen-slurm-bundle-f70a428.tar` 大小为 `2551152640` 字节，SHA256 为
+`67db56a60112a94380bc91a407d04b30e8c71b0043c173d43692a342b56508b3`；三个环境校验、clean
+manifest commit 和包内修复均已验证，八份提交脚本切换后全部通过 `bash -n`。
+
+system361/100 随后提交为作业 `2011680`。真实运行没有再次执行 selector、counterion insertion、
+初始 20 万步 LAMMPS 或局部几何修复；cleanup terminal 两个旧路径均被重定位到当前私有 workspace。
+`neutral_final_validation_audit.json` 显示 `validation_input_source=cleanup_profile_terminal`，GRO 和
+topology 中均为 200 个 Cl-，有效总电荷为 0，最终中和与 final QC 均 accepted，随后正常进入正式
+11 ns GROMACS 退火。记录本段时已推进至 6.208 ns，所有分段 returncode=0。system271/100 已完成
+正式 11 ns 并在 adaptive cycle 3 未满足能量收敛后按设计进入 cycle 4；这不是失败。两项仍在 Slurm
+中运行，目标保持活动，最终完成状态需在作业退出后结合 sacct 和 completion audit 再确认。
