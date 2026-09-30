@@ -14358,3 +14358,51 @@ topology 中均为 200 个 Cl-，有效总电荷为 0，最终中和与 final QC
 11 ns GROMACS 退火。记录本段时已推进至 6.208 ns，所有分段 returncode=0。system271/100 已完成
 正式 11 ns 并在 adaptive cycle 3 未满足能量收敛后按设计进入 cycle 4；这不是失败。两项仍在 Slurm
 中运行，目标保持活动，最终完成状态需在作业退出后结合 sacct 和 completion audit 再确认。
+
+后续核验确认 system361/100 作业 `2011680` 已以 `COMPLETED 0:0` 结束，
+`dry2d_completion_audit.json`、formal annealing、post-EM、adaptive integration/post-QC 和最终
+`make_membrane_crosslinked/dry_stage_complete.json` 均 accepted。当前八项生产任务只剩
+system271/100 作业 `2011207`；其 adaptive cycle 5 能量为 `-519382.59 kJ/mol`，未优于当时最佳
+`-523904.81 kJ/mol`，无改善计数为 `1/2`，因而按协议进入 cycle 6，并非失败。
+
+用户要求报告四套 80-crosslink 干膜的拓扑和空间均匀性。直接读取最终 run-dir 审计确认：四套均为
+80 个 XLK、160 个互不重复的反应端点，每条链严格 16 个端点，chain endpoint CV=0；无链内交联，
+最小序列间隔为 3，最大未交联连续区段为 12（等于硬上限）。091/181/271/361 分别覆盖 40/41/40/42
+个不同链对（总共 45 个可能链对），任一链对最多 4/4/4/5 条交联，每条链至少连接 7 个不同伙伴；
+branch-index 精确配额均通过，selector refinement accepted 且 spatial guard violation=0。最终 topology
+均通过 pdb2gmx/grompp，missing parameters=0；体系带 `160 Cl-` 后中性。最终几何 QC 的 bond、angle、
+piercing、planarity、非周期 z crossing 均为 0，10 条高分子链形成单一连通网络
+(`network_component_count=1`)。
+
+最终发布结构均来自 adaptive search 的 best-observed-energy minimum。091/181/271/361 的膜面
+`inplane_ratio` 分别为 1.0062/1.0141/1.0334/1.0058，厚度 CV 为
+0.02523/0.02269/0.02911/0.02507，聚合物 XY 5x5 网格 CV 为
+0.03018/0.02924/0.03114/0.03030，上下半膜不平衡度为
+0.00859/0.00206/0.00352/0.00430，说明整体膜面、厚度和聚合物密度分布都很均匀。交联剂自身的
+XY 5x5 CV 为 0.4927/0.4208/0.4023/0.4122，均略高于参考阈值 0.4；z 向 10-bin CV 为
+0.3446/0.4330/0.2622/0.3666，其中 181 高于参考阈值 0.4。此次生产明确使用
+`--uniformity-report-only`，故这些是比较用软指标，不推翻精确交联数、连通性和 post-QC 硬门槛；
+四套最终 uniformity QC 本身均成功执行、数值有限且 accepted。
+
+用户随后要求归纳 Slurm bundle 的修改。bundle 层的最终设计不是新增“服务器架构模式”选项，而是
+固定采用同一个事务式生命周期，把服务器差异留给 Slurm wrapper 的 workspace 选择。bundle 现在
+封装并校验 main/GROMACS、QM sidecar 和 LAMMPS/OpenMPI 三套环境，同时携带当前 CrossParGen
+源码、`pe_cc_smoke` cleanup runtime、配置和脚本；manifest 记录完整 Git commit、dirty 状态、环境
+来源和 SHA256，安装端无需 Conda 或网络，并由 `conda-unpack` 重定位前缀。BOSS、ORCA、用户
+run-dir 和化学输入仍因许可/职责边界不进入通用 runtime bundle。
+
+每个 batch job 固定创建唯一私有 workspace，优先使用站点 scratch/`SLURM_TMPDIR`，在其中复制
+压缩 bundle、解包运行时并暂存整个科学 job-dir；`job_command.sh` 只使用相对路径，因此不依赖上次
+作业已删除的临时绝对路径。正常完成、命令失败和 HUP/INT/TERM/USR1 取消路径都走同一最终 rsync；
+同步成功才删除临时目录，同步失败则保留并以 74 退出。Slurm 日志留在持久目录并排除于反向 rsync，
+避免覆盖仍由 Slurm 写入的日志。submit-host 与 compute-node 挂载点不同时显式传递两侧根路径；这
+解决了本机 `/scratch/shared` 与计算节点 `/store` 的不同视图。
+
+资源层按老师限定改为单 Slurm task、8 个物理核心和 1 块 GPU。CPU LAMMPS 先从 cpuset 验证 8 个
+不同物理核，再显式声明本地 Open MPI slots、启动 8 ranks x 1 thread 并逐 rank affinity 审计，不使用
+oversubscribe。GROMACS GPU 与 LAMMPS acceleration 分开判定；当前 bundle 的 LAMMPS GPU 架构不
+匹配时，生产命令明确使用 stage-local CPU 模式，但 GROMACS 仍可使用已分配 GPU。compute-node
+doctor 在正式命令前检查 GPU、GROMACS CUDA、三套环境和包内 runtime。strict-shell activation、
+CUDA 模块加载、早期错误日志保留和 graceful cancellation 也一并加固。当前生产使用的不可变归档是
+`crosspargen-slurm-bundle-f70a428.tar`；这些 bundle/wrapper 改动与 selector、counterion、cleanup
+续跑等 CrossParGen 主程序修复是两个层次，后者只是被同一不可变 bundle 一起发布。
