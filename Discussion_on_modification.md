@@ -14256,3 +14256,11 @@ checkpoint context 合法地记录 `counterion_count=null`；新 target assessme
 200 个 Cl- 的 context、GRO 和 topology 数量。新增 null-count 回归后，针对性测试 `30 passed`，
 全量测试仍为 `604 passed, 8 skipped`，compileall 和 `git diff --check` 通过。作业 `2011456`
 退出时由 wrapper 正常同步，未启动 all-atom rebuild、LAMMPS 或 GROMACS，也未丢失旧检查点。
+
+该边界修复提交并推送为 `5990e507eb541e5b8d277a296b93f91312970c12`（`5990e50`，
+`Handle legacy null checkpoint context`）。不可变
+`dist/crosspargen-slurm-bundle-5990e50.tar` 大小为 `2551142400` 字节，SHA256 为
+`d9206131665db39f28baa8d6386d6fc0b3427b49ffed8be05f3da44d179eb2d8`；三个环境校验和、clean
+manifest commit 及包内 null-safe 代码均已验证。发布目录为
+`dist/server-releases/5990e50/crosspargen-slurm-bundle`，八份 future submission 脚本统一切换并
+通过 `bash -n`，旧 release 继续保留且未被覆盖。
