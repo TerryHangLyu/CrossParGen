@@ -14450,3 +14450,20 @@ bundle、脚本和包均可见。此次仅准备文件，没有自动提交 Slur
 私有 workspace，使用 `f70a428` bundle，三个环境归档校验通过且 stderr 为空。271/140 已进一步
 通过 compute-node GPU doctor 与 package validation，并以当前密度策略快速完成 10 条链的初始装箱；
 旧 cpgpkg 的 box/packing/schema 警告仍只是已知便携元数据警告，当前版本不会继承旧盒长。
+
+用户询问本轮为何 stdout/stderr 看似没有输出。实时核验显示 091/181/271 三个 RUNNING 作业的
+Slurm `.out` 均约 6.3 KB，已经记录 bundle staging、三套环境哈希、doctor、package validation 和
+10 条链装箱过程；独立 `.err` 均为 0 字节。原因是 `job_command.sh` 对 package validation 和
+`dry2d-build` 都显式使用 `2>&1 | tee ...`，CrossParGen 及其子流程的 stderr 会合并进 stdout，
+并同时写入任务内的 validation/console 日志；Slurm `.err` 主要只接收该合并边界之外的 wrapper
+错误，因此正常运行时为空是预期行为。昂贵子阶段还会把详细输出写入各自 workdir 的日志/审计，
+顶层 `.out` 在阶段内部可能短时不增长。361/140 当时仍 PENDING，未启动所以尚未创建 out/err。
+
+进一步说明 stdout 的语义：Slurm `.out` 是操作者使用的主进度流，会依次显示 bundle/workspace
+staging、环境 SHA256、doctor、package validation、逐链装箱、cleanup/geometry repair 的 `RUN ...`
+命令和 piercing 统计、selector 是否找到完整解、formal annealing 每个 segment 的累计 ps、adaptive
+cycle 的 heat/high-hold/cool/300-K-hold 进度、每轮能量与 no-improvement streak，以及最终
+`accepted=True` 和同步回传。它能够显示“最近一个已报告/已完成的阶段边界”，但不是瞬时精确状态：
+GROMACS/LAMMPS 分段运行期间的逐步输出保存在阶段目录自己的 log/stdout/stderr/audit 中，顶层通常在
+一个 segment 完成后才新增摘要行，因此数分钟不增长并不表示停住。当前三套 XL140 的最后可确认
+标志均为 10/10 链装箱完成；下一阶段内部运行到何处不能仅凭该最后一行过度推断。
