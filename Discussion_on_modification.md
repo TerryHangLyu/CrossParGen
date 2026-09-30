@@ -14068,3 +14068,35 @@ manifest 记录完整 commit 且 tracked worktree clean；八套提交脚本通�
 行为，在确认三者状态均为 PENDING 后取消并用最终 bundle 原目录重提：system091/100=`2010777`、
 system361/80=`2010778`、system361/100=`2010779`。这没有丢弃任何计算结果；其余四个正在运行的
 任务继续使用各自提交时复制到私有工作区的 `f56ab18` bundle，不受 release 指针更新影响。
+
+system181/100 作业 `2010693` 随后完成端到端生产流程，Slurm 状态为 `COMPLETED 0:0`，总耗时
+`04:39:37`。共享目录中的 `dry2d_completion_audit.json`、`formal_annealing_audit.json`、
+`post_annealing_dry_qc.json`、能量饱和审计及其 post-QC 和 `final_qc.json` 均为
+`accepted=true`；自适应搜索在 cycle 5 达到 patience 条件，最佳结果来自 cycle 3，势能为
+`-532902.56 kJ/mol`。最终 `Fmax=89.623352`，bond/angle/piercing fail count 均为 0。wrapper
+完成向 `/store` 的同步后删除了私有 `/scratch/terry/CrossParGen-2010693...` 工作区。释放的 v006
+节点随即启动最终 `8e7663e` bundle 的 system091/100 恢复作业 `2010777`；日志确认 bundle、
+runtime 和工作数据均先进入该作业独有的 `/scratch/terry/CrossParGen-2010777...`，stderr 为空。
+
+同一时段 system271/100 的生产路径验证了交联后几何闭环：正式 8-rank LAMMPS 完成 200000 步，
+无 Lost atoms、NaN 或 dangerous neighbor build；初始键长和角度 QC 均为 0 failure，但检测到 45
+个环穿越。ring push 将穿环降到 0，局部 bonded repair 和短 soft-LAMMPS 再将其引入的键长失败
+降到 0。后续 L-BFGS 会把同一 XLK 键重新拉过同一芳环，因此进入已有的有限 EM retry 状态机；
+该状态机最多尝试 5 次，最后切换到移动穿越键片段的 residual fallback，且最终仍要求 0 bond、
+0 angle、0 piercing 和合格 Fmax。先让现有不同策略的最终 fallback 接受真实生产验证；是否根据
+重复缺陷指纹提前切换，留待八套任务完成后的状态/冗余专项审查，不在当前 bundle 中增加选项。
+
+system271/100 作业 `2010695` 最终以 `FAILED 2:0` 退出，证明已有 residual fallback 还存在一个
+独立的执行缺口。5 次 GROMACS L-BFGS 都满足 Fmax，但同一 XLK 键及同一 B07 芳环反复形成
+`bond_fail_count=7`、`piercing_count=1`。最终强 fallback 已成功移动穿越键片段，随后 soft-LAMMPS
+输出达到 `bond_fail_count=0`、`piercing_count=0`、`max_abs_delta_A=0.030679`；程序却没有运行
+预定的最终 steep EM。精确根因是 `_repair_to_pre_em_clean()` 返回的 reference helper QC 只有
+bond/detect，没有 angle；force/residual fallback 随即用要求 angle 的完整硬门槛检查这份精简
+QC，把“字段未提供”误判为“几何不合格”，提前返回 `accepted=false`。
+
+修复不改变任何物理阈值，也不新增运行模式：两个 fallback 都在 soft repair 后调用统一 `_qc()`
+重新计算完整 bond/angle/piercing/planarity 指标；精简 helper 结果保留为 `reference_qc`，正式判定
+只消费完整 `qc`。仅当完整 QC 通过时才进入最终 steep，最终结果仍必须再次通过 Fmax 和全部几何
+硬门槛。新增两个隔离回归分别覆盖 force fallback 与 residual fallback，并模拟本次“reference
+QC 缺 angle、full QC 合格”的生产状态；针对性测试 `19 passed`，compileall 和
+`git diff --check` 通过。

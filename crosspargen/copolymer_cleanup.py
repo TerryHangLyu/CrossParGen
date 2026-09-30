@@ -765,7 +765,7 @@ def _run_force_fallback(
         }
     )
 
-    soft_gro, soft_qc, repair = _repair_to_pre_em_clean(
+    soft_gro, reference_soft_qc, repair = _repair_to_pre_em_clean(
         workdir,
         push_gro,
         push_qc,
@@ -778,11 +778,17 @@ def _run_force_fallback(
         target_box_height_nm,
         lammps_ranks=lammps_ranks,
     )
+    soft_qc = (
+        _qc(workdir, soft_gro, f"{prefix}_steep_fallback3_full_qc", jobs)
+        if (workdir / soft_gro).is_file()
+        else None
+    )
     steps.append(
         {
             "kind": "soft_repair_after_pushbond",
             "input_gro": push_gro,
             "output_gro": soft_gro,
+            "reference_qc": reference_soft_qc,
             "qc": soft_qc,
             "repair_attempts": repair,
             "accepted": _core_geometry_accepted(soft_qc),
@@ -871,7 +877,7 @@ def _run_residual_geometry_fallback(
             "accepted": _core_geometry_accepted(push_qc),
         }
     )
-    soft_gro, soft_qc, repair = _repair_to_pre_em_clean(
+    soft_gro, reference_soft_qc, repair = _repair_to_pre_em_clean(
         workdir,
         push_gro,
         push_qc,
@@ -884,11 +890,17 @@ def _run_residual_geometry_fallback(
         target_box_height_nm,
         lammps_ranks=lammps_ranks,
     )
+    soft_qc = (
+        _qc(workdir, soft_gro, f"{prefix}_residual_fallback2_full_qc", jobs)
+        if (workdir / soft_gro).is_file()
+        else None
+    )
     steps.append(
         {
             "kind": "soft_repair_after_strong_pushbond",
             "input_gro": push_gro,
             "output_gro": soft_gro,
+            "reference_qc": reference_soft_qc,
             "qc": soft_qc,
             "repair_attempts": repair,
             "accepted": _core_geometry_accepted(soft_qc),
