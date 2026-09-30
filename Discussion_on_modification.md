@@ -14136,3 +14136,12 @@ cleanup helper 从 run package 全局查找后生成的 post-crosslink counterio
 post-crosslink 对数量、坐标和 provenance 的硬门槛保持不变。新增回归在 run package 已存在
 200 个 Cl- 审计时分别验证：pre-crosslink 的 0/0 坐标与拓扑必须通过，post-crosslink 的 0/0
 必须失败；另验证 pre-crosslink checkpoint 不得携带后期 counterion provenance。
+
+该修复提交为 `cc5c4a088551f38ef0a55e55e19a1348851110cd`（`cc5c4a0`，
+`Isolate counterion state by cleanup profile`）。针对性测试 `37 passed`，全量测试
+`598 passed, 8 skipped`，compileall 与 `git diff --check` 均通过。不可变
+`crosspargen-slurm-bundle-cc5c4a0.tar` 大小为 `2551121920` 字节，SHA256 为
+`248fe0a0f0714e92b2010314f5d04db6942278bbf530bdeebed04ce24818fccb`；三个环境归档哈希、
+manifest commit、clean tracked worktree 和包内修复均已验证。八份未来提交脚本统一切换到
+`dist/server-releases/cc5c4a0/crosspargen-slurm-bundle`，system271/100 从原 run-dir 再次提交为
+作业 `2011207`。
