@@ -14165,3 +14165,24 @@ bundle 正好缺少提交 `4567686` 已加入的 soft 后完整 angle/planarity 
 且均保持 `--cpus-per-task=8`。system361/100 保留原 run-dir 和全部昂贵中间产物，以最新 bundle
 重提为作业 `2011250`；自动恢复应复用 first-dry、selector、正式 200000 步 LAMMPS 等已验证
 阶段，从 residual/full-QC 边界继续。
+
+system361/100 的最新 bundle 恢复作业 `2011250` 在 `00:37:53` 后以退出码 1 停止，严格完整 QC
+正确阻止了不合格结构进入 GROMACS。同步回来的 `pre_em_geometry_repair_audit.json` 证明 wall、
+counterion、connectivity、固定盒高和 bond/piercing 均通过，其中 bond fail 已为 0、piercing 为 0；
+唯一硬失败是集中在局部聚合物残基 1100--1103 的 `angle_fail_count=7`，最大角度偏差约
+`73.16 deg`。直接根因是 legacy `cleanup_to_soft_clean()` 的循环停止条件只检查 bond 和 piercing；
+外层直到循环结束后才运行完整 angle QC，因此无法把角度失败反馈给几何修复循环。
+
+修复保持单一 cleanup 流程和现有硬门槛：共享 `_repair_to_pre_em_clean()` 在每次 legacy soft
+cleanup 后统一运行 CrossParGen 完整 bond/angle/piercing/planarity QC；当 bond、piercing 和参数
+完整性均通过、仅仍有角度硬失败时，调用仓库内已有的保守 angle-relief（25 度触发、8 度目标、
+每步最大 0.025 A），再运行完整 QC。若 angle-relief 暂时引入 bond 偏差，输出自动重新进入同一个
+soft cleanup；该闭环最多进行 3 轮，不增加 CLI/服务器模式，不放宽 missing parameter、wall、
+counterion、connectivity 或几何阈值。
+
+新增两项隔离回归，分别验证 soft 后 angle-only failure 会触发 relief，以及 relief 引入 bond failure
+后必须重新进入 soft cleanup。cleanup 针对性测试 `58 passed, 4 skipped`，全量测试
+`600 passed, 8 skipped`，compileall 与 `git diff --check` 通过。另将本次 system361/100 失败候选
+只读复制到 `/tmp` 做真实 37120 原子验证：angle-relief 将 angle fail 从 7 降为 0，随后短
+soft-LAMMPS 将临时产生的 18 条 bond failure 清为 0；最终完整 QC 为 bond=0、angle=0、
+piercing=0。验证未修改生产 run-dir，也未启动正式制膜或长时间退火。

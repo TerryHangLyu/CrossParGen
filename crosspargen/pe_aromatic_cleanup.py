@@ -22,6 +22,11 @@ from .topology import write_expanded_qc_topology
 PROJECT_ROOT = PACKAGE_ROOT
 REFERENCE_CLEANUP_DIR = require_cleanup_runtime()
 
+PRE_EM_ANGLE_RELIEF_MAX_ROUNDS = 3
+PRE_EM_ANGLE_RELIEF_THRESHOLD_DEG = 25.0
+PRE_EM_ANGLE_RELIEF_TARGET_DEG = 8.0
+PRE_EM_ANGLE_RELIEF_MAX_STEP_A = 0.025
+
 
 LBFGS_MDP = """; Ordinary unconstrained 3D L-BFGS minimization.
 integrator              = l-bfgs
@@ -353,6 +358,76 @@ def _legacy_cleanup_topology(workdir: Path):
         backup.rename(production)
 
 
+def _run_pre_em_angle_relief(
+    workdir: Path,
+    gro_name: str,
+    prefix: str,
+) -> tuple[str, dict[str, Any]]:
+    out_gro = f"{prefix}_angle_relief.gro"
+    summary_name = f"{prefix}_angle_relief.json"
+    cycles_name = f"{prefix}_angle_relief.csv"
+    log_path = workdir / f"{prefix}_angle_relief.stdout"
+    command = [
+        sys.executable,
+        str(REFERENCE_CLEANUP_DIR / "relieve_angle_param_deviations.py"),
+        "--workdir",
+        ".",
+        "--gro",
+        gro_name,
+        "--top",
+        "topol.top",
+        "--out",
+        out_gro,
+        "--summary",
+        summary_name,
+        "--cycles-csv",
+        cycles_name,
+        "--threshold-deg",
+        str(PRE_EM_ANGLE_RELIEF_THRESHOLD_DEG),
+        "--target-deg",
+        str(PRE_EM_ANGLE_RELIEF_TARGET_DEG),
+        "--max-step-a",
+        str(PRE_EM_ANGLE_RELIEF_MAX_STEP_A),
+        "--max-cycles",
+        "80",
+        "--max-angles-per-cycle",
+        "20",
+        "--neighbor-depth",
+        "1",
+        "--decay",
+        "0.5",
+    ]
+    returncode = _run_logged(command, workdir, log_path)
+    output_path = workdir / out_gro
+    summary_path = workdir / summary_name
+    if returncode != 0 or not output_path.is_file() or not summary_path.is_file():
+        raise RuntimeError(f"Angle relief failed; see {log_path}")
+    return out_gro, {
+        "kind": "pre_em_angle_relief",
+        "input_gro": gro_name,
+        "output_gro": out_gro,
+        "command": command,
+        "returncode": returncode,
+        "summary": _read_json(summary_path),
+        "summary_path": str(summary_path),
+        "cycles_csv": str(workdir / cycles_name),
+        "log": str(log_path),
+    }
+
+
+def _angle_relief_is_applicable(qc: dict[str, Any]) -> bool:
+    bond = qc.get("bond", {})
+    detect = qc.get("detect", {})
+    angle = qc.get("angle", {})
+    return bool(
+        int(bond.get("missing_param_count", -1)) == 0
+        and int(bond.get("fail_count", -1)) == 0
+        and int(detect.get("piercing_count", -1)) == 0
+        and int(angle.get("missing_params", -1)) == 0
+        and int(angle.get("fail_count", 0)) > 0
+    )
+
+
 def _repair_to_pre_em_clean(
     workdir: Path,
     start_gro: str,
@@ -382,14 +457,70 @@ def _repair_to_pre_em_clean(
         lammps_profile=lammps_profile,
         lammps_run_steps=lammps_run_steps,
     )
-    with _legacy_cleanup_topology(workdir):
-        return reference.cleanup_to_soft_clean(
-            workdir,
-            start_gro,
-            prefix,
-            args,
-            initial_qc=initial_qc,
+    current_gro = start_gro
+    current_qc = initial_qc
+    audit_steps: list[dict[str, Any]] = []
+
+    for relief_round in range(PRE_EM_ANGLE_RELIEF_MAX_ROUNDS + 1):
+        cleanup_prefix = (
+            prefix
+            if relief_round == 0
+            else f"{prefix}_angle_restart{relief_round}"
         )
+        with _legacy_cleanup_topology(workdir):
+            current_gro, reference_qc, reference_steps = (
+                reference.cleanup_to_soft_clean(
+                    workdir,
+                    current_gro,
+                    cleanup_prefix,
+                    args,
+                    initial_qc=current_qc,
+                )
+            )
+        audit_steps.extend(reference_steps)
+        current_qc = _qc(
+            workdir,
+            current_gro,
+            f"{cleanup_prefix}_crosspargen_full_qc",
+            jobs,
+        )
+        audit_steps.append(
+            {
+                "kind": "crosspargen_full_geometry_qc",
+                "input_gro": current_gro,
+                "reference_qc": reference_qc,
+                "qc": current_qc,
+                "accepted": bool(current_qc.get("accepted_geometry")),
+            }
+        )
+        if current_qc.get("accepted_geometry"):
+            break
+        if (
+            relief_round >= PRE_EM_ANGLE_RELIEF_MAX_ROUNDS
+            or not _angle_relief_is_applicable(current_qc)
+        ):
+            break
+
+        relieved_gro, relief_audit = _run_pre_em_angle_relief(
+            workdir,
+            current_gro,
+            f"{prefix}_angle_round{relief_round + 1}",
+        )
+        relieved_qc = _qc(
+            workdir,
+            relieved_gro,
+            f"{prefix}_angle_round{relief_round + 1}_full_qc",
+            jobs,
+        )
+        relief_audit["qc"] = relieved_qc
+        relief_audit["accepted"] = bool(relieved_qc.get("accepted_geometry"))
+        audit_steps.append(relief_audit)
+        current_gro = relieved_gro
+        current_qc = relieved_qc
+        if current_qc.get("accepted_geometry"):
+            break
+
+    return current_gro, current_qc, audit_steps
 
 
 def _run_bulk3d_soft_npt_after_clean(

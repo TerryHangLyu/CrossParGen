@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import crosspargen.cleanup_engine as cleanup_engine
+import crosspargen.pe_aromatic_cleanup as pe_aromatic_cleanup
 from crosspargen.pe_aromatic_cleanup import (
     _legacy_cleanup_topology,
     _reference_cleanup_args,
@@ -337,3 +340,136 @@ def test_post_crosslink_profile_publishes_legacy_audit_locations(
         "cleanup_loop_summary.csv",
     }
     assert (package / "final_qc.json").is_file()
+
+
+def _pre_em_qc(*, bond_fail: int = 0, angle_fail: int = 0) -> dict:
+    return {
+        "accepted_geometry": bond_fail == 0 and angle_fail == 0,
+        "bond": {"missing_param_count": 0, "fail_count": bond_fail},
+        "angle": {"missing_params": 0, "fail_count": angle_fail},
+        "detect": {"piercing_count": 0},
+        "planarity": {"failure_count": 0},
+    }
+
+
+def test_pre_em_repair_relaxes_angles_after_reference_geometry_is_clean(
+    monkeypatch, tmp_path: Path
+) -> None:
+    reference_calls: list[str] = []
+
+    def fake_reference_cleanup(
+        _workdir, current, _prefix, _args, *, initial_qc
+    ):
+        reference_calls.append(current)
+        assert initial_qc is not None
+        return "soft.gro", {
+            "bond": {"missing_param_count": 0, "fail_count": 0},
+            "detect": {"piercing_count": 0},
+        }, [{"kind": "legacy_soft"}]
+
+    qc_results = iter([_pre_em_qc(angle_fail=7), _pre_em_qc()])
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_load_reference_cleanup_module",
+        lambda: SimpleNamespace(cleanup_to_soft_clean=fake_reference_cleanup),
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_legacy_cleanup_topology",
+        lambda _workdir: nullcontext(),
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup, "_qc", lambda *_args, **_kwargs: next(qc_results)
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_run_pre_em_angle_relief",
+        lambda *_args, **_kwargs: (
+            "angle_relief.gro",
+            {"kind": "pre_em_angle_relief"},
+        ),
+    )
+
+    gro, qc, steps = pe_aromatic_cleanup._repair_to_pre_em_clean(
+        tmp_path,
+        "start.gro",
+        _pre_em_qc(bond_fail=1),
+        "repair",
+        jobs=8,
+        ntomp=8,
+    )
+
+    assert gro == "angle_relief.gro"
+    assert qc["accepted_geometry"] is True
+    assert reference_calls == ["start.gro"]
+    assert [step["kind"] for step in steps] == [
+        "legacy_soft",
+        "crosspargen_full_geometry_qc",
+        "pre_em_angle_relief",
+    ]
+    assert steps[-1]["qc"]["angle"]["fail_count"] == 0
+
+
+def test_pre_em_angle_relief_reenters_soft_cleanup_when_bonds_need_repair(
+    monkeypatch, tmp_path: Path
+) -> None:
+    reference_calls: list[tuple[str, int]] = []
+
+    def fake_reference_cleanup(
+        _workdir, current, _prefix, _args, *, initial_qc
+    ):
+        reference_calls.append((current, initial_qc["bond"]["fail_count"]))
+        output = "soft1.gro" if len(reference_calls) == 1 else "soft2.gro"
+        return output, {
+            "bond": {"missing_param_count": 0, "fail_count": 0},
+            "detect": {"piercing_count": 0},
+        }, [{"kind": f"legacy_soft_{len(reference_calls)}"}]
+
+    qc_results = iter(
+        [
+            _pre_em_qc(angle_fail=7),
+            _pre_em_qc(bond_fail=2),
+            _pre_em_qc(),
+        ]
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_load_reference_cleanup_module",
+        lambda: SimpleNamespace(cleanup_to_soft_clean=fake_reference_cleanup),
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_legacy_cleanup_topology",
+        lambda _workdir: nullcontext(),
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup, "_qc", lambda *_args, **_kwargs: next(qc_results)
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_run_pre_em_angle_relief",
+        lambda *_args, **_kwargs: (
+            "angle_relief.gro",
+            {"kind": "pre_em_angle_relief"},
+        ),
+    )
+
+    gro, qc, steps = pe_aromatic_cleanup._repair_to_pre_em_clean(
+        tmp_path,
+        "start.gro",
+        _pre_em_qc(bond_fail=1),
+        "repair",
+        jobs=8,
+        ntomp=8,
+    )
+
+    assert gro == "soft2.gro"
+    assert qc["accepted_geometry"] is True
+    assert reference_calls == [("start.gro", 1), ("angle_relief.gro", 2)]
+    assert [step["kind"] for step in steps] == [
+        "legacy_soft_1",
+        "crosspargen_full_geometry_qc",
+        "pre_em_angle_relief",
+        "legacy_soft_2",
+        "crosspargen_full_geometry_qc",
+    ]
