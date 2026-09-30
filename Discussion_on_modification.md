@@ -14186,3 +14186,18 @@ counterion、connectivity 或几何阈值。
 只读复制到 `/tmp` 做真实 37120 原子验证：angle-relief 将 angle fail 从 7 降为 0，随后短
 soft-LAMMPS 将临时产生的 18 条 bond failure 清为 0；最终完整 QC 为 bond=0、angle=0、
 piercing=0。验证未修改生产 run-dir，也未启动正式制膜或长时间退火。
+
+该闭环修复已提交并推送为 `8b3ff2c4b27347b66ffe85a4a20f1ec47f780c61`（`8b3ff2c`，
+`Close pre-EM angle repair loop`）。网络中断后继续执行既定生产目标时，仓库仍处于该 clean
+commit；system361/80 作业 `2010778` 正常运行并已完成正式 11 ns，进入自适应能量搜索第 3 轮；
+system271/100 作业 `2011207` 正常运行，正式退火已推进至约 2.93 ns，所有已完成分段均为
+`returncode=0`。两项运行作业保持其提交时的私有 bundle，不因未来发布指针变化而受到影响。
+
+随后使用既有、已验证的 `xpoly-gpu`、`xpoly-qm` 和 `xpoly-lammps` 环境生成不可变
+`dist/crosspargen-slurm-bundle-8b3ff2c.tar`。归档大小为 `2551121920` 字节，SHA256 为
+`f0613ad2fa4d7fd62aaaebb71c14455e3230fb8326e9b222b0bb336201079deb`；三个环境归档均通过
+`checksums.sha256`，manifest 精确记录完整 commit 且 `tracked_worktree_dirty=false`，发布副本
+源码也检出新的 angle-relief 闭环。独立发布目录为
+`dist/server-releases/8b3ff2c/crosspargen-slurm-bundle`，没有覆盖任何旧 release。八份 80/100
+未来提交脚本统一切换到该目录并全部通过 `bash -n`；服务器架构选择、scratch staging、退出同步
+仍完全由同一 Slurm wrapper 生命周期处理，没有增加 CrossParGen CLI 模式或用户选项。
