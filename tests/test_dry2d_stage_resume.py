@@ -251,6 +251,17 @@ def test_atomic_checkpoint_target_validation_is_independent_of_regenerated_upstr
     assert "counterion_coordinates" in changed_count["failures"]
     assert "counterion_topology" in changed_count["failures"]
 
+    checkpoint["physical_context"]["counterion_count"] = None
+    legacy_null_count = assess_geometry_checkpoint_target(
+        checkpoint,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        wall_model_version=DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        counterion_count=2,
+    )
+    assert legacy_null_count["accepted"] is False
+    assert "counterion_context" in legacy_null_count["failures"]
+
 
 def test_lammps_hash_includes_ion_parameters_but_covalent_comparison_does_not(
     tmp_path: Path,

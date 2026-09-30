@@ -14246,3 +14246,13 @@ SHA256 为 `14c55ed78bcfcc3b8ead66e3fc1c6298bdf4fd25b025c38ee9b9d4d2ec3f060f`。
 topology/GRO 成对恢复实现。独立发布目录为
 `dist/server-releases/6b7e513/crosspargen-slurm-bundle`；旧 release 没有覆盖。八份 80/100
 未来提交脚本仅机械更新该不可变 release 指针并全部通过 `bash -n`，其余 Slurm 参数保持不变。
+
+system361/100 随后以该 release 提交为作业 `2011456`。bundle 安装、三个内嵌环境校验和、auto-dry2d
+与 gromacs-gpu-dry2d doctor、化学包验证均通过，但在任何重建或模拟启动前，流程先检查
+`pre_crosslink_source` 的历史几何检查点时触发 `TypeError: int(None)`。该阶段尚未插入 Cl-，旧
+checkpoint context 合法地记录 `counterion_count=null`；新 target assessment 把字段直接传给
+`int()`，未将旧字段缺失视为普通不兼容。修复让 `null`/缺失计数产生
+`counterion_context=false` 并拒绝该 checkpoint，而不是异常退出；post-crosslink 仍必须精确匹配
+200 个 Cl- 的 context、GRO 和 topology 数量。新增 null-count 回归后，针对性测试 `30 passed`，
+全量测试仍为 `604 passed, 8 skipped`，compileall 和 `git diff --check` 通过。作业 `2011456`
+退出时由 wrapper 正常同步，未启动 all-atom rebuild、LAMMPS 或 GROMACS，也未丢失旧检查点。

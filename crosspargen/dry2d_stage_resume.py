@@ -797,6 +797,10 @@ def assess_geometry_checkpoint_target(
     output = Path(str(checkpoint.get("output_gro") or "/nonexistent"))
     topology = Path(str(checkpoint.get("topology") or "/nonexistent"))
     graph = checkpoint.get("topology_bond_graph") or {}
+    recorded_counterion_count = context.get("counterion_count")
+    expected_counterion_count = (
+        int(counterion_count) if counterion_count is not None else None
+    )
     try:
         gro_atom_count = int(
             output.read_text(encoding="utf-8", errors="ignore").splitlines()[1]
@@ -823,12 +827,20 @@ def assess_geometry_checkpoint_target(
         "target_box_height_nm": height_compatible,
         "wall_model_version": context.get("wall_model_version")
         == wall_model_version,
-        "counterion_context": int(context.get("counterion_count", -1))
-        == int(counterion_count),
-        "counterion_coordinates": _gro_residue_count(output, "CL")
-        == int(counterion_count),
-        "counterion_topology": _topology_molecule_count(topology, "CL")
-        == int(counterion_count),
+        "counterion_context": bool(
+            recorded_counterion_count is not None
+            and expected_counterion_count is not None
+            and int(recorded_counterion_count) == expected_counterion_count
+        ),
+        "counterion_coordinates": bool(
+            expected_counterion_count is not None
+            and _gro_residue_count(output, "CL") == expected_counterion_count
+        ),
+        "counterion_topology": bool(
+            expected_counterion_count is not None
+            and _topology_molecule_count(topology, "CL")
+            == expected_counterion_count
+        ),
         "coordinate_topology_atom_count": bool(
             gro_atom_count >= 0
             and int(graph.get("atom_count", -1)) == gro_atom_count
