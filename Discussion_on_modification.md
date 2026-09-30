@@ -14235,3 +14235,14 @@ counterion insertion 均为 `valid/reuse`；post-crosslink LAMMPS 为
 并用“调用即报错”的 fake precleanup 证明恢复会成对物化 checkpoint GRO/topology 而不会重跑
 LAMMPS。相关测试 `83 passed`，全量测试 `604 passed, 8 skipped`，compileall 与
 `git diff --check` 均通过。
+
+上述可移植续跑修复已提交并推送为
+`6b7e51384b140cc8613cfca191e10896de50b710`（`6b7e513`，
+`Make dry2d resume paths portable`）。随后用既有 `xpoly-gpu`、`xpoly-qm`、`xpoly-lammps`
+环境构建不可变 `dist/crosspargen-slurm-bundle-6b7e513.tar`；归档大小为 `2551142400` 字节，
+SHA256 为 `14c55ed78bcfcc3b8ead66e3fc1c6298bdf4fd25b025c38ee9b9d4d2ec3f060f`。
+三个内嵌环境均通过 `checksums.sha256`，manifest 精确记录该完整 commit 且
+`tracked_worktree_dirty=false`，发布副本源码中也验证了受控路径重定位和 checkpoint
+topology/GRO 成对恢复实现。独立发布目录为
+`dist/server-releases/6b7e513/crosspargen-slurm-bundle`；旧 release 没有覆盖。八份 80/100
+未来提交脚本仅机械更新该不可变 release 指针并全部通过 `bash -n`，其余 Slurm 参数保持不变。
