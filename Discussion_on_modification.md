@@ -14055,3 +14055,16 @@ first-dry、pre-crosslink 和 post-crosslink cleanup 只消费该审计结果。
 自动得到 `--jobs 8`，12-core 作业得到 12；即使 cpuset CPU 编号不连续也不作连续编号假设，
 有额外空闲核心时也不会超过用户已请求的计算宽度。针对性测试为 `45 passed, 1 skipped`，完整
 测试为 `594 passed, 8 skipped`，compileall 与 `git diff --check` 通过。
+
+资源收口提交为 `8e7663e593f74df1f54aaec9c6d2a40883b9cc37`（`Derive cleanup workers
+from validated resources`）。包含 XLK fallback 和 8-core cleanup worker 修复的最终不可变 bundle
+为 `dist/crosspargen-slurm-bundle-8e7663e.tar`，大小 `2,551,121,920` 字节，SHA256
+`f44333cde0ac7955bfefd3d4851d76d4be768d1fa19c58b3cfc4641ae1e8426b`。三套环境校验通过，
+manifest 记录完整 commit 且 tracked worktree clean；八套提交脚本通过 `bash -n` 并统一指向
+`server-releases/8e7663e`。
+
+当最终 bundle 发布时，system091/100 恢复任务 `2010770` 及 system361/80、361/100 的旧提交
+`2010696`、`2010697` 尚未获得节点、运行时间均为 0。为避免它们启动后继续使用旧 worker 资源
+行为，在确认三者状态均为 PENDING 后取消并用最终 bundle 原目录重提：system091/100=`2010777`、
+system361/80=`2010778`、system361/100=`2010779`。这没有丢弃任何计算结果；其余四个正在运行的
+任务继续使用各自提交时复制到私有工作区的 `f56ab18` bundle，不受 release 指针更新影响。
