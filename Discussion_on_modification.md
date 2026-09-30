@@ -14432,3 +14432,14 @@ missing parameters=0、中和验收通过、单一网络分量=1、bond/angle/pi
 最终 wrapped structure 越界原子数为 0、uniformity runtime 审计通过。至此目标中的八套 80/100
 dry2d 生产任务全部成功，期间发现的 bundle 路径、scratch staging、MPI affinity、resume lineage、
 counterion/topology 配对和终态发布问题均已由真实作业验证。
+
+用户随后要求为四种 PYRIDINE 体系准备 140-crosslink dry2d Slurm 作业。已在
+`Different_Degree_of_Crosslinking/{091,181,271,361}/140/` 各写入可执行的
+`job_command.sh` 与 `submit_from_w000.sh`，并放入对应、经固定 SHA256 校验的
+`PYRIDINE_*_LIGPARGEN_RESP.cpgpkg`。科学参数统一为 10 条 DP150 链、140 个 XLK、10.0 nm 盒高、
+单 candidate、uniformity report-only、正式 topology/cleanup/annealing 和 3--10 cycle 自适应能量
+搜索；资源参数为 gpu partition、1 node、1 task、8 个物理核、1 GPU、32 GB、3 天，GROMACS 使用
+8 OpenMP threads，LAMMPS 明确使用 CPU 8 ranks x 1 thread。四个提交脚本均指向已完成真实生产
+验证的不可变 `f70a428` bundle，不固定计算节点。所有脚本通过 `bash -n`，部署文件与临时生成稿
+逐字一致；四个 cpgpkg 哈希均与脚本预期值一致。又从 w000 的 `/store/users/terry/...` 视图验证了
+bundle、脚本和包均可见。此次仅准备文件，没有自动提交 Slurm 作业。
