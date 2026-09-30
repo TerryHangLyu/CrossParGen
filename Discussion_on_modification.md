@@ -14406,3 +14406,29 @@ doctor 在正式命令前检查 GPU、GROMACS CUDA、三套环境和包内 runti
 CUDA 模块加载、早期错误日志保留和 graceful cancellation 也一并加固。当前生产使用的不可变归档是
 `crosspargen-slurm-bundle-f70a428.tar`；这些 bundle/wrapper 改动与 selector、counterion、cleanup
 续跑等 CrossParGen 主程序修复是两个层次，后者只是被同一不可变 bundle 一起发布。
+
+用户指出“退出时事务式回传”本质应属于 Slurm 脚本。确认这一判断正确，并进一步明确职责边界：
+`crosspargen/slurm_bundle.py` 的作用是生成并打包 `submit_crosspargen.slurm`、
+`submit_crosspargen_job.sh` 和取消辅助脚本；真正的 signal trap、子进程终止、exit-time `rsync`、
+同步失败保留 workspace 及同步成功后删除 workspace，全部在 batch shell 中执行。CrossParGen 的
+dry2d Python 科学流程不识别服务器存储架构，也不执行 rsync。把它列为“bundle 修改”仅表示 Slurm
+wrapper 是 bundle 的部署组件，不表示该职责进入了 CrossParGen 核心工作流。
+
+最终生产验收于 2026-10-01 完成。最后的 system271/100 作业 `2011207` 在 adaptive cycle 6 得到
+`E=-517208.44 kJ/mol`，仍未优于最佳 `-523904.81 kJ/mol`，连续无显著改善达到 `2/2` 后按协议
+停止；completion 输出 `accepted=True`，stderr 为 0 字节，Slurm 状态为 `COMPLETED 0:0`，耗时
+`12:40:26`。八个最终作业分别为 091/80 `2010524`、181/80 `2010692`、271/80 `2010694`、
+361/80 `2010778`、091/100 `2010777`、181/100 `2010693`、271/100 `2011207`、361/100
+`2011680`，全部由 `sacct -X` 核验为 `COMPLETED 0:0`。
+
+随后直接对八个持久 run-dir 做统一 completion audit。每套的 `dry2d_completion_audit.json`、
+`formal_annealing_audit.json`、`post_annealing_dry_qc.json`、
+`annealing_energy_search_integration_audit.json`、`annealing_energy_search_post_qc.json`、
+`make_membrane_crosslinked/dry_stage_complete.json` 和最终 topology bundle publication 均
+`accepted=true`。八套最终候选分别精确含 80 或 100 个 XLK，发布的
+`selected_dry_crosslinked_membrane.gro`、`topol.top` 和体系命名 `LIGPARGEN_FULL.ff` 均存在且
+include bundle 完整；盒高全部为 10.0 nm。进一步科学门槛核验显示所有 topology grompp 返回 0、
+missing parameters=0、中和验收通过、单一网络分量=1、bond/angle/piercing/planarity fail 均为 0、
+最终 wrapped structure 越界原子数为 0、uniformity runtime 审计通过。至此目标中的八套 80/100
+dry2d 生产任务全部成功，期间发现的 bundle 路径、scratch staging、MPI affinity、resume lineage、
+counterion/topology 配对和终态发布问题均已由真实作业验证。
