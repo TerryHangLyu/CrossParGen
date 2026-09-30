@@ -206,6 +206,8 @@ def run_cleanup_profile(
         if resumed_connectivity.get("accepted") and resumed_height_ok:
             reused = {
                 **existing,
+                "final_structure": str(existing_final_structure),
+                "final_topology": str(existing_final_topology),
                 "source_topology_semantic_sha256": current_source_topology_semantic,
                 "resume_semantics_version": RESUME_SEMANTICS_VERSION,
                 "resume_status": (
@@ -213,6 +215,16 @@ def run_cleanup_profile(
                 ),
                 "reused_existing_completed_stage": True,
                 "reused_existing_audit": str(stage_audit_path),
+                "resume_path_migration": {
+                    "final_structure_rebased": (
+                        str(existing_final_structure_value)
+                        != str(existing_final_structure)
+                    ),
+                    "final_topology_rebased": (
+                        str(existing_final_topology_value)
+                        != str(existing_final_topology)
+                    ),
+                },
                 "resume_validation": {
                     "source_gro_byte_identical": True,
                     "source_topology_compatible": topology_compatible,

@@ -135,6 +135,14 @@ def test_full_execute_command_reuses_accepted_cleanup_profile(
     assert second["accepted"] is True
     assert second["reused_existing_completed_stage"] is True
     assert second["resume_status"] == "valid"
+    assert Path(second["final_structure"]).is_file()
+    assert Path(second["final_topology"]).is_file()
+    assert str(second["final_structure"]).startswith(str(package.resolve()))
+    assert str(second["final_topology"]).startswith(str(package.resolve()))
+    assert second["resume_path_migration"] == {
+        "final_structure_rebased": True,
+        "final_topology_rebased": True,
+    }
     assert calls == 1
 
 

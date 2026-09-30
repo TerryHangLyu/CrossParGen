@@ -14321,3 +14321,14 @@ fail=0、piercing=0；独立 `pre_em_geometry_repair_audit.json`、cleanup L-BFG
 消费者使用的是哪一对终态。回归测试专门构造“raw topology 无 CL、可信 cleanup topology 有
 CL 2”的恢复场景，确认只接受 cleanup 配对拓扑并完成最终验收。针对性测试为 `39 passed`，全量
 测试为 `607 passed, 8 skipped`，compileall 和 `git diff --check` 均通过。
+
+首次使用该修复的 system361/100 作业 `2011662` 在约 1 分 42 秒内 fail closed，尚未启动任何
+LAMMPS 或 GROMACS。cleanup wrapper 已经成功验证旧 accepted terminal 并决定复用，但返回的
+dictionary 仍原样保留 `2011607` 私有 scratch 中的 `final_structure`/`final_topology` 字符串；新
+最终验收按这两个显式字段读取时因此得到 `FileNotFoundError`。修复将 cleanup 复用判定中已经通过
+受控 package 锚点解析并实际存在的两个路径写回返回值和审计，同时记录
+`resume_path_migration.final_structure_rebased` 与 `final_topology_rebased`。下游不再重复猜测路径；
+无法通过既有解析、哈希、语义、边界和 connectivity 检查的终态仍不能复用。回归测试把 accepted
+cleanup audit 的两个路径改成已删除 Slurm scratch 形式，确认复用结果返回当前 package 中真实文件
+且不会再次调用 cleanup。针对性测试为 `39 passed`，全量测试为 `607 passed, 8 skipped`，
+compileall 和 `git diff --check` 通过。
