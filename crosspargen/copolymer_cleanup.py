@@ -509,7 +509,9 @@ def _count_topology_molecule(path: Path, molecule: str) -> int:
     return count
 
 
-def _expected_counterion_count(package_dir: Path) -> int | None:
+def _expected_counterion_count(package_dir: Path, profile: str) -> int | None:
+    if profile != "post_crosslink_product":
+        return 0
     run_package = package_dir.parents[1]
     matches = sorted(run_package.glob("system*_counterion_insertion_audit.json"))
     if len(matches) != 1:
@@ -521,7 +523,14 @@ def _expected_counterion_count(package_dir: Path) -> int | None:
     return int(value) if value is not None else None
 
 
-def _counterion_provenance(package_dir: Path) -> dict[str, Any]:
+def _counterion_provenance(package_dir: Path, profile: str) -> dict[str, Any]:
+    if profile != "post_crosslink_product":
+        return {
+            "accepted": True,
+            "reason": "not_applicable_before_crosslinking",
+            "counterion_count": 0,
+            "cleanup_profile": profile,
+        }
     run_package = package_dir.parents[1]
     matches = sorted(run_package.glob("system*_counterion_insertion_audit.json"))
     if len(matches) != 1:
@@ -562,7 +571,7 @@ def _fresh_pre_em_validation(
         if pbc_dimensions == "xy"
         else {"accepted": True, "policy": "not_applicable_periodic_3d_bulk"}
     )
-    expected_counterions = _expected_counterion_count(package_dir)
+    expected_counterions = _expected_counterion_count(package_dir, profile)
     actual_gro_counterions = _count_gro_resname(gro_path, "CL")
     actual_top_counterions = _count_topology_molecule(topology, "CL")
     counterions = {
@@ -985,7 +994,7 @@ def run_copolymer_cleanup(
         "wall_model_version": (
             DRY2D_LAMMPS_WALL_MODEL_VERSION if pbc_dimensions == "xy" else None
         ),
-        "counterion_count": _expected_counterion_count(package_dir),
+        "counterion_count": _expected_counterion_count(package_dir, profile),
         "counterion_source_gro_sha256": _sha256(workdir / "conf.gro"),
         "topology_lammps_semantic_sha256": _lammps_topology_semantic_sha256(
             workdir / "topol.top"
@@ -1300,7 +1309,7 @@ def run_copolymer_cleanup(
             "topology_lammps_semantic_sha256"
         ],
         "fresh_validation": full_pre_em_validation,
-        "counterion_provenance": _counterion_provenance(package_dir),
+        "counterion_provenance": _counterion_provenance(package_dir, profile),
         "target_box_height_nm": target_box_height_nm,
         "checkpoint": checkpoint,
     }

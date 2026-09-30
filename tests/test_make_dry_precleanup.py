@@ -117,6 +117,91 @@ def test_core_geometry_keeps_local_improper_deviations_as_warnings() -> None:
     assert copolymer_cleanup._core_geometry_accepted(qc) is True
 
 
+def test_pre_crosslink_validation_ignores_post_crosslink_counterion_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "package"
+    profile = package / "cleanup_profiles" / "pre_crosslink_source"
+    workdir = profile / "workdir"
+    workdir.mkdir(parents=True)
+    (workdir / "candidate.gro").write_text(
+        "pre-crosslink\n0\n1.0 1.0 10.0\n", encoding="ascii"
+    )
+    (workdir / "topol.top").write_text(
+        "[ system ]\npre-crosslink\n\n[ molecules ]\n", encoding="ascii"
+    )
+    (package / "systemTEST_counterion_insertion_audit.json").write_text(
+        json.dumps({"passed": True, "counterion_count": 200}),
+        encoding="utf-8",
+    )
+    clean = {
+        "bond": {"missing_param_count": 0, "fail_count": 0},
+        "angle": {"missing_params": 0, "fail_count": 0},
+        "detect": {"piercing_count": 0},
+        "planarity": {"failure_count": 0},
+    }
+    monkeypatch.setattr(copolymer_cleanup, "_qc", lambda *_args, **_kwargs: clean)
+    monkeypatch.setattr(
+        copolymer_cleanup,
+        "audit_gro_wall_clearance",
+        lambda *_args, **_kwargs: {"accepted": True},
+    )
+
+    pre = copolymer_cleanup._fresh_pre_em_validation(
+        profile,
+        workdir,
+        "candidate.gro",
+        jobs=1,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        profile="pre_crosslink_source",
+    )
+    post = copolymer_cleanup._fresh_pre_em_validation(
+        profile,
+        workdir,
+        "candidate.gro",
+        jobs=1,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        profile="post_crosslink_product",
+    )
+
+    assert pre["accepted"] is True
+    assert pre["counterions"] == {
+        "expected_count": 0,
+        "gro_count": 0,
+        "topology_count": 0,
+        "accepted": True,
+    }
+    assert post["accepted"] is False
+    assert post["counterions"]["expected_count"] == 200
+    assert post["counterions"]["accepted"] is False
+
+
+def test_pre_crosslink_checkpoint_context_has_no_counterion_provenance(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    profile = package / "cleanup_profiles" / "pre_crosslink_source"
+    profile.mkdir(parents=True)
+    (package / "systemTEST_counterion_insertion_audit.json").write_text(
+        json.dumps({"passed": True, "counterion_count": 200}),
+        encoding="utf-8",
+    )
+
+    assert copolymer_cleanup._expected_counterion_count(
+        profile, "pre_crosslink_source"
+    ) == 0
+    assert copolymer_cleanup._counterion_provenance(
+        profile, "pre_crosslink_source"
+    ) == {
+        "accepted": True,
+        "reason": "not_applicable_before_crosslinking",
+        "counterion_count": 0,
+        "cleanup_profile": "pre_crosslink_source",
+    }
+
+
 def test_cleanup_resume_reuses_revalidated_post_lammps_pre_em_geometry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

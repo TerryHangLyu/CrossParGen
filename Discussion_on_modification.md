@@ -14116,3 +14116,23 @@ saturation 和 final QC 审计全部 `accepted=true`；最终 `Fmax=82.196671`�
 fail count 均为 0。失败的 system271/100 保留原 run-dir 和既有检查点，使用 `4567686` 重提为
 作业 `2010944`；预期由自动恢复机制复用 first-dry、正式 200000 步 LAMMPS 和已有几何中间产物，
 只从最后一个必要的 fallback/完整 QC 边界继续。
+
+system181/80 作业 `2010692` 随后也完成端到端流程，Slurm 状态为 `COMPLETED 0:0`，总耗时
+`05:14:56`。completion、formal annealing、post-annealing dry QC、adaptive energy saturation 和
+final QC 审计全部 `accepted=true`；自适应搜索在 cycle 6 达到两轮无显著改善的 patience 条件，
+最终 `Fmax=71.08474`，bond、angle、piercing fail count 均为 0。此时 `2010944` 仍仅因 Slurm
+`Resources` 排队，尚未创建运行工作区或改写 system271/100 的既有结果。
+
+网络中断后继续检查发现，system271/100 的 `4567686` 恢复作业 `2010944` 已在 v005 运行
+`00:11:40` 后以退出码 1 结束。它没有重跑 first-dry 11 ns 或 post-crosslink 200000 步正式
+LAMMPS，而是从 `pre_crosslink_source` 的几何候选继续；短 soft-LAMMPS 后 bond、angle、piercing
+和 wall QC 均通过，最终却报告 counterion `expected_count=200`、GRO/TOP 实际均为 0。根因是
+cleanup helper 从 run package 全局查找后生成的 post-crosslink counterion audit，并把它无条件
+应用于所有 cleanup profile，导致后期 provenance 反向污染未交联 pre-crosslink 阶段。
+
+修复将 counterion contract 绑定到 cleanup profile：仅 `post_crosslink_product` 读取并严格验证
+全局 Cl- 插入审计；`initial_packed_source`、`pre_crosslink_source` 和 `non_crosslinked_final`
+明确要求 0 个 Cl-，checkpoint context 也记录 0，并将 counterion provenance 标记为该阶段不适用。
+post-crosslink 对数量、坐标和 provenance 的硬门槛保持不变。新增回归在 run package 已存在
+200 个 Cl- 审计时分别验证：pre-crosslink 的 0/0 坐标与拓扑必须通过，post-crosslink 的 0/0
+必须失败；另验证 pre-crosslink checkpoint 不得携带后期 counterion provenance。
