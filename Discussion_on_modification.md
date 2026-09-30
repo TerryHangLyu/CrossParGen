@@ -14145,3 +14145,23 @@ post-crosslink 对数量、坐标和 provenance 的硬门槛保持不变。新�
 manifest commit、clean tracked worktree 和包内修复均已验证。八份未来提交脚本统一切换到
 `dist/server-releases/cc5c4a0/crosspargen-slurm-bundle`，system271/100 从原 run-dir 再次提交为
 作业 `2011207`。
+
+继续监控确认 system091/100 作业 `2010777` 已完成端到端生产流程，Slurm 状态为
+`COMPLETED 0:0`，总耗时 `03:08:52`。`dry2d_completion_audit.json`、正式退火、退火后
+dry QC、自适应能量搜索和最终 QC 均为 `accepted=true`；自适应搜索在 cycle 5 达到 patience
+条件，最终 `Fmax=87.33532`，bond、angle、piercing fail count 均为 0。该结果由作业提交时的
+不可变 `8e7663e` bundle 产生，并在退出前完成了从私有 scratch 工作区到共享 run-dir 的事务同步。
+
+system361/100 作业 `2010779` 使用同一旧 bundle 在 `02:49:20` 后以 `FAILED 2:0` 退出。五次
+GROMACS L-BFGS 均达到 Fmax 目标，但会重复形成同一局部缺陷，最终审计仍为
+`bond_fail_count=7`、`piercing_count=1`。residual fallback 的强 push 加短 soft-LAMMPS 已把
+候选结构恢复到 `bond_fail_count=0`、`piercing_count=0`、`max_abs_delta_A=0.042146`，但旧
+bundle 正好缺少提交 `4567686` 已加入的 soft 后完整 angle/planarity QC，因此把精简 helper QC
+中的缺字段当作失败，没有进入最终 steep。这个真实结果再次验证 `4567686` 修复对应的就是当前
+失败边界，而不是新的化学、墙或 MPI 问题。
+
+在上述两个旧作业退出后，原先为避免影响运行中私有副本而保留旧 release 的
+`091/100`、`361/100` 提交脚本均切换到 `cc5c4a0`，八份 future submission 脚本至此实际统一，
+且均保持 `--cpus-per-task=8`。system361/100 保留原 run-dir 和全部昂贵中间产物，以最新 bundle
+重提为作业 `2011250`；自动恢复应复用 first-dry、selector、正式 200000 步 LAMMPS 等已验证
+阶段，从 residual/full-QC 边界继续。
