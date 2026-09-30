@@ -14443,3 +14443,10 @@ counterion/topology 配对和终态发布问题均已由真实作业验证。
 验证的不可变 `f70a428` bundle，不固定计算节点。所有脚本通过 `bash -n`，部署文件与临时生成稿
 逐字一致；四个 cpgpkg 哈希均与脚本预期值一致。又从 w000 的 `/store/users/terry/...` 视图验证了
 bundle、脚本和包均可见。此次仅准备文件，没有自动提交 Slurm 作业。
+
+用户随后从 w000 提交了四套 XL140 作业。首次核验时，091/140 `2012132` 在 v005、181/140
+`2012133` 在 v007、271/140 `2012134` 在 w000，三者均为 RUNNING；361/140 `2012135` 已提交但
+因 `Resources` 暂为 PENDING。三个运行任务都已创建唯一 `/scratch/terry/CrossParGen-<JOBID>.*`
+私有 workspace，使用 `f70a428` bundle，三个环境归档校验通过且 stderr 为空。271/140 已进一步
+通过 compute-node GPU doctor 与 package validation，并以当前密度策略快速完成 10 条链的初始装箱；
+旧 cpgpkg 的 box/packing/schema 警告仍只是已知便携元数据警告，当前版本不会继承旧盒长。
