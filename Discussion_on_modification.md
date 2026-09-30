@@ -14467,3 +14467,13 @@ cycle 的 heat/high-hold/cool/300-K-hold 进度、每轮能量与 no-improvement
 GROMACS/LAMMPS 分段运行期间的逐步输出保存在阶段目录自己的 log/stdout/stderr/audit 中，顶层通常在
 一个 segment 完成后才新增摘要行，因此数分钟不增长并不表示停住。当前三套 XL140 的最后可确认
 标志均为 10/10 链装箱完成；下一阶段内部运行到何处不能仅凭该最后一行过度推断。
+
+用户继续询问如何查看 LAMMPS 实时进度。对计算节点本地可见的 workspace，最新
+`make_dry_style_cleanup/intermol/log.lammps` 可直接 `tail -f`，或用 `watch` 过滤以数字开头的 thermo
+行查看 Step/能量/温度等。现场核验 system271/140 作业 `2012134` 在 w000 的 8 个 lmp rank 均约
+占 99.5% CPU；该轮达到 step 210002，8 MPI x 1 OMP，最终 max-force component 约 0.723，
+dangerous builds=0，总 wall time 10:17，说明 LAMMPS 正常完成。需要注意此集群的 `/scratch/terry`
+是节点本地：w000 看不到 v005/v007 的 workspace，w000 到这些节点的 SSH 被站点拒绝，附加只读
+`srun --overlap` 也未获准。因此当前在 w000 可直接看 2012134 的 `log.lammps`；2012132/2012133
+只能通过持久 Slurm stdout 看阶段边界，待退出 rsync 后在 `/store` 查看完整 stage log。此限制来自
+站点访问策略，不应通过把 CrossParGen 科学流程改成服务器架构模式来绕过。
