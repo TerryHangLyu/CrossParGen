@@ -14100,3 +14100,19 @@ QC，把“字段未提供”误判为“几何不合格”，提前返回 `acce
 硬门槛。新增两个隔离回归分别覆盖 force fallback 与 residual fallback，并模拟本次“reference
 QC 缺 angle、full QC 合格”的生产状态；针对性测试 `19 passed`，compileall 和
 `git diff --check` 通过。
+
+上述修复以提交 `45676869aebfb3c05df01158973e025cac7fda53`（`4567686`，
+`Validate complete QC after cleanup fallbacks`）推送到 GitHub。随后使用既有、已验证的
+`xpoly-gpu`、`xpoly-qm` 和 `xpoly-lammps` 环境生成不可变
+`crosspargen-slurm-bundle-4567686.tar`；外层大小为 `2551121920` 字节，SHA256 为
+`bd17296b6ff5d383af1e048b4324da47462b7f355cdc92b4463acdd5c716c471`。解包后的三个环境归档
+均通过 `checksums.sha256`，manifest 记录完整 commit、`tracked_worktree_dirty=false`，运行模块中
+存在本次完整 QC 修复。发布目录为 `dist/server-releases/4567686/crosspargen-slurm-bundle`；旧 release
+未覆盖。八套提交脚本的未来提交指针统一切换到该 release，shell 语法检查全部通过。
+
+system271/80 作业 `2010694` 完成端到端生产流程，Slurm 状态为 `COMPLETED 0:0`，总耗时
+`05:02:04`。共享目录中的 completion、formal annealing、post-annealing dry QC、adaptive energy
+saturation 和 final QC 审计全部 `accepted=true`；最终 `Fmax=82.196671`，bond、angle、piercing
+fail count 均为 0。失败的 system271/100 保留原 run-dir 和既有检查点，使用 `4567686` 重提为
+作业 `2010944`；预期由自动恢复机制复用 first-dry、正式 200000 步 LAMMPS 和已有几何中间产物，
+只从最后一个必要的 fallback/完整 QC 边界继续。
