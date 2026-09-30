@@ -109,6 +109,18 @@ def test_full_execute_command_reuses_accepted_cleanup_profile(
         contract=contract,
         request_gpu=False,
     )
+    audit_path = Path(first["audit_dir"]) / "cleanup_profile_audit.json"
+    portable = cleanup_engine.read_json(audit_path)
+    for key in ("final_structure", "final_topology"):
+        current = Path(portable[key]).resolve()
+        relative = current.relative_to(package.resolve())
+        portable[key] = str(
+            Path("/scratch/old-slurm-job")
+            / package.parent.name
+            / package.name
+            / relative
+        )
+    cleanup_engine.write_json(audit_path, portable)
     second = run_cleanup_profile(
         package,
         source_gro=source_gro,
@@ -116,6 +128,7 @@ def test_full_execute_command_reuses_accepted_cleanup_profile(
         system="PVP",
         contract=contract,
         request_gpu=False,
+        required_resume_action="reuse",
     )
 
     assert first["accepted"] is True

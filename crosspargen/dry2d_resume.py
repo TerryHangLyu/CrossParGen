@@ -1200,6 +1200,21 @@ def build_dry2d_resume_plan(
     checkpoint_supersedes_regenerated_upstream = bool(
         target_compatible_checkpoints and not compatible_checkpoints
     )
+    if target_compatible_checkpoints and counterions.get("status") not in {
+        "valid",
+        "migrated_valid",
+    }:
+        counterions = {
+            **counterions,
+            "status": "superseded_pending_validation",
+            "reusable": False,
+            "superseded_by": "pre_em_geometry_repair",
+            "downstream_candidate": target_compatible_checkpoints[-1],
+            "reasons": [
+                "trusted_atomic_geometry_checkpoint_contains_the_target_"
+                "counterion_population_and_topology_pair"
+            ],
+        }
     if downstream_candidate is not None and post_lammps.get("status") == "stale" and (
         set(post_lammps.get("failures", [])) == {"source_gro_byte_identical"}
         or checkpoint_supersedes_regenerated_upstream

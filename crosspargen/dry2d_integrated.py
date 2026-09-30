@@ -7116,6 +7116,13 @@ def _reuse_all_atom_raw_build(
     selector_compatible = bool(
         provenance.get("selector_plan_fingerprint") == selector_fingerprint
         or (
+            selector.get("legacy_selector_plan_fingerprint")
+            and provenance.get("selector_plan_fingerprint")
+            == selector.get("legacy_selector_plan_fingerprint")
+            and selector.get("selector_reused")
+            and selector.get("provenance_validation", {}).get("accepted")
+        )
+        or (
             not provenance
             and selector.get("selector_reused")
             and existing.get("provenance_validation", {}).get("accepted")
@@ -7150,6 +7157,7 @@ def _reuse_all_atom_raw_build(
             "selector_plan_fingerprint": selector_fingerprint,
             "output_sha256": current_hashes,
         },
+        "selector_provenance_migration": selector.get("provenance_migration"),
     }
     recorded = {
         **runtime,
@@ -8086,6 +8094,9 @@ def run_one_system(
             target_box_height_nm=(
                 target.box_height_nm if pbc_dimensions == "xy" else None
             ),
+            required_resume_action=resume_stage_actions.get(
+                "pre_crosslink_cleanup"
+            ),
         )
         if source_cleanup.get("accepted"):
             first_relax = {
@@ -8305,7 +8316,28 @@ def run_one_system(
                 pbc_dimensions=pbc_dimensions,
                 target_system_fingerprint=target.fingerprint,
             )
+    counterion_resume_action = resume_stage_actions.get("counterion_insertion")
     if (
+        not reuse_post_cleanup_terminal
+        and counterion_resume_action == "validate_downstream_checkpoint"
+    ):
+        if resume_stage_actions.get("post_crosslink_lammps_cleanup") != (
+            "validate_downstream_checkpoint"
+        ):
+            raise RuntimeError(
+                "accepted_resume_plan_runtime_mismatch: counterion insertion "
+                "can be superseded only by the same trusted downstream geometry "
+                "checkpoint that supersedes post-crosslink LAMMPS"
+            )
+        counterions = {
+            "executed": False,
+            "passed": True,
+            "resume_status": "superseded_pending_validation",
+            "resume_action_consumed": counterion_resume_action,
+            "expected_counterion_count": target.expected_counterions,
+            "validation_deferred_to": "atomic_geometry_checkpoint_fresh_qc",
+        }
+    elif (
         not reuse_post_cleanup_terminal
         and (execute_topology or execute_cleanup)
         and topology.get("success")
@@ -8317,9 +8349,7 @@ def run_one_system(
             system=system,
             count=target.expected_counterions,
             pbc_dimensions=pbc_dimensions,
-            required_resume_action=resume_stage_actions.get(
-                "counterion_insertion"
-            ),
+            required_resume_action=counterion_resume_action,
         )
         if counterions.get("passed"):
             pre_qc = run_pre_relaxation_qc(
@@ -8364,6 +8394,7 @@ def run_one_system(
                 target.box_height_nm if pbc_dimensions == "xy" else None
             ),
             resume_stage_actions=resume_stage_actions,
+            expected_counterion_count=target.expected_counterions,
         )
         covalent_final = read_json(package_dir / "final_qc.json")
         if cleanup.get("accepted") or covalent_final.get("accepted"):

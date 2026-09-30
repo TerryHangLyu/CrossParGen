@@ -14264,3 +14264,41 @@ checkpoint context 合法地记录 `counterion_count=null`；新 target assessme
 manifest commit 及包内 null-safe 代码均已验证。发布目录为
 `dist/server-releases/5990e50/crosspargen-slurm-bundle`，八份 future submission 脚本统一切换并
 通过 `bash -n`，旧 release 继续保留且未被覆盖。
+
+system361/100 使用 `5990e50` 恢复为作业 `2011513` 后越过了 legacy null checkpoint 边界，但在
+约 5 分 44 秒后退出。现场日志证明 selector 被再次执行并重新选择了 100 对位点，随后执行器报
+`accepted_resume_plan_runtime_mismatch`：规划器把 counterion insertion 判为 reuse，而运行时已
+找不到完整的旧 counterion population。同步回来的目录进一步显示，raw GRO/topology 已被上游
+重建为不含 Cl- 的状态，而 `geometry_repair/iteration_005` 仍保存自包含的、含 200 个 Cl- 的
+GRO/topology 原子化检查点。这不是 100 条交联剂的容量问题；091/100 和 181/100 已完成，271/100
+仍正常运行。真正触发条件是 system361/100 独有的多版本旧 run-dir 状态。
+
+根因分为三项。第一，selector provenance 仍按已删除的 Slurm scratch 绝对路径做字符串相等比较，
+虽然源 GRO 哈希和 package 内相对位置均未改变，仍会重复 selector。第二，planner 能验证下游
+原子化检查点，但 executor 仍把已缺失的 counterion 中间审计作为进入 cleanup 的前置条件。第三，
+pre-crosslink cleanup 虽已由 planner 判为 reuse，执行器仍无条件调用 cleanup wrapper，且 wrapper
+不能重定位旧 scratch 中记录的 final GRO/topology，因而可能无谓重跑 GROMACS EM。
+
+修复保持单一工作流且不增加 CLI/服务器模式：selector source 改存 package 相对路径，旧
+`.../run/package/...` 路径只按受控锚点迁移；迁移时保留旧 selector fingerprint，使已有 all-atom
+raw build 可由精确输出哈希和 selector provenance 安全迁移。cleanup executor 现在消费 planner
+的 reuse 动作；可验证时重定位并复用 accepted terminal，无法验证则在昂贵计算前 fail closed，
+不允许静默重跑。若自包含几何检查点通过 PBC、盒高、墙模型、目标 Cl- 数、GRO/topology 原子数、
+bond graph、LAMMPS topology 语义及文件哈希全部检查，planner 会把缺失/陈旧 counterion 中间阶段
+标记为 `superseded_pending_validation`。executor 随后跳过重新插 Cl- 和最初 20 万步 LAMMPS，
+成对恢复检查点 GRO/topology，并以 target contract 显式传入 200 个 counterion 做当前版本 fresh
+full QC；只有 QC 通过才继续 GROMACS。检查点不匹配时仍硬拒绝复用。
+
+本轮同时讨论了将 formal soft-NPT 从 200000 步减为 100000 步。技术上可行，但 `run_steps` 是现有
+检查点的物理有效性参数；在八套生产任务完成前修改会使缓存合理失效并破坏同一协议比较。因此先
+保持 200000 步，待当前任务全部完成后再以异常键、角度、穿环、墙距、L-BFGS 初始 Fmax 和最终
+接受率做 10 万/20 万步独立对照，不在本轮续跑修复中混入该变化。
+
+提交前对共享盘 system361/100 做了禁止写审计的真实目录演算。新 planner 为
+`accepted=True`，恢复边界仍为 `pre_em_geometry_repair`；pre-crosslink cleanup、all-atom raw build
+和 topology gate 均为 `valid/reuse`，counterion insertion 与 post-crosslink LAMMPS 均为
+`superseded_pending_validation/validate_downstream_checkpoint`，pre-EM 为
+`resumable/resume_next_iteration`。进一步发现 first-dry audit 的 `selection_structure` 也是旧 scratch
+绝对路径，统一接入 package 路径解析后，真实 selector provenance 验证变为 `accepted=True`、无失败
+项并明确要求相对路径迁移。针对性测试最终为 `39 passed`，全量测试为
+`606 passed, 8 skipped`；compileall 和 `git diff --check` 通过。

@@ -352,10 +352,6 @@ def test_cleanup_restores_atomic_checkpoint_pair_without_rerunning_precleanup(
     (package / "copolymer_topology_audit.json").write_text(
         json.dumps({"success": True, "system": "TEST"}), encoding="utf-8"
     )
-    (run_package / "systemTEST_counterion_insertion_audit.json").write_text(
-        json.dumps({"passed": True, "counterion_count": 0}), encoding="utf-8"
-    )
-
     checkpoint_source = tmp_path / "checkpoint_source"
     checkpoint_source.mkdir()
     checkpoint_gro = checkpoint_source / "output.gro"
@@ -455,6 +451,7 @@ def test_cleanup_restores_atomic_checkpoint_pair_without_rerunning_precleanup(
             "post_crosslink_lammps_cleanup": "validate_downstream_checkpoint",
             "pre_em_geometry_repair": "resume_next_iteration",
         },
+        expected_counterion_count=0,
     )
 
     assert result["accepted"] is True
@@ -468,6 +465,13 @@ def test_cleanup_restores_atomic_checkpoint_pair_without_rerunning_precleanup(
         encoding="ascii"
     ).startswith("trusted downstream")
     assert "trusted" in (workdir / "topol.top").read_text(encoding="ascii")
+    provenance = json.loads(
+        (package / "pre_em_geometry_repair_audit.json").read_text(
+            encoding="utf-8"
+        )
+    )["counterion_provenance"]
+    assert provenance["accepted"] is True
+    assert provenance["reason"] == "trusted_atomic_geometry_checkpoint"
 
 
 def test_legacy_pre_em_angle_failure_repairs_from_candidate_not_formal_start(

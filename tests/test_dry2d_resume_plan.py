@@ -530,6 +530,13 @@ def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
         selector,
         target_system_fingerprint="target",
     )
+    legacy_selector_fingerprint = raw["resume_provenance"][
+        "selector_plan_fingerprint"
+    ]
+    selector["plan_provenance"]["source_gro"] = "first_dry_relaxation/source.gro"
+    selector["legacy_selector_plan_fingerprint"] = legacy_selector_fingerprint
+    selector["provenance_validation"] = {"accepted": True}
+    selector["provenance_migration"] = {"applied": True}
     reused_raw = dry2d._reuse_all_atom_raw_build(
         package,
         selector=selector,
@@ -543,6 +550,7 @@ def test_raw_build_and_topology_gate_reuse_require_matching_provenance(
 
     assert reused_raw is not None
     assert reused_raw["reused_existing_completed_stage"] is True
+    assert reused_raw["selector_provenance_migration"] == {"applied": True}
 
     dry2d._record_topology_gate_resume_provenance(
         package,
@@ -957,6 +965,40 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     assert checkpoint_pre_em["compatible_geometry_checkpoint"][
         "checkpoint_id"
     ] == checkpoint["checkpoint_id"]
+
+    counterion_audit_path = (
+        package / "system091_counterion_insertion_audit.json"
+    )
+    counterion_audit_backup = tmp_path / "counterion_audit.backup"
+    counterion_audit_path.replace(counterion_audit_backup)
+    checkpoint_only_plan = build_dry2d_resume_plan(
+        package,
+        expected_target_fingerprint=target_fingerprint,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        target_box_height_nm=10.0,
+        expected_em_mdp=expected_em,
+        expected_anneal_mdp=expected_anneal,
+        execute_topology=True,
+        execute_cleanup=True,
+        execute_formal_annealing=True,
+        anneal_until_energy_saturated=True,
+        expected_counterions=0,
+    )
+    checkpoint_counterions = next(
+        row
+        for row in checkpoint_only_plan["stages"]
+        if row["stage"] == "counterion_insertion"
+    )
+    assert checkpoint_counterions["status"] == "superseded_pending_validation"
+    assert checkpoint_counterions["action"] == "validate_downstream_checkpoint"
+    assert checkpoint_only_plan["selected_resume_boundary"] == (
+        "pre_em_geometry_repair"
+    )
+    counterion_audit_backup.replace(counterion_audit_path)
 
     shutil.rmtree(post_dir / "geometry_repair")
     mismatched_plan = build_dry2d_resume_plan(

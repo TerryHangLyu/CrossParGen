@@ -8,7 +8,7 @@ import re
 import shutil
 from typing import Any, Iterable
 
-from .audit import read_json, utc_timestamp, write_json
+from .audit import read_json, resolve_package_audit_path, utc_timestamp, write_json
 from .copolymer_cleanup import run_copolymer_cleanup
 from .fixed_z_box import (
     DRY2D_LAMMPS_WALL_MODEL_VERSION,
@@ -100,6 +100,8 @@ def run_cleanup_profile(
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
     resume_stage_actions: dict[str, str] | None = None,
+    required_resume_action: str | None = None,
+    expected_counterion_count: int | None = None,
 ) -> dict[str, Any]:
     """Run the validated cleanup loop under a stage-specific contract."""
     package_dir = package_dir.resolve()
@@ -124,16 +126,22 @@ def run_cleanup_profile(
     existing_contract = existing.get("contract", {})
     existing_final_structure_value = existing.get("final_structure")
     existing_final_topology_value = existing.get("final_topology")
-    existing_final_structure = (
-        Path(str(existing_final_structure_value)).resolve()
-        if existing_final_structure_value
-        else None
-    )
-    existing_final_topology = (
-        Path(str(existing_final_topology_value)).resolve()
-        if existing_final_topology_value
-        else None
-    )
+    try:
+        existing_final_structure = (
+            resolve_package_audit_path(package_dir, existing_final_structure_value)
+            if existing_final_structure_value
+            else None
+        )
+    except ValueError:
+        existing_final_structure = None
+    try:
+        existing_final_topology = (
+            resolve_package_audit_path(package_dir, existing_final_topology_value)
+            if existing_final_topology_value
+            else None
+        )
+    except ValueError:
+        existing_final_topology = None
     current_source_topology_semantic = topology_semantic_sha256(source_topology)
     recorded_source_semantic = existing.get("source_topology_semantic_sha256")
     staged_topology = workdir / "topol.top"
@@ -217,6 +225,12 @@ def run_cleanup_profile(
             }
             write_json(stage_audit_path, reused)
             return reused
+    if required_resume_action in {"reuse", "migrate_then_reuse"}:
+        raise RuntimeError(
+            "accepted_resume_plan_runtime_mismatch: cleanup stage was planned "
+            f"for {required_resume_action} but its accepted terminal could not "
+            "be validated without rerunning the stage"
+        )
     topology_bundle_staging = stage_topology_workspace(
         source_gro,
         source_topology,
@@ -285,6 +299,7 @@ def run_cleanup_profile(
         pbc_dimensions=pbc_dimensions,
         target_box_height_nm=target_box_height_nm,
         resume_stage_actions=resume_stage_actions,
+        expected_counterion_count=expected_counterion_count,
     )
     final_qc = read_json(audit_dir / "final_qc.json")
     final_structure = Path(str(final_qc.get("final_structure", "")))

@@ -525,7 +525,13 @@ def _expected_counterion_count(package_dir: Path, profile: str) -> int | None:
     return int(value) if value is not None else None
 
 
-def _counterion_provenance(package_dir: Path, profile: str) -> dict[str, Any]:
+def _counterion_provenance(
+    package_dir: Path,
+    profile: str,
+    *,
+    expected_counterion_count: int | None = None,
+    checkpoint: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if profile != "post_crosslink_product":
         return {
             "accepted": True,
@@ -536,6 +542,25 @@ def _counterion_provenance(package_dir: Path, profile: str) -> dict[str, Any]:
     run_package = package_dir.parents[1]
     matches = sorted(run_package.glob("system*_counterion_insertion_audit.json"))
     if len(matches) != 1:
+        checkpoint_count = (checkpoint or {}).get("physical_context", {}).get(
+            "counterion_count"
+        )
+        if (
+            checkpoint is not None
+            and expected_counterion_count is not None
+            and checkpoint_count is not None
+            and int(checkpoint_count) == int(expected_counterion_count)
+        ):
+            return {
+                "accepted": True,
+                "reason": "trusted_atomic_geometry_checkpoint",
+                "counterion_count": int(checkpoint_count),
+                "checkpoint_id": checkpoint.get("checkpoint_id"),
+                "checkpoint_output_gro_sha256": checkpoint.get(
+                    "output_gro_sha256"
+                ),
+                "checkpoint_topology_sha256": checkpoint.get("topology_sha256"),
+            }
         return {"accepted": False, "reason": "unique_counterion_audit_not_found"}
     audit = _read_json(matches[0])
     return {
@@ -560,6 +585,7 @@ def _fresh_pre_em_validation(
     pbc_dimensions: str,
     target_box_height_nm: float | None,
     profile: str,
+    expected_counterion_count: int | None = None,
 ) -> dict[str, Any]:
     gro_path = workdir / gro_name
     topology = workdir / "topol.top"
@@ -573,7 +599,11 @@ def _fresh_pre_em_validation(
         if pbc_dimensions == "xy"
         else {"accepted": True, "policy": "not_applicable_periodic_3d_bulk"}
     )
-    expected_counterions = _expected_counterion_count(package_dir, profile)
+    expected_counterions = (
+        int(expected_counterion_count)
+        if expected_counterion_count is not None
+        else _expected_counterion_count(package_dir, profile)
+    )
     actual_gro_counterions = _count_gro_resname(gro_path, "CL")
     actual_top_counterions = _count_topology_molecule(topology, "CL")
     counterions = {
@@ -979,6 +1009,7 @@ def run_copolymer_cleanup(
     pbc_dimensions: str = "xy",
     target_box_height_nm: float | None = None,
     resume_stage_actions: dict[str, str] | None = None,
+    expected_counterion_count: int | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     packing = json.loads((package_dir / "packing_audit.json").read_text(encoding="utf-8"))
@@ -993,13 +1024,28 @@ def run_copolymer_cleanup(
     planned_post_lammps_action = (resume_stage_actions or {}).get(
         "post_crosslink_lammps_cleanup"
     )
+    audit_counterion_count = _expected_counterion_count(package_dir, profile)
+    if (
+        expected_counterion_count is not None
+        and audit_counterion_count is not None
+        and int(audit_counterion_count) != int(expected_counterion_count)
+    ):
+        raise RuntimeError(
+            "counterion_target_contract_mismatch: insertion audit records "
+            f"{audit_counterion_count}, target requires {expected_counterion_count}"
+        )
+    effective_counterion_count = (
+        int(expected_counterion_count)
+        if expected_counterion_count is not None
+        else audit_counterion_count
+    )
     current_checkpoint_context = {
         "pbc_dimensions": pbc_dimensions,
         "target_box_height_nm": target_box_height_nm,
         "wall_model_version": (
             DRY2D_LAMMPS_WALL_MODEL_VERSION if pbc_dimensions == "xy" else None
         ),
-        "counterion_count": _expected_counterion_count(package_dir, profile),
+        "counterion_count": effective_counterion_count,
         "counterion_source_gro_sha256": _sha256(workdir / "conf.gro"),
         "topology_lammps_semantic_sha256": _lammps_topology_semantic_sha256(
             workdir / "topol.top"
@@ -1221,6 +1267,7 @@ def run_copolymer_cleanup(
             pbc_dimensions=pbc_dimensions,
             target_box_height_nm=target_box_height_nm,
             profile=profile,
+            expected_counterion_count=effective_counterion_count,
         )
         pre_em_gro = resume_candidate_name
         pre_em_qc = candidate_validation["geometry"]
@@ -1298,6 +1345,7 @@ def run_copolymer_cleanup(
         pbc_dimensions=pbc_dimensions,
         target_box_height_nm=target_box_height_nm,
         profile=profile,
+        expected_counterion_count=effective_counterion_count,
     )
     pre_em_qc = full_pre_em_validation["geometry"]
     physical_context = current_checkpoint_context
@@ -1354,7 +1402,16 @@ def run_copolymer_cleanup(
             "topology_lammps_semantic_sha256"
         ],
         "fresh_validation": full_pre_em_validation,
-        "counterion_provenance": _counterion_provenance(package_dir, profile),
+        "counterion_provenance": _counterion_provenance(
+            package_dir,
+            profile,
+            expected_counterion_count=effective_counterion_count,
+            checkpoint=(
+                checkpoint
+                if resume_candidate_source == "transactional_geometry_checkpoint"
+                else None
+            ),
+        ),
         "target_box_height_nm": target_box_height_nm,
         "checkpoint": checkpoint,
     }
@@ -1550,6 +1607,7 @@ def run_copolymer_cleanup(
             pbc_dimensions=pbc_dimensions,
             target_box_height_nm=target_box_height_nm,
             profile=profile,
+            expected_counterion_count=effective_counterion_count,
         )
         retry_checkpoint = write_geometry_checkpoint(
             geometry_root,

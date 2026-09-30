@@ -19,6 +19,31 @@ def _write_plan_outputs(package: Path) -> None:
     (package / "crosslink_balance_summary.json").write_text("{}\n", encoding="ascii")
 
 
+def test_first_dry_selector_source_rebases_old_slurm_path(tmp_path: Path) -> None:
+    package = tmp_path / "run" / "package"
+    inventory = package / "uncrosslinked_dry_membrane"
+    inventory.mkdir(parents=True)
+    source = package / "pre_crosslink_source.gro"
+    source.write_text("source\n0\n1 1 10\n", encoding="ascii")
+    (inventory / "uncrosslinked_residue_inventory.csv").write_text(
+        "residue_id,residue_name\n", encoding="ascii"
+    )
+    write_json(
+        package / "first_dry_relaxation_audit.json",
+        {
+            "accepted": True,
+            "selection_structure": (
+                "/scratch/private-job/run/package/pre_crosslink_source.gro"
+            ),
+        },
+    )
+
+    resolved = membrane_builder._first_dry_relaxed_source(package)
+
+    assert resolved is not None
+    assert resolved[3] == source.resolve()
+
+
 def _valid_plan(
     package: Path,
     source_gro: Path,
@@ -73,6 +98,43 @@ def test_resolve_reuses_one_validated_selector_plan_without_reinvocation(
     assert resolved["selector_lifetime_invocation_count"] == 1
     assert resolved["selector_reused"] is True
     assert resolved["provenance_validation"]["accepted"] is True
+
+
+def test_resolve_migrates_old_scratch_selector_path_without_reinvocation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "run" / "package"
+    package.mkdir(parents=True)
+    source_gro = package / "relaxed.gro"
+    source_gro.write_text("source\n", encoding="ascii")
+    plan = _valid_plan(package, source_gro, monkeypatch)
+    old_source = "/scratch/slurm-job-1/run/package/relaxed.gro"
+    plan["plan_provenance"]["source_gro"] = old_source
+    legacy_fingerprint = membrane_builder._selector_provenance_fingerprint(
+        plan["plan_provenance"]
+    )
+    write_json(package / "membrane_build_audit.json", plan)
+
+    monkeypatch.setattr(
+        membrane_builder,
+        "write_membrane_plan",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("portable selector provenance must not rerun selection")
+        ),
+    )
+    resolved = membrane_builder.resolve_membrane_plan(package)
+
+    assert resolved["selector_reused"] is True
+    assert resolved["selector_invocations_current_run"] == 0
+    assert resolved["plan_provenance"]["source_gro"] == "relaxed.gro"
+    assert resolved["legacy_selector_plan_fingerprint"] == legacy_fingerprint
+    assert resolved["provenance_migration"] == {
+        "applied": True,
+        "field": "plan_provenance.source_gro",
+        "from": old_source,
+        "to": "relaxed.gro",
+    }
 
 
 def test_selector_plan_provenance_mismatch_is_rejected(

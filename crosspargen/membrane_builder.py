@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import csv
 import hashlib
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,14 @@ from .academic_opls_parameterization import (
     SUPPORTED_ACADEMIC_OPLS_BACKENDS,
     backend_root_name,
 )
-from .audit import read_json, utc_timestamp, write_csv_rows, write_json
+from .audit import (
+    package_audit_path,
+    read_json,
+    resolve_package_audit_path,
+    utc_timestamp,
+    write_csv_rows,
+    write_json,
+)
 from .cu_state_forcefield import state_to_gromacs_residue
 from .fixed_z_box import DRY2D_XLINK_PLACEMENT_MARGIN_A, enforce_fixed_z_gro
 from .selector_runtime import require_selector_runtime
@@ -386,11 +394,13 @@ def _first_dry_relaxed_source(
     audit = read_json(audit_path) if audit_path.is_file() else {}
     bulk3d_mode = audit.get("geometry_mode") == "periodic_3d_bulk"
     recorded = audit.get("selection_structure") or audit.get("relaxed_structure")
-    gro = (
-        Path(str(recorded)).resolve()
-        if recorded
-        else package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
-    )
+    if recorded:
+        try:
+            gro = resolve_package_audit_path(package_dir, recorded)
+        except ValueError:
+            return None
+    else:
+        gro = package_dir / "first_dry_relaxation" / "first_dry_post_em.gro"
     inventory = package_dir / "uncrosslinked_dry_membrane" / "uncrosslinked_residue_inventory.csv"
     if not gro.is_file() or not inventory.is_file():
         return None
@@ -1289,7 +1299,11 @@ def _selector_plan_provenance(
     engine_audit = bulk3d_audit if bulk3d_audit is not None else pinned_v5_audit
     return {
         "version": SELECTOR_PLAN_PROVENANCE_VERSION,
-        "source_gro": str(source_gro) if source_gro is not None else None,
+        "source_gro": (
+            package_audit_path(package_dir, source_gro)
+            if source_gro is not None
+            else None
+        ),
         "source_gro_sha256": (
             _sha256_file(source_gro) if source_gro is not None else None
         ),
@@ -1307,6 +1321,28 @@ def _selector_plan_provenance(
         ),
         "output_sha256": output_hashes,
     }
+
+
+def _selector_provenance_fingerprint(provenance: dict[str, Any]) -> str:
+    """Match the persisted raw-build selector fingerprint contract."""
+
+    payload = {
+        "version": provenance.get("version"),
+        "selector_config": provenance.get("selector_config"),
+        "source_gro": provenance.get("source_gro"),
+        "source_gro_sha256": provenance.get("source_gro_sha256"),
+        "selector_implementation_sha256": provenance.get(
+            "selector_implementation_sha256"
+        ),
+        "selector_reference_sha256": provenance.get(
+            "selector_reference_sha256"
+        ),
+        "output_sha256": provenance.get("output_sha256"),
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def write_membrane_plan(
@@ -1646,13 +1682,21 @@ def validate_membrane_plan(
     relaxed_source = _first_dry_relaxed_source(package_dir)
     source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
     selector_source = _current_selector_source(geometry_mode)
+    recorded_source = provenance.get("source_gro")
+    resolved_recorded_source: Path | None = None
+    if recorded_source not in (None, ""):
+        try:
+            resolved_recorded_source = resolve_package_audit_path(
+                package_dir, recorded_source
+            )
+        except ValueError:
+            resolved_recorded_source = None
     checks: dict[str, bool] = {
         "accepted_as_selector_plan": bool(plan.get("accepted_as_selector_plan")),
         "provenance_version": provenance.get("version")
         == SELECTOR_PLAN_PROVENANCE_VERSION,
         "selector_config": provenance.get("selector_config") == expected_contract,
-        "source_gro_path": provenance.get("source_gro")
-        == (str(source_gro) if source_gro is not None else None),
+        "source_gro_path": resolved_recorded_source == source_gro,
         "source_gro_sha256": provenance.get("source_gro_sha256")
         == (_sha256_file(source_gro) if source_gro is not None else None),
         "selector_implementation_sha256": provenance.get(
@@ -1685,6 +1729,17 @@ def validate_membrane_plan(
         "expected_selector_config": expected_contract,
         "recorded_selector_config": provenance.get("selector_config"),
         "source_gro": str(source_gro) if source_gro is not None else None,
+        "recorded_source_gro": recorded_source,
+        "resolved_recorded_source_gro": (
+            str(resolved_recorded_source)
+            if resolved_recorded_source is not None
+            else None
+        ),
+        "source_gro_path_migration_required": bool(
+            source_gro is not None
+            and resolved_recorded_source == source_gro
+            and recorded_source != package_audit_path(package_dir, source_gro)
+        ),
     }
 
 
@@ -1714,14 +1769,37 @@ def resolve_membrane_plan(
             geometry_mode=geometry_mode,
         )
         if previous_validation["accepted"]:
+            previous_provenance = dict(existing.get("plan_provenance") or {})
+            migrated_provenance = dict(previous_provenance)
+            migration_required = bool(
+                previous_validation.get("source_gro_path_migration_required")
+            )
+            legacy_fingerprint = (
+                _selector_provenance_fingerprint(previous_provenance)
+                if migration_required
+                else None
+            )
+            if migration_required:
+                current_source = Path(str(previous_validation["source_gro"]))
+                migrated_provenance["source_gro"] = package_audit_path(
+                    package_dir, current_source
+                )
             resolved = {
                 **existing,
+                "plan_provenance": migrated_provenance,
+                "legacy_selector_plan_fingerprint": legacy_fingerprint,
                 "selector_invocation_count": 1,
                 "selector_invocations_current_run": 0,
                 "selector_lifetime_invocation_count": 1,
                 "selector_reused": True,
                 "reused_plan_path": str(plan_path),
                 "provenance_validation": previous_validation,
+                "provenance_migration": {
+                    "applied": migration_required,
+                    "field": "plan_provenance.source_gro",
+                    "from": previous_validation.get("recorded_source_gro"),
+                    "to": migrated_provenance.get("source_gro"),
+                },
             }
             write_json(plan_path, resolved)
             write_json(
@@ -1735,6 +1813,7 @@ def resolve_membrane_plan(
                     "selector_reused": True,
                     "reused_plan_path": str(plan_path),
                     "provenance_validation": previous_validation,
+                    "provenance_migration": resolved["provenance_migration"],
                 },
             )
             return resolved
