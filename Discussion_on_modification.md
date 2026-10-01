@@ -14930,3 +14930,15 @@ parameters、bond fail、angle fail、piercing 和 planarity failure 全部为 0
 因此其 clean 终态必须继续接受 LigParGen-full + RESP GROMACS EM 和 EM 后完整 QC。091/271 的结果表明
 原力场 EM 可以重新产生局部长键和穿环；拟议生产状态机应把这种 EM 输出送回同一局部循环。只有局部
 几何保持 clean 而问题属于集体应力/密度/面积或体积松弛时，才考虑后置、有上限的 soft-NPT。
+
+用户确认刚完成的四体系实验是否实际使用了上述局部修复方法。答案是肯定的：091、181、271、361 均
+真实执行了缺陷诊断、穿环定向移动、LAMMPS 前局部长键/周期映像整理、soft-CG、300 K
+`nve/limit 0.05` 5000 steps、第二次 soft-CG、残余 guided recovery、必要的 angle relief 与完整后验
+QC；对应 LAMMPS 修复轮数分别为 2、5、2、1，且四者均明确 `soft_npt_executed=false` 并在局部终态
+达到 geometry clean。随后四者也都接受了独立的原力场 GROMACS EM 终检。
+
+但这次隔离工具刻意只验证“局部循环 -> 一次原力场 EM -> 后验审计”这一边界：181、361 的 EM 后
+终态通过，091、271 的 EM 后重新出现 7 个长键和 1 个穿环时，工具按硬门槛记录 `accepted=false` 后
+退出，并没有自动把该 EM 输出送回局部循环。因此已经真实验证的是局部循环和终检能够发现回归缺陷；
+尚未实现和验证的是拟议生产状态机中的“EM 局部失败 -> 自动回到局部修复 -> 再次 EM”，以及只有集体
+应力问题才触发后置 soft-NPT 的完整 fallback 分支。
