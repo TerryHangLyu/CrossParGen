@@ -14498,3 +14498,10 @@ cycle 5 的 `phase_03_cool`，最近报告到 227.36/2000 ps；此前 heat 与 h
 `advanced=True`、`returncode=0` 的退火分段并正常推进，当前应归类为吞吐较慢而非停滞或失败。
 正式退火和 adaptive annealing 都会受 GROMACS GPU 吞吐影响；同时保留诊断边界，即节点实时负载、
 分段长度和文件系统等待也可能贡献耗时差异，不能只凭 wall time 单独判定 GPU 或任务异常。
+
+随后再次实时检查 091/140 `2012132`。作业仍在 v005 为 `RUNNING`，累计约 12:20，stderr 仍为
+0 字节。日志行号确认 adaptive cycle 5 已完成，能量为 `-545864.06 kJ/mol`，未优于 cycle 4 的
+当前最佳 `-547338.06 kJ/mol`，因此 `no_improvement_streak=1/2`。当前实际处于 cycle 6，而不是
+cycle 5：heat、high-hold 和 cool 已全部完成，最后的 300-K hold 已推进至 903.2/1000 ps，所有已
+报告 segment 均 `advanced=True`、`returncode=0`。若 cycle 6 仍无显著改善，将达到连续两轮无改善
+的 `2/2` 停止条件并进入终态验收；若产生显著改善，则清零 streak 并继续后续 cycle。
