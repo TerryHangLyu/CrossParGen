@@ -14683,3 +14683,10 @@ full QC；若退化，再调用常规 `nve_limit` 局部修复。该结果写入
 LigParGen/RESP 分子力场本体。审计中的旧 node-local 绝对路径已经失效，但持久化结构、拓扑和力场文件
 实际完整存在于共享目录；后续使用应采用共享目录中的相对/当前路径，不应复制旧审计里的 `/scratch/terry/`
 路径。本轮只做文件与审计核查，没有修改程序。
+
+用户决定采用 `Different_Degree_of_Crosslinking/181/100` 中已验收的未交联干膜作为后续试验基线。
+约定原生产目录保持只读，试验应在独立目录使用其结构与拓扑 bundle 的副本；基线结构为
+`run/package/cleanup_profiles/pre_crosslink_source/workdir/final_lbfgs.gro`，并必须同时携带同目录
+`topol.top`、其递归引用的 `.itp` 以及 `PYRIDINE_181_LIGPARGEN_FULL.ff`，不能脱离配套拓扑仅复制
+GRO。该基线包含 25520 个原子，盒子为 6.73942 x 6.73942 x 10.00000 nm，采用已验收的
+LigParGen-full + RESP 参数体系。具体试验操作尚待用户下一步确定，本轮未复制文件或修改程序。
