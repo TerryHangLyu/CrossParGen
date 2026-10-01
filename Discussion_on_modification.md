@@ -14831,3 +14831,10 @@ anchor/restart 后 piercing 和 bond 最终清零，但留下 10 个 angle failu
 XY 盒长、初始刚体放置和局部修复轨迹；即使随机种子相同，产生的具体几何问题也不同。旧缺陷是条件触发
 的：只有前序修复恰好收敛到 angle-only residual 时才会显现。修复展开 topology 后，所有厚度今后都会
 在需要该分支时处理完整的 10-chain 角集合。
+
+用户确认此次是否需要同时修改 CrossParGen 与 Slurm bundle。两者均已完成：运行源码修复提交是
+`0704f60`，随后从该干净提交生成并校验 `server-releases/0704f60/crosspargen-slurm-bundle`。bundle
+不是另一套独立实现，而是包含该 CrossParGen 源码快照及三个运行环境的不可变部署产物；因此只修改
+仓库源码而继续使用旧 `f70a428` bundle 不会生效。厚度敏感性提交脚本已指向新 release，5.0 nm 续跑
+任务 `2012919` 也使用该 bundle。其后的提交只追加讨论文档，不改变运行代码或环境，无需再次生成
+2.5 GB bundle。
