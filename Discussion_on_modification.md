@@ -14690,3 +14690,50 @@ LigParGen/RESP 分子力场本体。审计中的旧 node-local 绝对路径已�
 `topol.top`、其递归引用的 `.itp` 以及 `PYRIDINE_181_LIGPARGEN_FULL.ff`，不能脱离配套拓扑仅复制
 GRO。该基线包含 25520 个原子，盒子为 6.73942 x 6.73942 x 10.00000 nm，采用已验收的
 LigParGen-full + RESP 参数体系。具体试验操作尚待用户下一步确定，本轮未复制文件或修改程序。
+
+用户随后要求开展一个隔离的 system181/XL120 方法学试验：沿用正式 selector、全原子交联构建、
+pdb2gmx/topology gate 和 240 个 Cl- 插入，只执行“缺陷识别与定向 push-ring/fragment 修复 ->
+LAMMPS soft CG -> 300 K `nve/limit 0.05` 5000 steps -> soft CG -> 完整几何 QC -> 必要时 guided
+recovery”的既有局部循环，明确禁止 soft-NPT 和 GROMACS EM。为避免污染 `/181/100` 的正式结果，
+建立了独立的 `181/120_nve_limit_only_experiment` reflink 副本；源目录和基线
+`final_lbfgs.gro` 保持不变。尝试让完整 `dry2d-build` 在 XL100 旧 run-dir 上改成 XL120 时，目标合同
+按设计拒绝了不兼容复用，因此试验改为显式调用正式构建函数生成 XL120 输入，而没有绕过合同或修改旧
+审计。
+
+隔离构建结果为：selector 接受 120/120 条交联；全原子交联结构 32360 atoms；topology gate
+`grompp_returncode=0`、`missing_params=0`；确定性插入 240 个 Cl- 后最小离墙距离为 0.253 nm，墙距
+审计通过。进入局部修复前的完整 QC 为 bond fail=66、angle fail=495、piercing=59，说明该输入适合
+检验没有 soft-NPT 时局部循环能否收敛。仓库新增实验入口
+`crosspargen.dry2d_nve_limit_experiment`：它使用现有 `_repair_to_pre_em_clean()`，固定
+`lammps_profile=nve_limit` 和每轮 5000 steps，并在审计中显式记录
+`soft_npt_executed=false`、`gromacs_em_executed=false`。首轮定向 push-ring 已将 piercing 从 59
+降为 0，随后 LAMMPS 循环仍在运行；最终是否通过只能以后续完整 bond/angle/piercing/wall/connectivity
+审计为准，当前不提前宣称成功。
+
+该隔离实验随后完成并得到可审计的肯定结论。第一轮严格执行 soft CG -> 300 K
+`nve/limit 0.05` 5000 steps -> soft CG，将 bond fail 从 66 降为 0，并把 piercing 从 59 降至 1；
+guided ring-anchor recovery 将残余 piercing 降为 0，但暂时引入 6 个异常键。guided bond squeeze 将
+这些键修复为 fail=0。CrossParGen 完整 QC 此时仍发现 7 个 angle failures，因此运行一次确定性
+angle-relief；该操作把 angle fail 降为 0，但再次引入 6 个异常键。第二轮使用完全相同的
+soft-CG/nve-limit/soft-CG 顺序后，最终达到 bond missing=0、bond warn=0、bond fail=0、angle
+missing=0、angle warn=0、angle fail=0、piercing=0、planarity hard failure=0。
+
+最终结构包含 32600 atoms、120 个 XLK 和 240 个 Cl-；除 Cl- 外的交联网络 component_count=1、
+largest_component_fraction=1.0，连通性审计通过。固定盒高仍为 10.0 nm；最小共价网络墙距
+0.109 nm、最小 Cl- 墙距 0.113 nm，均高于 0.1 nm wall singularity guard，wall violation=0。
+最终 GRO SHA256 为
+`58aef2d1bf7c23dd24fa204512ee3f6d957d1bffec6438a567995e21b4c5aef7`。两个实际 LAMMPS 输入都
+包含两次 `minimize`、`velocity all create 300.0`、`fix ... nve/limit 0.05` 和 `run 5000`，且不含
+NPT/NPH；实验目录中也不存在 GROMACS `mdrun` 调用。最终
+`nve_limit_only_experiment_audit.json` 为 `accepted=true`、`soft_npt_executed=false`、
+`gromacs_em_executed=false`。这证明对本次 system181/DP150/10 chains/XL120 固定输入，局部循环在
+不使用 soft-NPT 和 GROMACS EM 的条件下能够独立达到现有完整几何、墙面与连通性硬门槛；它是该具体
+样本的方法学证据，不应外推为所有体系都必然无需 soft-NPT。
+
+在不改变上述目标的前提下，用户还要求利用 w000 当前可用资源准备 system181 厚度敏感性计算。已在
+`Sensitivity_Analysis_of_Thickness` 下建立 `5.0nm`、`7.5nm`、`10.0nm`、`12.5nm`、`15.0nm`、
+`17.5nm` 和 `20.0nm` 七个独立目录；每个目录包含同一份已校验的
+`PYRIDINE_181_LIGPARGEN_RESP.cpgpkg`、`job_command.sh` 和 `submit_from_w000.sh`。所有任务固定
+10 chains、DP150、XL120、8 CPUs，并使用当前已验证的 Slurm bundle；服务器差异仍完全由提交脚本
+负责，CrossParGen 不新增架构选择选项。提交的 Slurm job IDs 依次为 2012869--2012875；首次检查时
+前五个正在运行，17.5/20.0 nm 两个等待资源，尚未发现 Slurm 级失败。
