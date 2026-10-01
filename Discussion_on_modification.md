@@ -14603,3 +14603,21 @@ NPT 不能代表最终真实力场平衡，并可能在盒子变化后重新引�
 回到 soft-NPT，但每次 NPT 前都必须重新证明 geometry clean。二维和三维只在同一 NPT stage 的物理
 参数上分叉：dry2d 为固定 z、带墙、仅 xy 面积耦合；bulk3d 为 xyz 全周期、isotropic 体积耦合。
 这不是两套流程，而是同一状态机的边界策略。当前仍处于设计讨论，没有修改代码。
+
+用户建议 dry2d 的 LAMMPS 也尽量使用多核并行，若多 rank 无法运行再自动退回单核，并明确要求先
+讨论、不修改脚本。现状需要区分两类阶段：正式 200000-step make-dry soft-NPT 已经消费顶层
+`--lammps-ranks`，在当前 cpuset 内通过统一 rank-affinity wrapper 进行多 rank CPU MPI；仍被固定
+为单 rank 的是后续按缺陷触发的局部 `soft-EM -> nve/limit -> soft-EM` 修复，因为旧设计担心原始
+slab 中极端 bonded span 导致 domain decomposition 的 `Bond atom missing`。在拟议的统一顺序中，
+局部修复输入会先经过更强的 full-QC/preflight，多 rank 成功概率也会提高，因此“多 rank 优先、受控
+串行 fallback”是合理方向。
+
+建议该策略完全由执行层自动完成，不增加服务器架构或并行模式选项：沿用已有 `lammps_ranks`，先从
+`os.sched_getaffinity(0)`/cpuset 选取不同物理核，一 rank 一核启动；多 rank 成功且 engine health
+与完整几何 QC 通过即采用。只有输入已经通过当前 full geometry preflight，且 MPI 失败签名明确属于
+domain decomposition/bonded communication 时，才能从未被修改的同一输入在独立事务目录以单 rank
+重试。affinity 审计失败、CPU 越出预约集合、slots 不足、Lost atoms、NaN/non-numeric、wall violation、
+topology/input 错误均不得触发串行 fallback。MPI 尝试和串行尝试必须分别记录命令、输入哈希、错误
+分类、engine health、输出哈希及最终采用路径；失败 MPI 的半成品不得成为 checkpoint。多 rank 浮点
+归约可能不与串行结果逐字节一致，因此验收应依据相同物理输入和相同 hard QC，而不是要求坐标字节
+完全相同。本轮仅形成设计原则，未修改代码、脚本或 bundle。
