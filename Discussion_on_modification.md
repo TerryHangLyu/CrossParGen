@@ -14558,3 +14558,25 @@ CG minimize，再用 `nve/limit 0.05 + Langevin` 从 300 K 预热到 1000 K 共 
 1000 K、100 bar 的全周期 isotropic soft-NPT（当前 100000 steps），最后再 CG minimize；若它产生
 局部异常，才返回常规 `nve_limit` 修复循环。因此准确的三维层次是“常规 soft-EM/nve-limit/soft-EM
 局部修复”为主，“soft-NPT 集体应力释放”为满足前置门槛后的条件性补充。上一段简化流程应按此解释。
+
+用户进一步质疑 dry2d 当前是否在不合理结构 clean-up 后直接运行 LAMMPS soft-NPT。代码核对确认
+这一观察基本正确，并暴露出二维与三维顺序上的不对称。交联模板在 raw build 时会做 endpoint-anchored
+UFF relaxation、端点轴旋转和 z-bounds 检查；插入 Cl 后还会运行 `pre_relaxation_qc`，计算 bond、
+angle、piercing 和 membrane geometry。然而 integrated completion 当前只要求该 QC `executed=true`，
+并未要求其 `accepted=true` 才允许进入 cleanup。`run_copolymer_cleanup()` 又先调用 formal make-dry
+precleanup，之后才对其输出执行 `cleanup_initial` 完整 QC，并按需进入 `_repair_to_pre_em_clean()`。
+
+formal make-dry 启动前的硬预检目前包括 wall clearance、topology/InterMol 数据完整性，以及所有
+minimum-image bond 不得超过 4 A；3--4 A 的异常键被明确允许进入后续 soft-potential envelope。随后
+`production_20260702` profile 的实际顺序是 soft pair CG minimize，直接创建 1000 K 速度，运行
+200000 steps 的带上下墙 xy-coupled soft-NPT，再做 soft pair CG minimize。该 profile 不包含
+`nve/limit` 预热。只有 soft-NPT 完成后仍未通过完整 QC，流程才进入局部
+`soft-EM -> 300 K nve/limit 0.05（5000 steps）-> soft-EM` 修复，之后才做 fixed-z 带墙 GROMACS
+L-BFGS/steep。
+
+因此当前 dry2d formal soft-NPT 同时承担大尺度面积/密度松弛和前置预清理，不能说它是在“完整硬
+几何门槛已经确认干净后”才启动。四套 XL140 真实任务成功说明该路径在现有样本上可工作，但从防御性
+设计看，直接从一次 soft CG 最小化跳到 1000 K NPT 比 bulk3d 的 displacement-limited warming 更
+激进。更保守且逻辑一致的候选顺序应是：先消费 pre-relaxation full QC；若不干净先做确定性/局部
+`nve_limit` 修复；无论是否原本干净，在正式 xy-NPT 前增加 300 K `nve/limit + Langevin` 的限位
+升温；确认局部几何安全后才运行长 soft-NPT。此处先完成事实核查与设计讨论，尚未修改生产算法。
