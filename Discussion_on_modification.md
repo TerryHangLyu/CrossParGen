@@ -14757,6 +14757,22 @@ largest_component_fraction=1.0，240 个 Cl- 数量不变。最终 GRO SHA256 �
 不依赖 soft-NPT 也能由局部循环修复，并且修复终态能在正确 dry2d 双墙边界下通过原力场 GROMACS EM
 及全部后验硬门槛。
 
+基于这次隔离实验，用户倾向于把统一生产顺序调整为：先用缺陷导向 Python 几何操作与 LAMMPS
+`soft-CG -> 300 K nve/limit -> soft-CG` 循环消除局部缺陷，再用正确边界条件下的原力场 GROMACS
+EM 优化；只有该路径仍不能得到可接受结构时，才考虑 soft-NPT。该总体方向与本次证据一致，但“仍不
+合理”必须按失败类型分流，不能把任何 GROMACS 失败都直接送入 NPT。
+
+建议的精确状态机是：局部循环输出必须先满足 bond/angle/piercing/wall/connectivity 硬门槛，才允许
+GROMACS EM；EM 后若 Fmax 和全部后验硬门槛通过，则直接完成，完全跳过 soft-NPT。若 EM 后重新出现
+局部 bond/angle/piercing 或墙面缺陷，应以该 EM 输出返回局部修复循环，而不是直接 NPT。只有局部
+几何仍 clean，但 EM 持续暴露高力、面积/体积、密度或集体应力问题时，才允许执行一次有上限、可审计
+的 soft-NPT 集体松弛。NPT 前仍须通过 topology、wall、connectivity 和 core geometry preflight；
+NPT 后必须再次经过局部完整 QC，必要时返回局部循环，最后再由原力场 GROMACS EM 决定验收。
+dry2d 与 bulk3d 应共享这套顺序，只在 NPT 边界策略上分叉：dry2d 固定 z、带上下墙并仅耦合 xy，
+bulk3d 使用 xyz 全周期体积耦合。soft-NPT 应设置次数与步数上限（当前讨论建议单次 100000 steps），
+不能通过无限重复掩盖不可修复结构。本次结论来自一个 system181/XL120 样本，证明该路径可行，但并不
+声称所有初始结构都一定能被局部循环或后置 soft-NPT 修复。当前仅记录设计决定，不修改生产状态机。
+
 在不改变上述目标的前提下，用户还要求利用 w000 当前可用资源准备 system181 厚度敏感性计算。已在
 `Sensitivity_Analysis_of_Thickness` 下建立 `5.0nm`、`7.5nm`、`10.0nm`、`12.5nm`、`15.0nm`、
 `17.5nm` 和 `20.0nm` 七个独立目录；每个目录包含同一份已校验的
