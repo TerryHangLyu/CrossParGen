@@ -14949,3 +14949,34 @@ QC；对应 LAMMPS 修复轮数分别为 2、5、2、1，且四者均明确 `sof
 EM 前局部修复，原力场 EM 各重新产生 7 个长键和 1 个穿环，尚未把该 EM 输出送回第二次局部修复，
 所以这两套的端到端结构修复尚未完成。准确表述不能是“四套局部修复都没做完”，也不能是“四套最终
 结构都已修好”，而应是“首轮局部循环 4/4 完成，原力场终检后端到端完成 2/4”。
+
+用户要求实际把 system091 和 system271 的第一次原力场 EM 失败输出送回局部循环，并根据结果决定
+继续局部修复还是进入 soft-NPT。该验证继续采用 u002 本机隔离目录，不修改生产状态机，也不覆盖首次
+实验。两套体系都仅用一轮“穿环定向移动 -> 局部长键/周期映像整理 -> soft-CG -> 300 K
+`nve/limit 0.05` 5000 steps -> soft-CG -> 完整 QC”便重新达到 bond fail=0、angle fail=0、
+piercing=0；墙、240 个 Cl- 和单一共价网络同时通过，且 `soft_npt_executed=false`。这证明返回局部循环
+本身确实能够处理 EM 暴露出的瞬时几何缺陷。
+
+随后两套 clean 终态再次接受相同的 LigParGen-full + RESP、dry2d 双墙 GROMACS steep EM。两次
+`grompp`/`mdrun` 均 return code 0，GPU 实际使用，Fmax 分别为 091 431.01025、271 489.34311
+kJ mol^-1 nm^-1；但两者又各自出现 bond fail=7、angle fail=0、piercing=1。逐原子比较确认这不是随机
+的新缺陷：091 的两次 EM 均定位到同一个 `XLK 1502`、同一个 `B07 1238` 芳环和同一条
+`OX6-CX11` 穿环长键，键长分别为 2.803569 和 2.799375 A（b0=1.41 A）；271 的两次 EM 均定位到
+同一个 `XLK 1547` 和同一个 `N01 732` 芳环，只是穿环长键从 `OX7-CX13` 换到中心氧另一侧的
+`CX12-OX7`，键长分别为 2.804318 和 2.813006 A（b0=1.41 A）。
+
+因此 091/271 当前形成了可复现的“局部循环清零 -> 原力场 EM 在同一交联剂/芳环局部重建缺陷”循环。
+这不满足后置 soft-NPT 的准入条件：残余问题是明确的局部拓扑/放置冲突，而不是局部几何保持 clean 后
+仍存在的集体面积、密度或应力问题。继续盲目重复局部循环没有新增信息，直接使用 soft-NPT 则可能仅
+移动或延迟暴露缺陷。下一步应核查该 XLK 的局部 bonded graph、芳环是否位于两条 C-O 支路之间，并
+测试 topology-aware 的交联剂旋转/重放置或 selector 拒绝；bond 与 piercing 硬门槛不得放宽。完整
+实验路径、文件哈希与逐原子证据记录在
+`docs/history/dry2d_post_em_return_local_repair_20261002.md`。
+
+在上述目标执行期间，用户另行要求核实 system181 厚度敏感性任务是否已有完成项。2026-10-02 的
+Slurm 与持久 run-dir 联合检查确认：12.5 nm 已生成 `dry2d_completion_audit.json` 且
+`accepted=true`，是当前唯一可以确认完整完成的厚度；5.0、7.5、10.0 和 20.0 nm 当时仍在运行。
+15.0 与 17.5 nm 已退出失败，失败点均是 pinned v5 selector 的 topology-uniformity 硬约束，而不是
+LAMMPS/GROMACS：15.0 nm 虽选满 120/120，17.5 nm 最佳为 119/120，但都未能同时满足 branch-index
+和 maximum-unlinked-run 约束。该状态核查不改变当前 091/271 局部修复目标，也没有修改或重新提交
+这些 Slurm 作业。
