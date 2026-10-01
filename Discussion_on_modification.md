@@ -14635,3 +14635,31 @@ topology/input 错误均不得触发串行 fallback。MPI 尝试和串行尝试�
 需要使旧的 dry2d soft-NPT 子阶段缓存失效，但不得使上游化学参数化、装箱、selector 或已完成的历史
 生产结果失效。已完成的 80/100/140 结果仍按其原审计保持有效。当前仅确认设计选择，尚未修改代码或
 发布新 bundle。
+
+用户要求进一步逐步审视当前 post-crosslink bulk3d 结构修复循环。代码确认它不是固定线性流水线，而是
+条件状态机。xyz 模式首先跳过 slab 专用 formal make-dry precleanup，从 `conf.gro` 或经过物理上下文
+匹配的事务 checkpoint 开始；执行 full geometry QC。若初始 bond/angle/piercing 已 clean，就不运行
+局部 LAMMPS，直接进入真实力场 GROMACS L-BFGS；若不 clean，才调用 `_repair_to_pre_em_clean()`。
+
+局部修复器内部最多使用 8 个 defect-repair rounds。每轮先按诊断对 piercing 做 push-ring/fragment
+几何操作，然后运行 xyz、多 rank 的 `nve_limit` profile：soft CG minimize -> 300 K
+`nve/limit 0.05` 5000 steps -> soft CG minimize；之后重新做完整 QC。若仍失败，会按小规模残余长键、
+穿环等诊断选择 guided recovery 并进入下一轮。外层还允许最多 3 个 angle-relief rounds，但仅当键和
+穿环已经 clean、参数完整而角度仍失败时启用小步角度释放，再重新进入相同 cleanup。三维 MPI 路径
+当前允许受控串行 fallback。局部修复后执行包含 counterion 数量、单一交联网络连通性和 xyz 盒语义的
+fresh validation；未通过就硬失败，通过后写事务式 pre-EM geometry checkpoint。
+
+随后进入最多 5 次真实力场 EM attempts。每次先运行 GROMACS L-BFGS；mdrun 失败或没有可用 final
+QC 时尝试 steep fallback。若几何已 clean 但 Fmax 仍不合格，会进入 force fallback；最后一次 attempt
+仅对规模受限的残余 piercing/bond/angle cluster 启用 residual geometry fallback。任一 attempt 同时
+满足真实力场 EM、Fmax<500、bond/angle 参数完整且 fail=0、piercing=0 即退出。
+
+若一次 EM attempt 未通过且尚未达到第 5 次上限，先对该 EM 输出再次调用局部修复器。只有在第一次
+EM attempt 失败后的这个边界，xyz 模式才额外调用一次 `bulk3d_soft_npt`；调用前再次要求 geometry
+clean。其实际顺序是 soft CG minimize -> 300 K `nve/limit 0.05` 加 Langevin 升至 1000 K 共
+5000 steps -> 1000 K、100 bar isotropic soft-NPT 100000 steps -> soft CG minimize。NPT 后立即
+full QC；若退化，再调用常规 `nve_limit` 局部修复。该结果写入 post-GROMACS geometry checkpoint，
+然后进入第二次 L-BFGS。第二至第四次 EM 失败后仍会局部修复，但不会再次 soft-NPT；第五次失败则按
+既定 fallback 后终止。由此得到几个精确结论：初始 clean 且首轮 L-BFGS 成功时完全不跑 LAMMPS；
+初始 dirty 时首轮 EM 前跑局部 soft/nve-limit；soft-NPT 只由首轮真实力场 EM 失败触发且至多一次。
+本轮仍只核查和讨论，没有修改实现。
