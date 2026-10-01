@@ -14819,3 +14819,15 @@ fail 降为 0。该操作会暂时引入可由下一轮 soft cleanup 处理的 b
 使用新的 run-dir。提交后状态为 `PENDING (Priority)`，工作目录和 stdout/stderr 均指向原 5.0 nm
 持久目录；因此目前只能确认代码、bundle 与提交边界正确，生产级续跑是否越过原 angle-relief 失败点
 必须等作业实际获得 GPU 资源后由新审计确认，不能在 pending 阶段提前宣称成功。
+
+用户询问为何其他厚度没有同样失败。日志对比显示，7.5、10.0、12.5、15.0 和 17.5 nm 均已越过
+pre-EM 完整几何门槛并启动 first-dry 11 ns annealing，因此它们并未以旧的 angle-relief 成功修复同类
+问题，而是各自的装箱与第一轮局部 cleanup 后没有留下“bond/piercing 已清零、仅 angle 仍硬失败”的
+状态，未触发有缺陷的角度专用分支。5.0 nm 的路径更复杂：soft cleanup 后仍出现 piercing，经过 squeeze/
+anchor/restart 后 piercing 和 bond 最终清零，但留下 10 个 angle failures，才进入 angle-relief 并暴露
+其读取未展开单分子 topology 的潜伏错误。
+
+因此不能据此断言 5.0 nm 物理上不可行，也不能断言较厚膜不受该代码缺陷影响。厚度变化会改变 z 约束、
+XY 盒长、初始刚体放置和局部修复轨迹；即使随机种子相同，产生的具体几何问题也不同。旧缺陷是条件触发
+的：只有前序修复恰好收敛到 angle-only residual 时才会显现。修复展开 topology 后，所有厚度今后都会
+在需要该分支时处理完整的 10-chain 角集合。
