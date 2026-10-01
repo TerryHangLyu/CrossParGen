@@ -15020,3 +15020,23 @@ pre-crosslink 结构仍是 10 条独立高分子链，日志中的 120/120 或 1
 相应设计结论修正为：soft-NPT 的 xy 面积变化应完整记录，但不因变化较大单独判为修复失败；fallback
 边界的硬门槛是固定 z、局部完整 QC 和原力场 GROMACS EM 通过，面积/密度恢复则由随后正式退火及其
 退火后 QC 证明。
+
+用户随后要求分析 system271 的 soft-NPT 轨迹，以判断 100000 steps 是否过长以及生产中应采用多少步。
+分析判据不是单看 1000 K 瞬时轨迹，因为进入 NPT 前结构已经通过局部 QC，而且正式 profile 在 NPT 后
+还有一次 soft-CG；真正的判据是“截取 NPT 帧 -> 执行等价末端 soft-CG -> 用原 LigParGen-full + RESP
+双墙 GROMACS steep EM -> 完整 bond/angle/piercing/wall/counterion/connectivity QC”。这样测得的是经过
+给定 NPT 时长后，原力场是否仍会重新诱发此前的局部缺陷。
+
+LAMMPS 全局 step 2613 是 NPT 起点。相对 NPT 0、387、1387 steps 的样本在 GROMACS EM 后均失败，
+都重新出现 7 个 bond failures 和 1 个 piercing，仍定位到 `XLK 1547` 的 `CX12-OX7` 穿过
+`N01 732` 芳环。相对 NPT 2387、7387、17387 和 100000 steps 的样本均通过，EM 后 bond=0、
+angle=0、piercing=0，墙、240 个 Cl- 和单一共价网络同时通过；对应 Fmax 分别为 480.27200、
+472.95642、448.34229 和 492.91574 kJ mol^-1 nm^-1。由于轨迹每 1000 steps 输出一次，当前只能把
+转折定位在 `(1387, 2387]` NPT steps，不能宣称精确临界步数为 2387。
+
+由此对 system271 的建议是：10000 steps 已有充分单体系证据，约为首次观测通过时长的四倍；若立即
+作为生产 fallback 且尚未完成其他体系的轨迹分析，则先用 20000 steps 更保守。100000 steps 对 271
+明显过长，但 2387 steps 只是单一随机轨迹的最早观测点，不应直接成为全局默认值。本轮只完成分析和
+记录，没有修改 CrossParGen 的生产默认步数；是否统一改为 10000 或 20000，应在 091/181/361 至少
+再取得可比证据后决定。完整表格写入
+`docs/history/dry2d_post_em_return_local_repair_20261002.md`。

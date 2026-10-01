@@ -149,3 +149,48 @@ Fallback audits:
   `66fc75ec91dfdafa715bfe7f87676dc717b3d0633eabc8588b69991fcf96db37`;
 - system271 final EM audit SHA256:
   `ca71c60c535f8e55213d42f0d7ad0245a026d3765dfc69310ec81a0de6efa6c6`.
+
+## system271 soft-NPT trajectory duration analysis
+
+The 100000-step system271 trajectory was analyzed to estimate a sufficient
+fallback duration. A raw 1000 K trajectory frame is not directly comparable
+with the production terminal because the production profile always performs a
+final soft-CG minimization after NPT. Each sampled NPT frame was therefore
+processed with the same soft bonded model, soft pair potential, dry2d walls,
+and terminal CG minimization before it was submitted to the unchanged
+LigParGen-full + RESP GROMACS steep EM and complete hard QC.
+
+The LAMMPS global step counter includes 2613 initial CG steps. In the table,
+`NPT steps` subtracts that offset; with a 1 fs timestep it is also the elapsed
+NPT time in fs.
+
+| LAMMPS global step | NPT steps | NPT time (ps) | xy length (nm) | GROMACS Fmax | Bond fail | Angle fail | Piercing | Accepted |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2613 | 0 | 0.000 | 6.75820 | 497.32523 | 7 | 0 | 1 | no |
+| 3000 | 387 | 0.387 | 6.83808 | 491.93100 | 7 | 0 | 1 | no |
+| 4000 | 1387 | 1.387 | 7.03050 | 477.46185 | 7 | 0 | 1 | no |
+| 5000 | 2387 | 2.387 | 7.19460 | 480.27200 | 0 | 0 | 0 | yes |
+| 10000 | 7387 | 7.387 | 7.83233 | 472.95642 | 0 | 0 | 0 | yes |
+| 20000 | 17387 | 17.387 | 8.72522 | 448.34229 | 0 | 0 | 0 | yes |
+| NPT end | 100000 | 100.000 | 10.39464 | 492.91574 | 0 | 0 | 0 | yes |
+
+All reported accepted samples also passed wall clearance, retained 240 Cl-
+ions, and retained one connected covalent component. The three failing samples
+reproduced the same local defect rather than unrelated thermal noise:
+`XLK 1547` bond `CX12-OX7` crossed the `N01 732` aromatic ring and generated
+the same seven failed bonds after original-force-field EM. The first sampled
+accepted point is therefore 2387 NPT steps, while the previous 1000-step-spaced
+sample at 1387 NPT steps still fails. The present trajectory resolves the
+transition only to the interval `(1387, 2387]` steps.
+
+For system271, 10000 soft-NPT steps are supported as a practical duration:
+this is more than four times the earliest observed successful duration and the
+7387-step sampled frame already survives the original-force-field EM. A
+conservative production fallback can use 20000 steps until equivalent analyses
+have been completed for the other systems. The observed system271 evidence
+does not justify retaining 100000 steps, but it also does not justify using the
+single-trajectory minimum of 2387 steps as a global default. No production
+default was changed by this analysis.
+
+Trajectory SHA256:
+`2d1289814440ff4e96ae32637a7b7134aea4e6a742fd87b38da32bfa041c5327`.
