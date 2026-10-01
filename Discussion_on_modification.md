@@ -14621,3 +14621,17 @@ topology/input 错误均不得触发串行 fallback。MPI 尝试和串行尝试�
 分类、engine health、输出哈希及最终采用路径；失败 MPI 的半成品不得成为 checkpoint。多 rank 浮点
 归约可能不与串行结果逐字节一致，因此验收应依据相同物理输入和相同 hard QC，而不是要求坐标字节
 完全相同。本轮仅形成设计原则，未修改代码、脚本或 bundle。
+
+用户建议 dry2d 与 bulk3d 的 soft-NPT 都统一为 100000 steps。当前事实是 dry2d formal make-dry
+使用 200000 steps（1 fs timestep，即 200 ps），而条件性 `bulk3d_soft_npt` 使用 100000 steps
+（100 ps）。在拟议的统一状态机中，soft-NPT 的职责是局部几何已经安全后的面积/体积与集体应力
+预调节，后面仍有完整 QC、真实力场 GROMACS EM 和长期正式退火，因此同样采用 100000 steps 与
+该职责相符，也能降低 dry2d 预处理成本。
+
+设计上应把 100000 steps 作为单次、可审计的统一预算，而不是暗中连续运行两个 100000-step 段恢复
+成 200000 steps。100 ps 后必须执行同一套 hard QC；如结构退化则返回局部修复，如仍有明确的集体
+应力问题则由有上限且有 checkpoint 的状态机决定下一动作，不能单纯靠无限延长 soft-NPT 取得通过。
+实施时 `run_steps`、timestep、温压耦合和边界策略都应进入物理 provenance；从 200000 改为 100000
+需要使旧的 dry2d soft-NPT 子阶段缓存失效，但不得使上游化学参数化、装箱、selector 或已完成的历史
+生产结果失效。已完成的 80/100/140 结果仍按其原审计保持有效。当前仅确认设计选择，尚未修改代码或
+发布新 bundle。
