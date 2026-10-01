@@ -43,9 +43,30 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
 
 
 SELECTOR_PLAN_PROVENANCE_VERSION = "selector_plan_single_invocation_v1"
+DRY2D_SELECTOR_DISTANCE_POLICIES = (
+    "window",
+    "topology_only_experimental",
+)
 CROSSLINKER_AXIS_ORIENTATION_POLICY_VERSION = (
     "crosslinker_endpoint_axis_wall_orientation_v2"
 )
+
+
+def _dry2d_selector_runtime_settings(
+    selector_distance_policy: str,
+) -> dict[str, Any]:
+    if selector_distance_policy not in DRY2D_SELECTOR_DISTANCE_POLICIES:
+        raise ValueError(
+            f"Unsupported dry2d selector distance policy: {selector_distance_policy}"
+        )
+    topology_only = selector_distance_policy == "topology_only_experimental"
+    return {
+        "candidate_pool": 0 if topology_only else 8000,
+        "candidate_graph": (
+            "complete_crosschain" if topology_only else "bounded_per_chain_pair"
+        ),
+        "distance_weight": 0.0 if topology_only else 0.5,
+    }
 CROSSLINKER_TARGET_FALLBACK_POLICY_VERSION = (
     "crosslinker_full_envelope_target_fallback_v1"
 )
@@ -71,7 +92,16 @@ def _selector_contract(
     crosslinks: int,
     candidate_index: int,
     geometry_mode: str,
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
+    effective_policy = (
+        "window" if geometry_mode == "periodic_3d_bulk" else selector_distance_policy
+    )
+    dry2d_settings = (
+        None
+        if geometry_mode == "periodic_3d_bulk"
+        else _dry2d_selector_runtime_settings(effective_policy)
+    )
     return {
         "chains": int(chains),
         "cus_per_chain": int(cus_per_chain),
@@ -80,6 +110,16 @@ def _selector_contract(
         "geometry_mode": geometry_mode,
         "pbc_dimensions": "xyz" if geometry_mode == "periodic_3d_bulk" else "xy",
         "seed": _selector_seed(geometry_mode, candidate_index),
+        "selector_distance_policy": effective_policy,
+        "selector_candidate_pool": (
+            None if dry2d_settings is None else dry2d_settings["candidate_pool"]
+        ),
+        "selector_candidate_graph": (
+            None if dry2d_settings is None else dry2d_settings["candidate_graph"]
+        ),
+        "selector_distance_weight": (
+            None if dry2d_settings is None else dry2d_settings["distance_weight"]
+        ),
     }
 
 
@@ -1019,7 +1059,9 @@ def _select_links_with_pinned_v5(
     ordered_cu_count: int,
     branch_indices: list[int],
     candidate_index: int,
+    selector_distance_policy: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    selector_settings = _dry2d_selector_runtime_settings(selector_distance_policy)
     precursor_names: list[str] = []
     attachment_by_precursor: dict[str, str] = {}
     product_by_precursor: dict[str, str] = {}
@@ -1072,6 +1114,9 @@ def _select_links_with_pinned_v5(
         ),
         config=V5SelectorConfig(
             crosslinks=crosslinks,
+            distance_policy=selector_distance_policy,
+            candidate_pool=int(selector_settings["candidate_pool"]),
+            distance_weight=float(selector_settings["distance_weight"]),
             endpoint_wall_margin_A=DRY2D_XLINK_PLACEMENT_MARGIN_A,
             endpoint_attachment_distance_a_A=float(
                 endpoint_contract["A"]["target_distance_A"]
@@ -1127,11 +1172,32 @@ def _select_links_with_pinned_v5(
                 "xy_gap_A_plan": round(float(np.linalg.norm(delta[:2])), 4),
                 "xy_pbc_endpoint_distance_A_plan": round(float(np.linalg.norm(delta)), 4),
                 "direct_endpoint_distance_A_plan": round(float(np.linalg.norm(xyz_b - xyz_a)), 4),
-                "preferred_endpoint_distance_A": "v5_weighted_distance",
-                "min_endpoint_pair_distance_A": 10.0,
-                "max_endpoint_pair_distance_A": 50.0,
+                "preferred_endpoint_distance_A": (
+                    "not_scored_topology_only"
+                    if selector_distance_policy == "topology_only_experimental"
+                    else "v5_weighted_distance"
+                ),
+                "min_endpoint_pair_distance_A": (
+                    0.0
+                    if selector_distance_policy == "topology_only_experimental"
+                    else 10.0
+                ),
+                "max_endpoint_pair_distance_A": (
+                    math.sqrt(
+                        (0.5 * float(endpoint_box[0])) ** 2
+                        + (0.5 * float(endpoint_box[1])) ** 2
+                        + float(endpoint_box[2]) ** 2
+                    )
+                    if selector_distance_policy == "topology_only_experimental"
+                    else 50.0
+                ),
                 "min_selected_endpoint_separation_A": 4.0,
-                "pairing_policy": "pinned_v5_metadata_driven_balanced_xy_only",
+                "pairing_policy": (
+                    "pinned_v5_topology_only_all_chain_pairs_experimental"
+                    if selector_distance_policy == "topology_only_experimental"
+                    else "pinned_v5_metadata_driven_balanced_xy_only"
+                ),
+                "selector_distance_policy": selector_distance_policy,
                 "precursor_residue_a": selected["precursor_residue_a"],
                 "product_residue_a": selected["product_residue_a"],
                 "attachment_atom_a": selected["attachment_atom_a"],
@@ -1283,6 +1349,7 @@ def _selector_plan_provenance(
     geometry_mode: str,
     pinned_v5_audit: dict[str, Any] | None,
     bulk3d_audit: dict[str, Any] | None,
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
     relaxed_source = _first_dry_relaxed_source(package_dir)
     source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
@@ -1313,6 +1380,7 @@ def _selector_plan_provenance(
             crosslinks=crosslinks,
             candidate_index=candidate_index,
             geometry_mode=geometry_mode,
+            selector_distance_policy=selector_distance_policy,
         ),
         "selector_implementation": str(selector_source),
         "selector_implementation_sha256": _sha256_file(selector_source),
@@ -1353,6 +1421,7 @@ def write_membrane_plan(
     crosslinks: int = 120,
     candidate_index: int = 0,
     geometry_mode: str = "dry_2d_membrane",
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     normalized = read_json(package_dir / "normalized_chemical_input.json")
@@ -1412,6 +1481,7 @@ def write_membrane_plan(
                 ordered_cu_count=ordered_cu_count,
                 branch_indices=branch_indices,
                 candidate_index=candidate_index,
+                selector_distance_policy=selector_distance_policy,
             )
     else:
         if geometry_mode == "periodic_3d_bulk":
@@ -1582,17 +1652,32 @@ def write_membrane_plan(
                 >= partner_degree_target
             ),
             "chain_pair_max_le_5": max(pair_counts[pair] for pair in all_chain_pairs) <= 5,
+            "distance_constraint_enforced": (
+                geometry_mode == "periodic_3d_bulk"
+                or selector_distance_policy == "window"
+            ),
             "xy_pbc_endpoint_distance_in_window": (
-                min(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
-                >= min(float(row["min_endpoint_pair_distance_A"]) for row in links)
-                and max(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
-                <= max(float(row["max_endpoint_pair_distance_A"]) for row in links)
+                True
+                if (
+                    geometry_mode != "periodic_3d_bulk"
+                    and selector_distance_policy == "topology_only_experimental"
+                )
+                else (
+                    min(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
+                    >= min(float(row["min_endpoint_pair_distance_A"]) for row in links)
+                    and max(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
+                    <= max(float(row["max_endpoint_pair_distance_A"]) for row in links)
+                )
             ),
         },
         "selector_engine": (
             "metadata_driven_balanced_periodic_3d"
             if bulk3d_audit is not None
-            else "pinned_v5_metadata_driven_balanced_xy_only"
+            else (
+                "pinned_v5_topology_only_all_chain_pairs_experimental"
+                if selector_distance_policy == "topology_only_experimental"
+                else "pinned_v5_metadata_driven_balanced_xy_only"
+            )
             if pinned_v5_audit is not None
             else "deterministic_plan_fallback"
         ),
@@ -1608,6 +1693,7 @@ def write_membrane_plan(
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
+        selector_distance_policy=selector_distance_policy,
         pinned_v5_audit=pinned_v5_audit,
         bulk3d_audit=bulk3d_audit,
     )
@@ -1639,6 +1725,7 @@ def write_membrane_plan(
             "pdb2gmx, cleanup loop, and final QC still require implementation."
         ),
         "selector_reference": "bundled pinned v5 selector: xy PBC, no z-boundary links, balanced selector/candidate audit",
+        "selector_distance_policy": selector_distance_policy,
         "crosslink_selection_report": str(package_dir / "crosslink_selection_report.csv"),
         "endpoint_plan": str(package_dir / "membrane_endpoint_plan.csv"),
         "balance_summary": str(package_dir / "crosslink_balance_summary.json"),
@@ -1669,6 +1756,7 @@ def validate_membrane_plan(
     crosslinks: int,
     candidate_index: int,
     geometry_mode: str,
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     provenance = plan.get("plan_provenance") or {}
@@ -1678,6 +1766,7 @@ def validate_membrane_plan(
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
+        selector_distance_policy=selector_distance_policy,
     )
     relaxed_source = _first_dry_relaxed_source(package_dir)
     source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
@@ -1751,6 +1840,7 @@ def resolve_membrane_plan(
     crosslinks: int = 120,
     candidate_index: int = 0,
     geometry_mode: str = "dry_2d_membrane",
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
     """Reuse one fully validated selector plan or generate it exactly once."""
 
@@ -1767,6 +1857,7 @@ def resolve_membrane_plan(
             crosslinks=crosslinks,
             candidate_index=candidate_index,
             geometry_mode=geometry_mode,
+            selector_distance_policy=selector_distance_policy,
         )
         if previous_validation["accepted"]:
             previous_provenance = dict(existing.get("plan_provenance") or {})
@@ -1825,6 +1916,7 @@ def resolve_membrane_plan(
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
+        selector_distance_policy=selector_distance_policy,
     )
     validation = validate_membrane_plan(
         package_dir,
@@ -1834,6 +1926,7 @@ def resolve_membrane_plan(
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
+        selector_distance_policy=selector_distance_policy,
     )
     if not validation["accepted"]:
         raise ValueError(
@@ -2068,6 +2161,7 @@ def _fit_crosslinker_with_target_fallback(
     endpoint_names: tuple[str, str],
     existing_points_A: np.ndarray,
     box_z_A: float | None,
+    internal_bond_hard_limit_A: float | None = 4.0,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any], dict[str, Any], float]:
     """Fit the preferred endpoint targets, then try alternatives if wall-infeasible."""
 
@@ -2106,6 +2200,7 @@ def _fit_crosslinker_with_target_fallback(
                 endpoint_names,
                 target_a,
                 target_b,
+                internal_bond_hard_limit_A=internal_bond_hard_limit_A,
             )
             fitted, orientation = _orient_crosslinker_about_endpoint_axis(
                 fitted,
@@ -2497,6 +2592,8 @@ def _relax_crosslinker_to_endpoints(
     endpoint_names: tuple[str, str],
     target_a: np.ndarray,
     target_b: np.ndarray,
+    *,
+    internal_bond_hard_limit_A: float | None = 4.0,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Unfold a flexible linker while keeping its endpoint atoms fixed."""
 
@@ -2591,10 +2688,19 @@ def _relax_crosslinker_to_endpoints(
             f"distance {target_length:.3f} A"
         )
     max_bond_length, fitted, convergence_code, attempt = best
-    if not math.isfinite(max_bond_length) or max_bond_length > 4.0:
+    if not math.isfinite(max_bond_length) or (
+        internal_bond_hard_limit_A is not None
+        and max_bond_length > internal_bond_hard_limit_A
+    ):
+        limit_text = (
+            f"{internal_bond_hard_limit_A:.3f} A"
+            if internal_bond_hard_limit_A is not None
+            else "disabled"
+        )
         raise ValueError(
             "Endpoint-constrained crosslinker relaxation produced an internal "
-            f"bond outside the repairable pre-cleanup range ({max_bond_length:.3f} A)"
+            "bond outside the repairable pre-cleanup range "
+            f"({max_bond_length:.3f} A; hard limit {limit_text})"
         )
     lengths_by_order: dict[str, list[float]] = collections.defaultdict(list)
     for atom_a, atom_b, order in bonds:
@@ -2617,7 +2723,10 @@ def _relax_crosslinker_to_endpoints(
         "target_endpoint_distance_A": target_length,
         "maximum_internal_bond_A": max_bond_length,
         "pre_cleanup_internal_bond_warning_A": 2.0,
-        "pre_cleanup_internal_bond_hard_limit_A": 4.0,
+        "pre_cleanup_internal_bond_hard_limit_A": internal_bond_hard_limit_A,
+        "pre_cleanup_internal_bond_hard_limit_enforced": (
+            internal_bond_hard_limit_A is not None
+        ),
         "bonded_cleanup_required": max_bond_length > 2.0,
         "maximum_internal_bond_by_order_A": {
             order: max(lengths) for order, lengths in sorted(lengths_by_order.items())
@@ -2655,7 +2764,9 @@ def build_all_atom_membrane(
     crosslinks: int = 120,
     candidate_index: int = 0,
     geometry_mode: str = "dry_2d_membrane",
+    selector_distance_policy: str = "window",
     selector_plan: dict[str, Any] | None = None,
+    experimental_crosslinker_internal_bond_hard_limit_A: float | None = 4.0,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     normalized = read_json(package_dir / "normalized_chemical_input.json")
@@ -2674,6 +2785,7 @@ def build_all_atom_membrane(
             crosslinks=crosslinks,
             candidate_index=candidate_index,
             geometry_mode=geometry_mode,
+            selector_distance_policy=selector_distance_policy,
         )
     provenance_validation = validate_membrane_plan(
         package_dir,
@@ -2683,6 +2795,7 @@ def build_all_atom_membrane(
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
+        selector_distance_policy=selector_distance_policy,
     )
     if not provenance_validation["accepted"]:
         raise ValueError(
@@ -3026,6 +3139,9 @@ def build_all_atom_membrane(
                 if relaxed_box is not None and geometry_mode != "periodic_3d_bulk"
                 else None
             ),
+            internal_bond_hard_limit_A=(
+                experimental_crosslinker_internal_bond_hard_limit_A
+            ),
         )
         linker_fit_audits.append({"link_id": link_id, **fitted_linker_audit})
         atom_start = serial
@@ -3193,6 +3309,12 @@ def build_all_atom_membrane(
             "template": linker_template_audit,
             "template_endpoint_distance_A": source_length,
             "arch_height_A": 0.0,
+            "pre_cleanup_internal_bond_hard_limit_A": (
+                experimental_crosslinker_internal_bond_hard_limit_A
+            ),
+            "experimental_internal_bond_hard_limit_disabled": (
+                experimental_crosslinker_internal_bond_hard_limit_A is None
+            ),
             "fits": linker_fit_audits,
             "reason": (
                 "Fix the RESP-template endpoint atoms at the selected sites and "

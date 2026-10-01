@@ -161,6 +161,79 @@ def test_selector_plan_provenance_mismatch_is_rejected(
     assert "selector_config" in validation["failures"]
 
 
+def test_selector_distance_policy_change_invalidates_cached_plan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "package"
+    package.mkdir()
+    source_gro = package / "relaxed.gro"
+    source_gro.write_text("source\n", encoding="ascii")
+    plan = _valid_plan(package, source_gro, monkeypatch)
+
+    validation = membrane_builder.validate_membrane_plan(
+        package,
+        plan,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        selector_distance_policy="topology_only_experimental",
+    )
+
+    assert validation["accepted"] is False
+    assert "selector_config" in validation["failures"]
+
+
+def test_selector_candidate_graph_change_invalidates_cached_plan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "package"
+    package.mkdir()
+    source_gro = package / "relaxed.gro"
+    source_gro.write_text("source\n", encoding="ascii")
+    plan = _valid_plan(package, source_gro, monkeypatch)
+    plan["plan_provenance"]["selector_config"].update(
+        {
+            "selector_distance_policy": "topology_only_experimental",
+            "selector_candidate_pool": 8000,
+            "selector_candidate_graph": "bounded_per_chain_pair",
+            "selector_distance_weight": 0.0,
+        }
+    )
+
+    validation = membrane_builder.validate_membrane_plan(
+        package,
+        plan,
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        selector_distance_policy="topology_only_experimental",
+    )
+
+    assert validation["accepted"] is False
+    assert "selector_config" in validation["failures"]
+
+
+def test_topology_only_selector_contract_requires_complete_candidate_graph() -> None:
+    contract = membrane_builder._selector_contract(
+        chains=10,
+        cus_per_chain=150,
+        crosslinks=120,
+        candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+        selector_distance_policy="topology_only_experimental",
+    )
+
+    assert contract["selector_candidate_pool"] == 0
+    assert contract["selector_candidate_graph"] == "complete_crosschain"
+    assert contract["selector_distance_weight"] == 0.0
+
+
 def test_all_atom_builder_uses_supplied_plan_without_resolving_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -18,12 +18,16 @@ from crosspargen.v5_balanced_selector import (
     ReactionSiteDefinition,
     V5SelectorConfig,
     _candidate_endpoint_wall_feasible,
+    _milp_topology_only_decomposed,
     _refine_topology_uniformity,
     _selection_uniformity_metrics,
+    _topology_only_balanced_seed,
     _topology_uniformity_targets,
     build_site_inventory,
+    effective_candidate_distance_bounds,
     effective_topology_targets,
 )
+from crosspargen import pinned_v5_selector
 
 
 def _gro_line(resid: int, resname: str, atom: str, atomid: int, x: float) -> str:
@@ -181,6 +185,212 @@ def test_topology_targets_scale_only_when_chain_count_makes_defaults_impossible(
     )
     assert ten_chain["effective_min_partner_degree"] == 7
     assert ten_chain["effective_min_pair_coverage"] == 40
+
+
+def test_topology_only_selector_removes_legacy_distance_window() -> None:
+    minimum, maximum, enforced = effective_candidate_distance_bounds(
+        V5SelectorConfig(
+            distance_policy="topology_only_experimental",
+            distance_weight=0.0,
+            pbc_dimensions="xy",
+        ),
+        [100.0, 80.0, 150.0],
+    )
+
+    assert minimum == 0.0
+    assert maximum > 160.0
+    assert enforced is False
+
+
+def test_window_selector_retains_legacy_distance_bounds() -> None:
+    minimum, maximum, enforced = effective_candidate_distance_bounds(
+        V5SelectorConfig(),
+        [100.0, 80.0, 150.0],
+    )
+
+    assert (minimum, maximum) == (10.0, 50.0)
+    assert enforced is True
+
+
+def test_topology_only_decomposed_milp_solves_complete_candidate_graph() -> None:
+    sites = []
+    legacy_atoms = []
+    for chain in range(4):
+        for offset, sequence in enumerate((1, 3, 5, 7, 9, 11)):
+            branch = 1 + offset % 2
+            site = {
+                "site_id": f"chain{chain}:site{offset}",
+                "chain_index": chain,
+                "chain_id": str(chain),
+                "sequence_index": sequence,
+                "sequence_id": str(sequence + 1),
+                "cu_index_in_cru": branch,
+                "x_A": float(chain * 10 + offset),
+                "y_A": float(offset),
+                "z_A": 10.0,
+            }
+            sites.append(site)
+            legacy_atoms.append(
+                {
+                    "chain": str(chain),
+                    "resseq": str(sequence + 1),
+                    "x": site["x_A"],
+                    "y": site["y_A"],
+                    "z": site["z_A"],
+                }
+            )
+    candidates = []
+    for index, atom_a in enumerate(legacy_atoms):
+        for atom_b in legacy_atoms[index + 1 :]:
+            if atom_a["chain"] == atom_b["chain"]:
+                continue
+            distance = abs(float(atom_b["x"]) - float(atom_a["x"]))
+            candidates.append(
+                {
+                    "a": atom_a,
+                    "b": atom_b,
+                    "dist": distance,
+                    "pbc_dimensions": "xy",
+                }
+            )
+    initial = [
+        (candidates[index]["a"], candidates[index]["b"], candidates[index]["dist"])
+        for index in range(8)
+    ]
+    site_by_key = {
+        (str(site["chain_id"]), str(site["sequence_id"])): site for site in sites
+    }
+    targets = _topology_uniformity_targets(
+        sites,
+        chain_count=4,
+        endpoints_per_chain=4,
+        eligible_branch_indices=(1, 2),
+        tolerance=0,
+        global_tolerance=0,
+    )
+    config = V5SelectorConfig(
+        crosslinks=8,
+        distance_policy="topology_only_experimental",
+        distance_weight=0.0,
+        min_sequence_separation=2,
+        max_unlinked_sequence_run=3,
+        sequence_bin_size=6,
+        max_sequence_per_chain_bin=3,
+        min_pair_coverage=6,
+        min_partner_degree=3,
+        topology_milp_time_limit_s=10.0,
+    )
+
+    selected, audit = _milp_topology_only_decomposed(
+        initial,
+        candidates,
+        site_by_key=site_by_key,
+        targets=targets,
+        chain_count=4,
+        residues_per_chain=12,
+        config=config,
+        geometry_module=pinned_v5_selector,
+        box_A=[100.0, 100.0, 20.0],
+        z_frame=(0.0, 0.0, 20.0, 20.0),
+    )
+
+    assert audit["accepted"] is True
+    assert audit["complete_crosschain_candidate_graph"] is True
+    assert len(selected or []) == 8
+    assert audit["pair_coverage"] == 6
+    assert audit["minimum_partner_degree"] == 3
+    assert audit["final_metrics"]["accepted"] is True
+
+
+def test_complete_topology_only_graph_skips_local_refinement(monkeypatch) -> None:
+    atom_a = {"chain": "0", "resseq": "1"}
+    atom_b = {"chain": "1", "resseq": "1"}
+    selected = [(atom_a, atom_b, 100.0)]
+    initial_metrics = {
+        "accepted": False,
+        "branch_index_global_violation": 0,
+        "score": [1],
+    }
+    final_metrics = {
+        "accepted": True,
+        "branch_index_global_violation": 0,
+        "score": [0],
+    }
+    monkeypatch.setattr(
+        selector_module,
+        "_selection_uniformity_metrics",
+        lambda *_args, **_kwargs: initial_metrics,
+    )
+    decomposed_calls = []
+
+    def fake_decomposed(*_args, **_kwargs):
+        decomposed_calls.append(True)
+        return list(selected), {
+            "accepted": True,
+            "final_metrics": final_metrics,
+        }
+
+    monkeypatch.setattr(
+        selector_module,
+        "_milp_topology_only_decomposed",
+        fake_decomposed,
+    )
+
+    refined, audit = _refine_topology_uniformity(
+        selected,
+        [{"a": atom_a, "b": atom_b, "dist": 100.0}],
+        sites=[],
+        site_by_key={},
+        targets={"global": {}, "per_chain": {}},
+        chain_count=2,
+        residues_per_chain=1,
+        config=V5SelectorConfig(
+            crosslinks=1,
+            distance_policy="topology_only_experimental",
+            candidate_pool=0,
+        ),
+        geometry_module=pinned_v5_selector,
+        box_A=[100.0, 100.0, 200.0],
+        z_frame=(0.0, 0.0, 200.0, 200.0),
+    )
+
+    assert refined == selected
+    assert decomposed_calls == [True]
+    assert audit["direct_milp"] is True
+    assert audit["iterations_run"] == 0
+    assert audit["switch_to_milp_reason"] == (
+        "complete_topology_only_candidate_graph"
+    )
+
+
+def test_topology_only_balanced_seed_avoids_legacy_full_graph_heuristic() -> None:
+    atoms = [
+        {"chain": str(chain), "resseq": str(sequence), "x": 0.0, "y": 0.0, "z": 0.0}
+        for chain in range(4)
+        for sequence in range(1, 5)
+    ]
+    candidates = [
+        {"a": atom_a, "b": atom_b, "dist": 1.0}
+        for index, atom_a in enumerate(atoms)
+        for atom_b in atoms[index + 1 :]
+        if atom_a["chain"] != atom_b["chain"]
+    ]
+
+    selected = _topology_only_balanced_seed(
+        candidates,
+        chain_count=4,
+        crosslinks=8,
+    )
+
+    endpoint_counts = {chain: 0 for chain in range(4)}
+    used = set()
+    for atom_a, atom_b, _distance in selected:
+        used.update(((atom_a["chain"], atom_a["resseq"]), (atom_b["chain"], atom_b["resseq"])))
+        endpoint_counts[int(atom_a["chain"])] += 1
+        endpoint_counts[int(atom_b["chain"])] += 1
+    assert len(selected) == 8
+    assert len(used) == 16
+    assert set(endpoint_counts.values()) == {4}
 
 
 def test_topology_uniformity_metrics_cover_branch_quota_and_terminal_runs() -> None:

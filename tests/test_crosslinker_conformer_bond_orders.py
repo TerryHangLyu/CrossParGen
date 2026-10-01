@@ -177,6 +177,25 @@ def test_endpoint_relaxation_defers_repairable_long_bond_to_cleanup() -> None:
     assert audit["pre_cleanup_internal_bond_hard_limit_A"] == 4.0
 
 
+def test_endpoint_relaxation_can_disable_raw_bond_guard_for_isolated_probe() -> None:
+    template, bonds, elements, charges, names = _embedded_graph("CC")
+
+    _fitted, audit = _relax_crosslinker_to_endpoints(
+        template,
+        bonds,
+        elements,
+        charges,
+        (names[0], names[1]),
+        np.array([0.0, 0.0, 0.0]),
+        np.array([2.497, 0.0, 0.0]),
+        internal_bond_hard_limit_A=None,
+    )
+
+    assert audit["maximum_internal_bond_A"] > 2.49
+    assert audit["pre_cleanup_internal_bond_hard_limit_A"] is None
+    assert audit["pre_cleanup_internal_bond_hard_limit_enforced"] is False
+
+
 def test_endpoint_axis_rotation_preserves_endpoints_and_internal_distances() -> None:
     fitted = {
         "A": np.array([1.0, 1.0, 1.0]),
@@ -237,6 +256,7 @@ def test_full_envelope_target_fallback_tries_next_direction(monkeypatch) -> None
         endpoint_names,
         target_a,
         target_b,
+        **_kwargs,
     ):
         fit_calls.append(float(target_a[2]))
         return {
@@ -316,6 +336,7 @@ def test_full_envelope_target_fallback_preserves_feasible_first_choice(
         endpoint_names,
         target_a,
         target_b,
+        **_kwargs,
     ):
         nonlocal fit_calls
         fit_calls += 1

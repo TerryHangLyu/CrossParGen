@@ -4048,6 +4048,31 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _publish_file_if_changed(source: Path, destination: Path) -> bool:
+    """Atomically publish a file without overwriting identical read-only data."""
+
+    source = source.resolve()
+    destination = destination.resolve()
+    if source == destination:
+        return False
+    if destination.is_file() and _sha256_file(source) == _sha256_file(destination):
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        dir=destination.parent,
+        delete=False,
+    ) as handle:
+        temporary = Path(handle.name)
+    try:
+        shutil.copy2(source, temporary)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
+
+
 def _counterion_insertion_config(
     *,
     system: str,
@@ -4570,7 +4595,7 @@ def add_chloride_counterions(
     top_lines = source_top.read_text(encoding="utf-8").splitlines()
     bundled_ff_dir = raw_dir / ff_dir.name
     bundled_ff_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ff_dir / "ions.itp", bundled_ff_dir / "ions.itp")
+    _publish_file_if_changed(ff_dir / "ions.itp", bundled_ff_dir / "ions.itp")
     ions_include = f'#include "{ff_dir.name}/ions.itp"'
     if not any("ions.itp" in line for line in top_lines):
         forcefield_include_indices = [
@@ -6950,6 +6975,7 @@ def _reuse_completed_candidate(
     box_height_nm: float,
     box_nm: tuple[float, float, float] | None,
     uniformity_report_only: bool,
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any] | None:
     """Reuse a terminal candidate, reclassifying only its acceptance policy."""
     if not completion_path.is_file():
@@ -6973,6 +6999,8 @@ def _reuse_completed_candidate(
         == INITIAL_PACKING_POLICY_VERSION
         and existing.get("lammps_wall_model_version")
         == DRY2D_LAMMPS_WALL_MODEL_VERSION
+        and existing.get("selector_distance_policy", "window")
+        == selector_distance_policy
     )
     terminal = bool(existing.get("candidate_final_selection", {}).get("executed"))
     if not same_request or not terminal:
@@ -7609,6 +7637,7 @@ def run_one_system(
     original_cli_tokens: tuple[str, ...] = (),
     geometry_mode: str = "dry_2d_membrane",
     box_nm: tuple[float, float, float] | None = None,
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
     source = (
         source_package.resolve()
@@ -7688,6 +7717,7 @@ def run_one_system(
         box_height_nm=box_height_nm,
         box_nm=box_nm,
         uniformity_report_only=uniformity_report_only,
+        selector_distance_policy=selector_distance_policy,
     )
     if completed is not None:
         previous_resources = completed.get("runtime_resources", {})
@@ -8211,6 +8241,7 @@ def run_one_system(
         crosslinks=crosslinks,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
+        selector_distance_policy=selector_distance_policy,
     )
     copied_candidate_files = _copy_plan_outputs_to_goal_names(package_dir)
     if selector.get("accepted_as_selector_plan"):
@@ -8233,6 +8264,7 @@ def run_one_system(
                 crosslinks=crosslinks,
                 candidate_index=candidate_index,
                 geometry_mode=geometry_mode,
+                selector_distance_policy=selector_distance_policy,
                 selector_plan=selector,
             )
             if raw.get("success"):
@@ -8686,6 +8718,7 @@ def run_one_system(
         "crosslinks": crosslinks,
         "counterions_required": target.expected_counterions,
         "candidate_index": candidate_index,
+        "selector_distance_policy": selector_distance_policy,
         "uncrosslinked_packing_candidate_index": packing_candidate_index,
         "rtp_forcefield_reuse": reuse,
         "bonded_coverage_gate": bonded_coverage_gate,
@@ -8867,6 +8900,7 @@ def run_generic_candidate_set(
     lammps_ranks: int = 8,
     runtime_resource_options: dict[str, Any] | None = None,
     original_cli_tokens: tuple[str, ...] = (),
+    selector_distance_policy: str = "window",
 ) -> dict[str, Any]:
     """Run a bounded candidate search for an arbitrary chemistry package.
 
@@ -8918,6 +8952,8 @@ def run_generic_candidate_set(
                 and stored_box == requested_box
                 and existing.get("initial_packing_policy_version")
                 == INITIAL_PACKING_POLICY_VERSION
+                and existing.get("selector_distance_policy", "window")
+                == selector_distance_policy
             )
             terminal = bool(
                 existing.get("candidate_final_selection", {}).get("executed")
@@ -9035,6 +9071,7 @@ def run_generic_candidate_set(
                 source_package=source_package,
                 target_run_dir=candidate_run_dir,
                 original_cli_tokens=original_cli_tokens,
+                selector_distance_policy=selector_distance_policy,
             )
         except Exception as exc:
             failure = {

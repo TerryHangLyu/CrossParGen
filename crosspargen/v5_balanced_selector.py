@@ -35,6 +35,7 @@ class V5SelectorConfig:
     crosslinks: int = 120
     min_distance_A: float = 10.0
     max_distance_A: float = 50.0
+    distance_policy: str = "window"
     pbc_dimensions: str = "xy"
     min_sequence_separation: int = 3
     sequence_bin_size: int = 30
@@ -127,6 +128,28 @@ def effective_topology_targets(
             maximum_partner_degree,
         ),
     }
+
+
+def effective_candidate_distance_bounds(
+    config: V5SelectorConfig,
+    box_A: list[float],
+) -> tuple[float, float, bool]:
+    """Return selector candidate bounds without changing physical PBC semantics."""
+    if config.distance_policy == "window":
+        return float(config.min_distance_A), float(config.max_distance_A), True
+    if config.distance_policy != "topology_only_experimental":
+        raise ValueError(
+            f"Unsupported selector distance policy: {config.distance_policy}"
+        )
+    if config.pbc_dimensions == "xy":
+        maximum = math.sqrt(
+            (0.5 * float(box_A[0])) ** 2
+            + (0.5 * float(box_A[1])) ** 2
+            + float(box_A[2]) ** 2
+        )
+    else:
+        maximum = 0.5 * math.sqrt(sum(float(value) ** 2 for value in box_A))
+    return 0.0, maximum + 1.0e-6, False
 
 
 def _sha256(path: Path) -> str:
@@ -309,6 +332,72 @@ def _candidate_hash(candidates: list[dict[str, Any]]) -> str:
             ).encode("ascii")
         )
     return digest.hexdigest()
+
+
+def _topology_only_balanced_seed(
+    candidates: list[dict[str, Any]],
+    *,
+    chain_count: int,
+    crosslinks: int,
+) -> list[tuple[dict[str, Any], dict[str, Any], float]]:
+    """Build a cheap deterministic seed before exact decomposed refinement."""
+
+    endpoints_per_chain = 2 * crosslinks // chain_count
+    if (
+        endpoints_per_chain * chain_count != 2 * crosslinks
+        or endpoints_per_chain % 2
+        or chain_count < 3
+    ):
+        raise ValueError(
+            "Topology-only balanced seed requires an even endpoint quota per "
+            "chain and at least three chains"
+        )
+    atoms_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for candidate in candidates:
+        for atom in (candidate["a"], candidate["b"]):
+            atoms_by_key.setdefault(_site_key(atom), atom)
+    atoms_by_chain: dict[int, list[dict[str, Any]]] = {
+        chain: [] for chain in range(chain_count)
+    }
+    for atom in atoms_by_key.values():
+        atoms_by_chain[int(atom["chain"])].append(atom)
+    for chain, atoms in atoms_by_chain.items():
+        atoms.sort(key=lambda atom: (int(atom["resseq"]), _site_key(atom)))
+        if len(atoms) < endpoints_per_chain:
+            raise ValueError(
+                f"Chain {chain} has only {len(atoms)} topology-only endpoints; "
+                f"need {endpoints_per_chain}"
+            )
+
+    half = endpoints_per_chain // 2
+    requested: list[tuple[tuple[str, str], tuple[str, str]]] = []
+    for chain in range(chain_count):
+        partner = (chain + 1) % chain_count
+        left = atoms_by_chain[chain][:half]
+        right = atoms_by_chain[partner][half:endpoints_per_chain]
+        requested.extend((_site_key(a), _site_key(b)) for a, b in zip(left, right))
+    requested_keys = {tuple(sorted(edge)): edge for edge in requested}
+    matched: dict[
+        tuple[tuple[str, str], tuple[str, str]], dict[str, Any]
+    ] = {}
+    for candidate in candidates:
+        key = tuple(sorted((_site_key(candidate["a"]), _site_key(candidate["b"]))))
+        if key in requested_keys:
+            matched[key] = candidate
+    missing = set(requested_keys) - set(matched)
+    if missing:
+        raise ValueError(
+            "Topology-only complete-graph seed is missing requested edges: "
+            f"{sorted(missing)[:5]}"
+        )
+    return [
+        (
+            matched[tuple(sorted(edge))]["a"],
+            matched[tuple(sorted(edge))]["b"],
+            float(matched[tuple(sorted(edge))]["dist"]),
+        )
+        for edge in requested
+    ]
 
 
 def _candidate_endpoint_wall_feasible(
@@ -779,7 +868,12 @@ def _milp_refine_topology_uniformity(
     objective = np.zeros(variable_count, dtype=float)
     distance_scale = max(1.0, float(config.max_distance_A))
     for edge_index, candidate in enumerate(edge_rows):
-        objective[edge_index] = 1.0e-4 * float(candidate["dist"]) / distance_scale
+        objective[edge_index] = (
+            1.0e-4
+            * float(config.distance_weight)
+            * float(candidate["dist"])
+            / distance_scale
+        )
         if edge_key(candidate["a"], candidate["b"]) in initial_edge_keys:
             objective[edge_index] -= 1.0
 
@@ -1063,6 +1157,438 @@ def _milp_refine_topology_uniformity(
     return (refined if audit["accepted"] else None), audit
 
 
+def _milp_topology_only_decomposed(
+    selected: list[tuple[dict[str, Any], dict[str, Any], float]],
+    candidates: list[dict[str, Any]],
+    *,
+    site_by_key: dict[tuple[str, str], dict[str, Any]],
+    targets: dict[str, Any],
+    chain_count: int,
+    residues_per_chain: int,
+    config: V5SelectorConfig,
+    geometry_module: Any,
+    box_A: list[float],
+    z_frame: dict[str, Any],
+) -> tuple[
+    list[tuple[dict[str, Any], dict[str, Any], float]] | None,
+    dict[str, Any],
+]:
+    """Solve topology-only selection without a 648k-edge monolithic MILP.
+
+    This decomposition is exact only when every endpoint on one chain can be
+    paired with every endpoint on every other chain. The final solution still
+    passes the same unified hard-gate validator as the windowed selector.
+    """
+
+    import itertools
+
+    import numpy as np
+    import scipy
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import coo_matrix
+
+    audit: dict[str, Any] = {
+        "method": "topology_only_decomposed_endpoint_and_pair_milp",
+        "scipy_version": scipy.__version__,
+        "accepted": False,
+        "candidate_edge_count": len(candidates),
+        "distance_policy": config.distance_policy,
+    }
+    if config.distance_policy != "topology_only_experimental":
+        audit["blocker"] = "distance_policy_not_topology_only"
+        return None, audit
+
+    site_keys_by_chain: dict[int, list[tuple[str, str]]] = {
+        chain: [] for chain in range(chain_count)
+    }
+    for key, site in site_by_key.items():
+        site_keys_by_chain[int(site["chain_index"])].append(key)
+    for keys in site_keys_by_chain.values():
+        keys.sort(
+            key=lambda key: (
+                int(site_by_key[key]["sequence_index"]),
+                key,
+            )
+        )
+
+    candidate_pair_counts: collections.Counter[tuple[int, int]] = (
+        collections.Counter()
+    )
+    for candidate in candidates:
+        chain_a = int(candidate["a"]["chain"])
+        chain_b = int(candidate["b"]["chain"])
+        candidate_pair_counts[tuple(sorted((chain_a, chain_b)))] += 1
+    pair_keys = list(itertools.combinations(range(chain_count), 2))
+    incomplete_pairs = []
+    for pair in pair_keys:
+        expected = len(site_keys_by_chain[pair[0]]) * len(
+            site_keys_by_chain[pair[1]]
+        )
+        observed = candidate_pair_counts[pair]
+        if observed != expected:
+            incomplete_pairs.append(
+                {"pair": list(pair), "expected": expected, "observed": observed}
+            )
+    audit["complete_crosschain_candidate_graph"] = not incomplete_pairs
+    audit["incomplete_chain_pairs"] = incomplete_pairs
+    if incomplete_pairs:
+        audit["blocker"] = "candidate_graph_not_complete"
+        return None, audit
+
+    site_keys = [
+        key for chain in range(chain_count) for key in site_keys_by_chain[chain]
+    ]
+    site_variable = {key: index for index, key in enumerate(site_keys)}
+    matrix_rows: list[int] = []
+    matrix_columns: list[int] = []
+    matrix_values: list[float] = []
+    lower_bounds: list[float] = []
+    upper_bounds: list[float] = []
+
+    def add_site_constraint(
+        keys: list[tuple[str, str]], lower: float, upper: float
+    ) -> None:
+        row = len(lower_bounds)
+        for key in keys:
+            matrix_rows.append(row)
+            matrix_columns.append(site_variable[key])
+            matrix_values.append(1.0)
+        lower_bounds.append(float(lower))
+        upper_bounds.append(float(upper))
+
+    endpoints_per_chain = 2 * config.crosslinks // chain_count
+    if endpoints_per_chain * chain_count != 2 * config.crosslinks:
+        audit["blocker"] = "crosslink_endpoints_not_divisible_by_chain_count"
+        return None, audit
+    for chain in range(chain_count):
+        add_site_constraint(
+            site_keys_by_chain[chain], endpoints_per_chain, endpoints_per_chain
+        )
+    for branch, bound in targets["global"].items():
+        add_site_constraint(
+            [
+                key
+                for key in site_keys
+                if int(site_by_key[key]["cu_index_in_cru"]) == int(branch)
+            ],
+            int(bound["lower"]),
+            int(bound["upper"]),
+        )
+    for chain, rows in targets["per_chain"].items():
+        for branch, bound in rows.items():
+            add_site_constraint(
+                [
+                    key
+                    for key in site_keys_by_chain[int(chain)]
+                    if int(site_by_key[key]["cu_index_in_cru"]) == int(branch)
+                ],
+                int(bound["lower"]),
+                int(bound["upper"]),
+            )
+    if config.max_sequence_per_chain_bin > 0:
+        for chain in range(chain_count):
+            bins: dict[int, list[tuple[str, str]]] = collections.defaultdict(list)
+            for key in site_keys_by_chain[chain]:
+                bins[
+                    int(site_by_key[key]["sequence_index"])
+                    // config.sequence_bin_size
+                ].append(key)
+            for keys in bins.values():
+                add_site_constraint(
+                    keys, -math.inf, config.max_sequence_per_chain_bin
+                )
+    for chain in range(chain_count):
+        ordered = site_keys_by_chain[chain]
+        for left_index, left in enumerate(ordered):
+            left_sequence = int(site_by_key[left]["sequence_index"])
+            for right in ordered[left_index + 1 :]:
+                separation = (
+                    int(site_by_key[right]["sequence_index"]) - left_sequence
+                )
+                if separation >= config.min_sequence_separation:
+                    break
+                add_site_constraint([left, right], -math.inf, 1.0)
+        theoretical_minimum_run = math.ceil(
+            max(0, residues_per_chain - endpoints_per_chain)
+            / max(1, endpoints_per_chain + 1)
+        )
+        maximum_run = max(
+            config.max_unlinked_sequence_run, theoretical_minimum_run
+        )
+        for start in range(0, residues_per_chain - maximum_run):
+            stop = start + maximum_run
+            add_site_constraint(
+                [
+                    key
+                    for key in ordered
+                    if start
+                    <= int(site_by_key[key]["sequence_index"])
+                    <= stop
+                ],
+                1.0,
+                math.inf,
+            )
+
+    site_matrix = coo_matrix(
+        (matrix_values, (matrix_rows, matrix_columns)),
+        shape=(len(lower_bounds), len(site_keys)),
+    ).tocsr()
+    initial_site_keys = {
+        _site_key(atom)
+        for atom_a, atom_b, _distance in selected
+        for atom in (atom_a, atom_b)
+    }
+    site_objective = np.asarray(
+        [
+            (-1.0 if key in initial_site_keys else 0.0) + index * 1.0e-9
+            for index, key in enumerate(site_keys)
+        ]
+    )
+    site_result = milp(
+        site_objective,
+        integrality=np.ones(len(site_keys), dtype=np.uint8),
+        bounds=Bounds(np.zeros(len(site_keys)), np.ones(len(site_keys))),
+        constraints=LinearConstraint(
+            site_matrix,
+            np.asarray(lower_bounds),
+            np.asarray(upper_bounds),
+        ),
+        options={
+            "disp": False,
+            "presolve": True,
+            "time_limit": float(config.topology_milp_time_limit_s),
+            "mip_rel_gap": float(config.topology_milp_relative_gap),
+        },
+    )
+    audit["endpoint_milp"] = {
+        "success": bool(site_result.success),
+        "status": int(site_result.status),
+        "message": str(site_result.message),
+        "variable_count": len(site_keys),
+        "constraint_count": len(lower_bounds),
+        "matrix_nonzero_count": int(site_matrix.nnz),
+    }
+    if site_result.x is None:
+        audit["blocker"] = "endpoint_milp_infeasible"
+        return None, audit
+    selected_keys_by_chain = {
+        chain: [
+            key
+            for key in site_keys_by_chain[chain]
+            if site_result.x[site_variable[key]] > 0.5
+        ]
+        for chain in range(chain_count)
+    }
+
+    pair_count_variable = {pair: index for index, pair in enumerate(pair_keys)}
+    pair_active_variable = {
+        pair: len(pair_keys) + index for index, pair in enumerate(pair_keys)
+    }
+    pair_variable_count = 2 * len(pair_keys)
+    pair_rows: list[int] = []
+    pair_columns: list[int] = []
+    pair_values: list[float] = []
+    pair_lower: list[float] = []
+    pair_upper: list[float] = []
+
+    def add_pair_constraint(
+        coefficients: dict[int, float], lower: float, upper: float
+    ) -> None:
+        row = len(pair_lower)
+        for column, value in coefficients.items():
+            if value:
+                pair_rows.append(row)
+                pair_columns.append(column)
+                pair_values.append(float(value))
+        pair_lower.append(float(lower))
+        pair_upper.append(float(upper))
+
+    for chain in range(chain_count):
+        add_pair_constraint(
+            {
+                pair_count_variable[pair]: 1.0
+                for pair in pair_keys
+                if chain in pair
+            },
+            endpoints_per_chain,
+            endpoints_per_chain,
+        )
+    for pair in pair_keys:
+        count_variable = pair_count_variable[pair]
+        active_variable = pair_active_variable[pair]
+        add_pair_constraint(
+            {
+                count_variable: 1.0,
+                active_variable: -float(config.max_pair_count),
+            },
+            -math.inf,
+            0.0,
+        )
+        add_pair_constraint(
+            {count_variable: 1.0, active_variable: -1.0}, 0.0, math.inf
+        )
+    diversity = effective_topology_targets(config, chain_count=chain_count)
+    add_pair_constraint(
+        {variable: 1.0 for variable in pair_active_variable.values()},
+        diversity["effective_min_pair_coverage"],
+        math.inf,
+    )
+    for chain in range(chain_count):
+        add_pair_constraint(
+            {
+                pair_active_variable[pair]: 1.0
+                for pair in pair_keys
+                if chain in pair
+            },
+            diversity["effective_min_partner_degree"],
+            math.inf,
+        )
+    pair_matrix = coo_matrix(
+        (pair_values, (pair_rows, pair_columns)),
+        shape=(len(pair_lower), pair_variable_count),
+    ).tocsr()
+    pair_bounds_lower = np.zeros(pair_variable_count)
+    pair_bounds_upper = np.asarray(
+        [float(config.max_pair_count)] * len(pair_keys)
+        + [1.0] * len(pair_keys)
+    )
+    initial_pair_counts: collections.Counter[tuple[int, int]] = (
+        collections.Counter(
+            tuple(sorted((int(atom_a["chain"]), int(atom_b["chain"]))))
+            for atom_a, atom_b, _distance in selected
+        )
+    )
+    pair_objective = np.zeros(pair_variable_count)
+    for index, pair in enumerate(pair_keys):
+        pair_objective[pair_count_variable[pair]] = (
+            -1.0e-3 * min(initial_pair_counts[pair], config.max_pair_count)
+            + index * 1.0e-9
+        )
+        if initial_pair_counts[pair] > 0:
+            pair_objective[pair_active_variable[pair]] = -1.0e-4
+    pair_result = milp(
+        pair_objective,
+        integrality=np.ones(pair_variable_count, dtype=np.uint8),
+        bounds=Bounds(pair_bounds_lower, pair_bounds_upper),
+        constraints=LinearConstraint(
+            pair_matrix, np.asarray(pair_lower), np.asarray(pair_upper)
+        ),
+        options={
+            "disp": False,
+            "presolve": True,
+            "time_limit": float(config.topology_milp_time_limit_s),
+            "mip_rel_gap": float(config.topology_milp_relative_gap),
+        },
+    )
+    audit["chain_pair_milp"] = {
+        "success": bool(pair_result.success),
+        "status": int(pair_result.status),
+        "message": str(pair_result.message),
+        "variable_count": pair_variable_count,
+        "constraint_count": len(pair_lower),
+        "matrix_nonzero_count": int(pair_matrix.nnz),
+    }
+    if pair_result.x is None:
+        audit["blocker"] = "chain_pair_milp_infeasible"
+        return None, audit
+    selected_pair_counts = {
+        pair: int(round(pair_result.x[pair_count_variable[pair]]))
+        for pair in pair_keys
+    }
+
+    chain_offsets = {chain: 0 for chain in range(chain_count)}
+    requested_edges: list[
+        tuple[tuple[str, str], tuple[str, str]]
+    ] = []
+    for chain_a, chain_b in pair_keys:
+        count = selected_pair_counts[(chain_a, chain_b)]
+        for _ in range(count):
+            key_a = selected_keys_by_chain[chain_a][chain_offsets[chain_a]]
+            key_b = selected_keys_by_chain[chain_b][chain_offsets[chain_b]]
+            chain_offsets[chain_a] += 1
+            chain_offsets[chain_b] += 1
+            requested_edges.append((key_a, key_b))
+    if any(offset != endpoints_per_chain for offset in chain_offsets.values()):
+        audit["blocker"] = "chain_pair_assignment_did_not_consume_all_endpoints"
+        audit["chain_offsets"] = chain_offsets
+        return None, audit
+
+    requested_by_canonical = {
+        tuple(sorted(edge)): edge for edge in requested_edges
+    }
+    selected_candidates: dict[
+        tuple[tuple[str, str], tuple[str, str]], dict[str, Any]
+    ] = {}
+    for candidate in candidates:
+        canonical = tuple(
+            sorted((_site_key(candidate["a"]), _site_key(candidate["b"])))
+        )
+        if canonical in requested_by_canonical:
+            selected_candidates[canonical] = candidate
+    missing_edges = sorted(set(requested_by_canonical) - set(selected_candidates))
+    if missing_edges:
+        audit["blocker"] = "decomposed_assignment_edge_missing_from_candidates"
+        audit["missing_edges"] = [list(map(list, edge)) for edge in missing_edges]
+        return None, audit
+    refined = [
+        (
+            selected_candidates[tuple(sorted(edge))]["a"],
+            selected_candidates[tuple(sorted(edge))]["b"],
+            float(selected_candidates[tuple(sorted(edge))]["dist"]),
+        )
+        for edge in requested_edges
+    ]
+    metrics = _selection_uniformity_metrics(
+        refined,
+        site_by_key=site_by_key,
+        targets=targets,
+        chain_count=chain_count,
+        residues_per_chain=residues_per_chain,
+        config=config,
+        geometry_module=geometry_module,
+        box_A=box_A,
+        z_frame=z_frame,
+    )
+    refined_pair_counts: collections.Counter[tuple[int, int]] = collections.Counter(
+        tuple(sorted((int(atom_a["chain"]), int(atom_b["chain"]))))
+        for atom_a, atom_b, _distance in refined
+    )
+    partner_sets = {chain: set() for chain in range(chain_count)}
+    for chain_a, chain_b in refined_pair_counts:
+        partner_sets[chain_a].add(chain_b)
+        partner_sets[chain_b].add(chain_a)
+    verification_failures: list[str] = []
+    if len(refined) != config.crosslinks:
+        verification_failures.append("crosslink_count")
+    if not metrics["accepted"]:
+        verification_failures.append("uniformity_metrics")
+    if any(count > config.max_pair_count for count in refined_pair_counts.values()):
+        verification_failures.append("pair_count_max")
+    if len(refined_pair_counts) < diversity["effective_min_pair_coverage"]:
+        verification_failures.append("pair_coverage")
+    if min(map(len, partner_sets.values()), default=0) < diversity[
+        "effective_min_partner_degree"
+    ]:
+        verification_failures.append("partner_degree")
+    audit.update(
+        {
+            "accepted": not verification_failures,
+            "selected_edge_count": len(refined),
+            "pair_coverage": len(refined_pair_counts),
+            "minimum_partner_degree": min(
+                map(len, partner_sets.values()), default=0
+            ),
+            "pair_counts": {
+                f"{pair[0]}-{pair[1]}": count
+                for pair, count in sorted(refined_pair_counts.items())
+            },
+            "verification_failures": verification_failures,
+            "final_metrics": metrics,
+        }
+    )
+    return (refined if audit["accepted"] else None), audit
+
+
 def _refine_topology_uniformity(
     selected: list[tuple[dict[str, Any], dict[str, Any], float]],
     candidates: list[dict[str, Any]],
@@ -1098,7 +1624,11 @@ def _refine_topology_uniformity(
                 "chain-pair counts",
                 "partner degree",
                 "interchain-only links",
-                "candidate distance window",
+                (
+                    "candidate distance window"
+                    if config.distance_policy == "window"
+                    else "all interchain pairs eligible independent of distance"
+                ),
             ],
             "iterations_requested_per_restart": config.topology_refinement_iterations,
             "restarts_requested": config.topology_refinement_restarts,
@@ -1139,14 +1669,23 @@ def _refine_topology_uniformity(
     iterations_run = 0
     progress: list[dict[str, Any]] = []
     started_at = time.monotonic()
+    topology_only_complete_graph = bool(
+        config.distance_policy == "topology_only_experimental"
+        and config.candidate_pool == 0
+    )
     direct_milp = bool(
-        config.pbc_dimensions == "xy"
-        and len(candidates) >= config.topology_direct_milp_candidate_threshold
-        and int(initial["branch_index_global_violation"])
-        >= config.topology_direct_milp_global_violation_threshold
+        topology_only_complete_graph
+        or (
+            config.pbc_dimensions == "xy"
+            and len(candidates) >= config.topology_direct_milp_candidate_threshold
+            and int(initial["branch_index_global_violation"])
+            >= config.topology_direct_milp_global_violation_threshold
+        )
     )
     switch_to_milp_reason = (
-        "large_exact_quota_problem"
+        "complete_topology_only_candidate_graph"
+        if topology_only_complete_graph
+        else "large_exact_quota_problem"
         if direct_milp
         else "local_search_not_accepted"
     )
@@ -1348,7 +1887,9 @@ def _refine_topology_uniformity(
         if best_metrics["accepted"] or local_search_stalled:
             break
 
-    if direct_milp:
+    if topology_only_complete_graph:
+        switch_to_milp_reason = "complete_topology_only_candidate_graph"
+    elif direct_milp:
         switch_to_milp_reason = "large_exact_quota_problem"
     elif local_search_stalled:
         switch_to_milp_reason = "consecutive_iterations_without_improvement"
@@ -1358,7 +1899,44 @@ def _refine_topology_uniformity(
         switch_to_milp_reason = "local_iteration_or_restart_budget_exhausted"
 
     milp_attempts: list[dict[str, Any]] = []
+    topology_only_decomposed_fallback: dict[str, Any] | None = None
     pair_counts_preserved = True
+    if (
+        not best_metrics["accepted"]
+        and config.topology_milp_fallback
+        and config.distance_policy == "topology_only_experimental"
+    ):
+        decomposed_selected, topology_only_decomposed_fallback = (
+            _milp_topology_only_decomposed(
+                best_selected,
+                candidates,
+                site_by_key=site_by_key,
+                targets=targets,
+                chain_count=chain_count,
+                residues_per_chain=residues_per_chain,
+                config=config,
+                geometry_module=geometry_module,
+                box_A=box_A,
+                z_frame=z_frame,
+            )
+        )
+        if decomposed_selected is not None:
+            best_selected = decomposed_selected
+            best_metrics = topology_only_decomposed_fallback["final_metrics"]
+            pair_counts_preserved = False
+            progress.append(
+                {
+                    "event": "topology_only_decomposed_milp_accepted",
+                    "restart": None,
+                    "iteration": iterations_run,
+                    "current_score": best_metrics["score"],
+                    "best_score": best_metrics["score"],
+                    "accepted_moves": accepted_moves,
+                    "iterations_since_improvement": 0,
+                    "elapsed_time_s": round(time.monotonic() - started_at, 6),
+                    "reason": "complete_candidate_graph_exactly_decomposes",
+                }
+            )
     if not best_metrics["accepted"] and config.topology_milp_fallback:
         progress.append(
             {
@@ -1406,7 +1984,11 @@ def _refine_topology_uniformity(
         "per-chain endpoint count",
         "partner degree",
         "interchain-only links",
-        "candidate distance window",
+        (
+            "candidate distance window"
+            if config.distance_policy == "window"
+            else "all interchain pairs eligible independent of distance"
+        ),
     ]
     if pair_counts_preserved:
         preserved_invariants.insert(2, "chain-pair counts")
@@ -1432,6 +2014,7 @@ def _refine_topology_uniformity(
         "elapsed_time_s": round(time.monotonic() - started_at, 6),
         "milp_fallback_enabled": config.topology_milp_fallback,
         "milp_attempts": milp_attempts,
+        "topology_only_decomposed_fallback": topology_only_decomposed_fallback,
         "spatial_metrics_policy": "audit_only",
         "spatial_cv_limits": None,
         "branch_global_quota_tolerance": 0,
@@ -1610,8 +2193,18 @@ def run_selector(
         for site in sites
     ]
     diversity_targets = effective_topology_targets(config, chain_count=chain_count)
+    (
+        candidate_min_distance_A,
+        candidate_max_distance_A,
+        distance_constraint_enforced,
+    ) = effective_candidate_distance_bounds(config, box_A)
     effective = {
         **asdict(config),
+        "effective_candidate_distance_A": [
+            candidate_min_distance_A,
+            candidate_max_distance_A,
+        ],
+        "distance_constraint_enforced": distance_constraint_enforced,
         "min_pair_coverage": diversity_targets["effective_min_pair_coverage"],
         "min_partner_degree": diversity_targets["effective_min_partner_degree"],
         "topology_target_scaling": diversity_targets,
@@ -1630,8 +2223,8 @@ def run_selector(
         unfiltered_candidates = module.build_candidate_pairs(
             legacy_atoms,
             box_A,
-            config.min_distance_A,
-            config.max_distance_A,
+            candidate_min_distance_A,
+            candidate_max_distance_A,
             config.candidate_pool,
             config.pbc_dimensions,
         )
@@ -1678,42 +2271,66 @@ def run_selector(
                 config.endpoint_attachment_distance_a_A,
                 config.endpoint_attachment_distance_b_A,
             ],
-            "distance_window_A": [config.min_distance_A, config.max_distance_A],
+            "distance_policy": config.distance_policy,
+            "distance_constraint_enforced": distance_constraint_enforced,
+            "distance_window_A": (
+                [config.min_distance_A, config.max_distance_A]
+                if distance_constraint_enforced
+                else None
+            ),
+            "effective_candidate_distance_A": [
+                candidate_min_distance_A,
+                candidate_max_distance_A,
+            ],
             "pbc_dimensions": config.pbc_dimensions,
             "z_frame": z_frame,
             "status": "candidate_pool_complete_before_strict_selection",
         })
-        selected = module.hard_quota_chain_driven_balanced_nonoverlap_with_minsep(
-            candidates,
-            config.crosslinks,
-            residue_order_keys,
-            config.min_sequence_separation,
-            box_A,
-            seq_bin_size=config.sequence_bin_size,
-            xy_bins=config.xy_bins,
-            z_bins=config.z_bins,
-            candidate_pool=config.candidate_pool,
-            chain_weight=config.chain_weight,
-            seq_weight=config.sequence_weight,
-            xy_weight=config.xy_weight,
-            z_weight=config.z_weight,
-            pair_weight=config.pair_weight,
-            cluster_weight=config.cluster_weight,
-            distance_weight=config.distance_weight,
-            min_center_A=config.min_center_A,
-            quota_trials=config.quota_trials,
-            quota_jitter=config.quota_jitter,
-            max_pair_count=config.max_pair_count,
-            max_xy_per_bin=config.max_xy_per_bin,
-            max_z_per_bin=config.max_z_per_bin,
-            max_seq_per_chain_bin=config.max_sequence_per_chain_bin,
-            hard_min_center=config.hard_min_center,
-            z_frame=z_frame,
-            min_pair_coverage=diversity_targets["effective_min_pair_coverage"],
-            min_partner_degree=diversity_targets["effective_min_partner_degree"],
-            min_z_per_bin=config.min_z_per_bin,
-            pair_coverage_weight=config.pair_coverage_weight,
-        )
+        if (
+            config.distance_policy == "topology_only_experimental"
+            and config.candidate_pool == 0
+        ):
+            selected = _topology_only_balanced_seed(
+                candidates,
+                chain_count=chain_count,
+                crosslinks=config.crosslinks,
+            )
+        else:
+            selected = module.hard_quota_chain_driven_balanced_nonoverlap_with_minsep(
+                candidates,
+                config.crosslinks,
+                residue_order_keys,
+                config.min_sequence_separation,
+                box_A,
+                seq_bin_size=config.sequence_bin_size,
+                xy_bins=config.xy_bins,
+                z_bins=config.z_bins,
+                candidate_pool=config.candidate_pool,
+                chain_weight=config.chain_weight,
+                seq_weight=config.sequence_weight,
+                xy_weight=config.xy_weight,
+                z_weight=config.z_weight,
+                pair_weight=config.pair_weight,
+                cluster_weight=config.cluster_weight,
+                distance_weight=config.distance_weight,
+                min_center_A=config.min_center_A,
+                quota_trials=config.quota_trials,
+                quota_jitter=config.quota_jitter,
+                max_pair_count=config.max_pair_count,
+                max_xy_per_bin=config.max_xy_per_bin,
+                max_z_per_bin=config.max_z_per_bin,
+                max_seq_per_chain_bin=config.max_sequence_per_chain_bin,
+                hard_min_center=config.hard_min_center,
+                z_frame=z_frame,
+                min_pair_coverage=diversity_targets[
+                    "effective_min_pair_coverage"
+                ],
+                min_partner_degree=diversity_targets[
+                    "effective_min_partner_degree"
+                ],
+                min_z_per_bin=config.min_z_per_bin,
+                pair_coverage_weight=config.pair_coverage_weight,
+            )
 
     site_by_key = {(site["chain_id"], site["sequence_id"]): site for site in sites}
     expected_per_chain = 2 * config.crosslinks // chain_count
@@ -1860,6 +2477,22 @@ def run_selector(
         ),
         "topology_target_scaling": diversity_targets,
         "minimum_selected_sequence_spacing": min_same_chain_spacing,
+        "distance_policy": config.distance_policy,
+        "distance_constraint_enforced": distance_constraint_enforced,
+        "selected_endpoint_distance_A": {
+            "min": min((row["distance_A"] for row in selected_rows), default=None),
+            "max": max((row["distance_A"] for row in selected_rows), default=None),
+            "mean": (
+                sum(float(row["distance_A"]) for row in selected_rows)
+                / len(selected_rows)
+                if selected_rows
+                else None
+            ),
+            "outside_legacy_10_50_A_count": sum(
+                not 10.0 <= float(row["distance_A"]) <= 50.0
+                for row in selected_rows
+            ),
+        },
         "branch_index_counts": topology_refinement["final"]["branch_index_counts"],
         "branch_index_targets": topology_refinement["targets"]["global"],
         "branch_index_balance_passed": (

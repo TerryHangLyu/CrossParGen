@@ -1528,6 +1528,11 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         "maxh_per_segment": args.annealing_maxh_per_segment,
     }
     candidate_count = 1 if ordinary_mode else args.candidate_count
+    selector_distance_policy = (
+        "topology_only_experimental"
+        if getattr(args, "selector_distance_policy", "window") == "topology-only"
+        else "window"
+    )
     if candidate_count > 1:
         summary = run_generic_dry2d_candidate_set(
             source_package=source_package,
@@ -1560,6 +1565,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             lammps_ranks=runtime_resources["effective_lammps_ranks"],
             runtime_resource_options=runtime_resources,
             original_cli_tokens=tuple(sys.argv[1:]),
+            selector_distance_policy=selector_distance_policy,
         )
         print(
             f"accepted={summary['accepted']} "
@@ -1601,6 +1607,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         original_cli_tokens=tuple(sys.argv[1:]),
         geometry_mode=geometry_mode,
         box_nm=box_nm,
+        selector_distance_policy=selector_distance_policy,
     )
     completion_name = (
         "bulk3d_completion_audit.json"
@@ -2783,6 +2790,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     dry2d_build.add_argument("--candidate-index", type=int, default=0)
+    dry2d_build.add_argument(
+        "--selector-distance-policy",
+        choices=("window", "topology-only"),
+        default="window",
+        help=(
+            "Crosslink-chain-pair eligibility policy. 'topology-only' is the "
+            "audited thick-membrane experiment that removes the 10-50 A "
+            "candidate window while retaining all topology hard gates."
+        ),
+    )
     dry2d_build.add_argument(
         "--candidate-count",
         type=int,

@@ -406,6 +406,8 @@ def test_legacy_counterion_audit_is_not_reused_and_is_reinserted_deterministical
     ):
         old_audit.pop(key, None)
     audit_path.write_text(json.dumps(old_audit), encoding="utf-8")
+    bundled_ions = raw_dir / "probe.ff" / "ions.itp"
+    bundled_ions.chmod(0o444)
 
     recovered = add_chloride_counterions(
         package,
@@ -428,6 +430,7 @@ def test_legacy_counterion_audit_is_not_reused_and_is_reinserted_deterministical
     assert stale["recovery"]["topology"]["removed_molecule_count"] == 2
     assert recovered["stale_counterion_audit_recovered"] is True
     assert recovered["counterion_count"] == 2
+    assert bundled_ions.read_text(encoding="utf-8") == "; test ions\n"
     assert dry2d._count_gro_resname(raw_dir / "conf.gro", "CL") == 2
 
 
