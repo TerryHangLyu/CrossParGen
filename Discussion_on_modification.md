@@ -14730,6 +14730,33 @@ NPT/NPH；实验目录中也不存在 GROMACS `mdrun` 调用。最终
 不使用 soft-NPT 和 GROMACS EM 的条件下能够独立达到现有完整几何、墙面与连通性硬门槛；它是该具体
 样本的方法学证据，不应外推为所有体系都必然无需 soft-NPT。
 
+用户指出上述结论仍缺少关键的原力场验证：局部修复循环不运行 GROMACS EM 是实验自变量，但循环
+终态仍必须作为只读输入接受一次 LigParGen-full + RESP GROMACS EM，才能证明静态几何门槛不是 soft
+模型下的假阳性。该意见正确，因此将上一段结论收窄为“局部修复器能独立达到静态硬门槛”，并新增与
+修复循环分离的 `dry2d_forcefield_em_validation`。验证器不会回调 LAMMPS、guided recovery 或
+soft-NPT；它只在输入已经通过完整 geometry/wall/connectivity/counterion preflight 后运行真实力场
+EM，再重新执行相同硬门槛。
+
+第一次验证误用了 `_run_lbfgs()` 的默认普通 3D MDP。虽然该次 L-BFGS 正常收敛到
+Fmax=81.567276 kJ mol^-1 nm^-1，且 bond/angle/piercing 仍为 0，但实际 processed contract 是
+`pbc=xyz`、`nwall=0`，导致 z 周期穿越并产生 85 个 wall violations；因此
+`forcefield_em_validation` 的 `accepted=false` 是正确的，这份输出被明确保留为错误边界条件的失败
+证据，不能用于评价 dry2d 结构。该问题不来自前面的 LAMMPS：两个 LAMMPS 输入均启用 dry2d z 墙，
+其终态在进入 GROMACS 前墙面审计通过。
+
+修正后验证器直接复用正式 make-dry 的 `OPT_2D_MDP`，即 steep、`pbc=xy`、`nwall=2`、
+`wall-atomtype=W W`、PME、无约束，并在 GPU 模式显式使用
+`-nb gpu -pme cpu -bonded cpu -gpu_id 0`。正确验证以局部循环终态 SHA256
+`58aef2d1bf7c23dd24fa204512ee3f6d957d1bffec6438a567995e21b4c5aef7` 为唯一输入；grompp 和 mdrun
+均 returncode=0，steep 在 5207 steps 达到 Fmax=497.22131 kJ mol^-1 nm^-1。EM 后 bond missing/warn/
+fail=0/0/0，angle missing/warn/fail=0/0/0，piercing=0，planarity hard failure=0；wall violation=0，
+最小共价网络墙距 0.229 nm、最小 Cl- 墙距 0.327 nm；120 个 XLK 的非离子网络仍为一个 component、
+largest_component_fraction=1.0，240 个 Cl- 数量不变。最终 GRO SHA256 为
+`ad06091735d6c121911a301c58f080ddb9c8a27533f35156221f447e1ec524f4`，正确的
+`forcefield_em_validation_audit.json` 为 `accepted=true`。由此才可得出完整结论：该具体 XL120 样本
+不依赖 soft-NPT 也能由局部循环修复，并且修复终态能在正确 dry2d 双墙边界下通过原力场 GROMACS EM
+及全部后验硬门槛。
+
 在不改变上述目标的前提下，用户还要求利用 w000 当前可用资源准备 system181 厚度敏感性计算。已在
 `Sensitivity_Analysis_of_Thickness` 下建立 `5.0nm`、`7.5nm`、`10.0nm`、`12.5nm`、`15.0nm`、
 `17.5nm` 和 `20.0nm` 七个独立目录；每个目录包含同一份已校验的
