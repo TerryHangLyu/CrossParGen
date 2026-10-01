@@ -14521,3 +14521,25 @@ stderr 为 0 字节。adaptive cycle 6 最终能量为 `-540020.81 kJ/mol`，未
 全部为 `COMPLETED 0:0` 且 completion audit `accepted=true`。因此当前 bundle 的部署、路径解析、
 资源边界、节点本地运行和事务式回传设计已通过跨节点端到端验证；但今后科学流程增加新阶段或运行时
 依赖后，仍应继续用真实作业做回归，避免把一次生产矩阵成功误解为对未来变化的永久保证。
+
+用户要求比较 dry2d 与 bulk3d 的不合理结构循环修复。按当前实现，两者共享
+`run_copolymer_cleanup()`、`_repair_to_pre_em_clean()` 和最多 `max_em_attempts` 次的 GROMACS
+L-BFGS/steep/fallback 主循环，而不是两套彼此独立的算法。共同硬门槛包括 bonded 参数完整性、键长、
+键角、all-bonds ring piercing、网络连通性和最终最大力；修复轮都可写入带输入/输出哈希和物理上下文
+的事务式 geometry checkpoint。局部修复共同采用已诊断缺陷的几何操作、LAMMPS soft cleanup、完整
+QC，以及仅在“键和穿环已干净而角度仍失败”时启用的 angle relief。
+
+关键差别来自边界条件。dry2d 使用 `pbc_dimensions=xy`、固定 z 盒高和上下墙；在正式局部循环前先做
+slab 专用 formal make-dry LAMMPS precleanup，局部 repair 默认以单 rank 运行，并在每次修复后恢复
+固定 z-floor/盒高，再验证全部原子的墙面安全、Cl 数量与墙距。其 GROMACS L-BFGS/steep 使用带墙的
+fixed-z MDP，必须满足 wall atomtype contract。bulk3d 使用 `pbc_dimensions=xyz`，没有墙面、z-floor
+恢复或固定高度，因此跳过 slab formal make-dry precleanup；局部 soft repair 可使用全部
+`lammps_ranks` 并允许几何运行失败时的串行 fallback。更重要的是，如果第一次 GROMACS L-BFGS 后
+仍需修复，bulk3d 会在几何硬门槛已经干净后额外执行一次 100000-step `bulk3d_soft_npt`，用于释放
+仅靠局部坐标操作无法消除的三维集体密度/体积应力；若 soft-NPT 又引入局部异常，则再次进入同一几何
+修复器。dry2d 不执行这一体积松弛，因为 z 高度是不可变物理合同，只允许 xy/slab 约束下松弛。
+
+因此可简化为：dry2d 是“墙面预检/固定盒高 -> slab soft repair -> 固定 z 带墙 EM”的闭环；bulk3d
+是“全周期局部 soft repair -> 普通 3D EM -> 必要时 soft-NPT 集体应力释放 -> 再修复/EM”的闭环。
+二者最后都不能靠放宽 bond、angle、piercing、connectivity 或 Fmax 门槛通过，差异只用于尊重各自的
+物理边界，而不是降低科学验收标准。
