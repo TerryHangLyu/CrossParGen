@@ -15110,3 +15110,16 @@ GROMACS EM；EM 后回归的局部缺陷继续返回同一局部循环。上述�
 从而使续跑与问题定位能够区分历史请求值和实际生产行为。回归测试分别覆盖“几何已干净但力不收敛”与
 “EM 后仍有局部缺陷”两种情况，要求恰好两次主 EM、两次之间一次常规局部修复、旧隐藏 fallback 零调用，
 之后才允许 segmented soft-NPT。
+
+用户要求再次核查 system181 不同盒高 dry2d 生产任务。2026-10-02 02:13 CST 对共享持久目录、Slurm
+队列和最新 stdout 的联合检查显示：7.5 nm（job 2012870）与 12.5 nm（job 2012872）均已生成
+`dry2d_completion_audit.json` 且 `accepted=true`，包括 adaptive annealing energy search 在内的完整
+工作流已经正常结束并回传。5.0 nm（job 2012919，w000）、10.0 nm（job 2012871，v005）和 20.0 nm
+（job 2012875，v007）仍为 `RUNNING`；其中 10.0 nm 正在正式 11 ns 退火，日志核查时达到约
+4321.3 ps，5.0 与 20.0 nm 正在 first-dry 之后的 pre-crosslink 局部清理。运行中任务尚无 completion
+audit，不能提前判为完成。
+
+15.0 nm（job 2012873）和 17.5 nm（job 2012874）已经退出且未生成 completion audit。两者仍是此前
+确认的 selector 硬约束不可行：15.0 nm chain-driven 草案虽然选满 120/120，17.5 nm 最佳为 119/120，
+但 topology-uniformity refinement 无法同时满足 branch-index 与 maximum-unlinked-run；后续 HiGHS
+MILP 报告 infeasible。该核查没有重启、取消或修改任何厚度任务。
