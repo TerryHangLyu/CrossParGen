@@ -14514,3 +14514,10 @@ stderr 为 0 字节。adaptive cycle 6 最终能量为 `-540020.81 kJ/mol`，未
 `annealing_energy_search_integration_audit.json` 及最终 `dry_stage_complete.json` 均
 `accepted=true`，最终候选为 `systemPYRIDINE_091_DRY2D_XL140_best_observed_energy_minimum`。
 至此 091/181/271/361 四套 XL140 二维干膜均已完成并通过最终审计。
+
+用户据此评价 bundle 修改较为成功。该结论有真实生产证据支持：四套不同化学体系的 XL140 作业分别
+在 v005、v007 和 w000 上运行，均完成节点本地 scratch staging、不可变 bundle 校验、8 物理核资源
+约束、8-rank CPU LAMMPS、GPU GROMACS、正式与自适应退火、最终科学审计以及退出时回传，最终
+全部为 `COMPLETED 0:0` 且 completion audit `accepted=true`。因此当前 bundle 的部署、路径解析、
+资源边界、节点本地运行和事务式回传设计已通过跨节点端到端验证；但今后科学流程增加新阶段或运行时
+依赖后，仍应继续用真实作业做回归，避免把一次生产矩阵成功误解为对未来变化的永久保证。
