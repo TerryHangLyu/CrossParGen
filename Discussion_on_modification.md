@@ -14663,3 +14663,23 @@ full QC；若退化，再调用常规 `nve_limit` 局部修复。该结果写入
 既定 fallback 后终止。由此得到几个精确结论：初始 clean 且首轮 L-BFGS 成功时完全不跑 LAMMPS；
 初始 dirty 时首轮 EM 前跑局部 soft/nve-limit；soft-NPT 只由首轮真实力场 EM 失败触发且至多一次。
 本轮仍只核查和讨论，没有修改实现。
+
+用户询问本机是否保存了未交联的致密膜，以及其参数是否达到 LigParGen+RESP 级别，并提示重点检查
+`Different_Degree_of_Crosslinking/*/100`。核查确认 091、181、271、361 四套 `/100` 运行目录均保存了
+通过交联前 cleanup 验收的未交联干膜终态：
+`run/package/cleanup_profiles/pre_crosslink_source/workdir/final_lbfgs.gro`，同目录有配套
+`topol.top`。四份 `cleanup_profile_audit.json` 均为 `accepted=true`。这些结构不是初始随机装箱，
+而是经历 first-dry 11 ns 松弛、post-EM 和 pre-crosslink cleanup 后的终态；盒高均为 10 nm，原子数
+依次为 22670、25520、28370、31220。各次独立运行的最终坐标哈希不同，因此 `/80` 与 `/100` 是同一
+化学体系和流程产生的独立构象副本，不应假定为逐字节相同结构。
+
+力场审计也确认四套拓扑明确 include 各自的
+`PYRIDINE_<system>_LIGPARGEN_FULL.ff/forcefield.itp`；`rtp_forcefield_reuse_audit.json` 均记录
+`force_field_backend=ligpargen-full` 且 `accepted=true`，`resp_cap_audit.json` 为 `accepted=true`，
+`cu_state_resp_fit_audit.json` 为 `success=true`、`production_ready=true`。最终
+`copolymer_topology_audit.json` 均为 `success=true`、`grompp_returncode=0`、`missing_params=0`。
+因此准确表述是：这些未交联干膜采用 LigParGen-full 的 OPLS-AA 类型/非键及成键参数层，并使用项目
+已经验收的 RESP 电荷层。dry2d 专用 `crosspargen_wall_atomtypes.itp` 是运行期墙 overlay，不属于
+LigParGen/RESP 分子力场本体。审计中的旧 node-local 绝对路径已经失效，但持久化结构、拓扑和力场文件
+实际完整存在于共享目录；后续使用应采用共享目录中的相对/当前路径，不应复制旧审计里的 `/scratch/terry/`
+路径。本轮只做文件与审计核查，没有修改程序。
