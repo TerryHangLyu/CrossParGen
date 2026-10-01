@@ -14910,3 +14910,23 @@ fail 仍为 0、wall violation=0、240 个 Cl- 和单一网络保持不变，因
 全部硬门槛通过；091 和 271 需要按先前约定从 EM 输出返回局部定向修复，再决定是否仍有资格触发后置
 soft-NPT。由此进一步确认 GROMACS EM 与 EM 后完整 QC 不能省略，也不应在局部循环通过后直接宣布
 生产结构完成；soft-NPT 仍应是有条件 fallback，而不能用来掩盖明确的局部长键或穿环。
+
+用户进一步询问“局部修复循环”具体怎样修。当前隔离实验中的实际顺序不是盲目重复动力学，而是按
+QC 诊断分流：先用展开 topology 检查 bond、angle、ring piercing 和 planarity；若存在穿环，先把被
+穿过的芳环作为局部刚体沿脱离穿刺键的方向移动，而不是任意移动整条链。进入 LAMMPS 前再修复局部长键
+和周期映像，使危险 bonded extent 可被引擎安全处理。随后使用原 bonded 项、`pair_style soft`（A=20、
+cutoff=2.5 A）和 dry2d WCA 双墙，依次执行 CG minimize、300 K `nve/limit 0.05` 5000 steps、第二次
+CG minimize；该阶段固定盒子，不含 barostat 或 soft-NPT。
+
+每次 soft 阶段后立即重新做完整 QC。若只剩少量长/短键，则依据 bond QC 清单用不超过 0.20 A 的小步
+局部 squeeze；若只剩少量穿环，则把对应 ring anchor 放到穿刺键外侧，再逐轮修复这一移动引入的局部
+键长；两类问题并存时先 squeeze bond，再移动 ring anchor。若 bond 和 piercing 已清零但仍有 angle
+硬失败，则用展开 topology 对坏角相邻原子做最大 0.025 A 的衰减小步 angle relief，然后重新进入完整
+soft-CG/nve-limit/soft-CG 循环，而不是只相信几何移动后的瞬时结果。局部循环只有在 missing bond/angle
+parameters、bond fail、angle fail、piercing 和 planarity failure 全部为 0 时才可退出；外层还必须再
+验证 dry2d 墙、盒高、counterion 数量和单一共价网络。
+
+这个循环的目的只是把拓扑上已确定的结构从不合理几何中解缠并缓慢解除重叠，不是替代真实力场优化。
+因此其 clean 终态必须继续接受 LigParGen-full + RESP GROMACS EM 和 EM 后完整 QC。091/271 的结果表明
+原力场 EM 可以重新产生局部长键和穿环；拟议生产状态机应把这种 EM 输出送回同一局部循环。只有局部
+几何保持 clean 而问题属于集体应力/密度/面积或体积松弛时，才考虑后置、有上限的 soft-NPT。
