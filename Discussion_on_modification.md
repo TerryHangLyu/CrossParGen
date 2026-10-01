@@ -14980,3 +14980,35 @@ Slurm 与持久 run-dir 联合检查确认：12.5 nm 已生成 `dry2d_completion
 LAMMPS/GROMACS：15.0 nm 虽选满 120/120，17.5 nm 最佳为 119/120，但都未能同时满足 branch-index
 和 maximum-unlinked-run 约束。该状态核查不改变当前 091/271 局部修复目标，也没有修改或重新提交
 这些 Slurm 作业。
+
+用户进一步明确最终结构必须由原 LigParGen-full + RESP 力场的 GROMACS EM 确认；若局部循环与
+原力场 EM 持续形成重复失败，则允许用 soft-NPT 作为有上限的 fallback，但 soft-NPT 本身不能成为最终
+验收。依此要求，本轮新增了隔离验证模块 `crosspargen.dry2d_soft_npt_experiment`，没有接入生产
+`dry2d-build` 状态机。该工具只接受已经通过 bond/angle/piercing/wall/connectivity/counterion 硬门槛
+的输入，固定 z、保留 dry2d 双墙、仅耦合 xy，使用既有 `production_20260702_npt` profile 执行
+100000 steps；NPT 后若局部 QC 失败，再回到 nve/limit 局部循环，最终结果仍必须交给独立的原力场
+GROMACS EM 验证器。
+
+system091 和 system271 的真实 fallback 均使用 8 MPI ranks，affinity 审计确认 8 个不同物理核心，
+没有触发串行回退。两套 100000-step soft-NPT 后立即达到 bond fail=0、angle fail=0、piercing=0，未需
+追加局部修复；随后原力场双墙 GROMACS EM 均 `grompp=0`、`mdrun=0`、实际使用 GPU。091 最终
+Fmax=461.51166、271 Fmax=492.91574 kJ mol^-1 nm^-1；EM 后两者均保持 bond fail=0、angle fail=0、
+piercing=0、wall accepted、240 个 Cl- 和单一共价网络，最终审计均 `accepted=true`。这证明 bounded
+soft-NPT 确实能够打破此前可复现的局部修复/EM 循环，而且最终成功由原力场 EM 终检确认。
+
+但该成功伴随显著 xy 膨胀：091 从 6.14400 x 6.14400 扩大到 9.48423 x 9.48423 nm，271 从
+6.75820 x 6.75820 扩大到 10.39464 x 10.39464 nm，面积分别约为输入的 2.38 和 2.37 倍；z 均保持
+10.00000 nm。因此当前结果证明了几何修复能力，却尚不足以把该 soft-NPT 参数原样接入生产状态机。
+正式集成前必须增加 xy 面积/密度变化合同和允许范围，并明确后续真实力场面积松弛策略；不能以过度
+稀释膜为代价只追求几何 QC 通过。完整补充结果和审计哈希已写入
+`docs/history/dry2d_post_em_return_local_repair_20261002.md`。
+
+用户同时要求在当前目标之外继续定位 15.0/17.5 nm 厚度任务，并确认未完成任务是否已形成单一连通体。
+两者均在 selector 方案正式接受前退出，尚未执行全原子交联、topology gate 或 Cl- 插入；现存
+pre-crosslink 结构仍是 10 条独立高分子链，日志中的 120/120 或 119/120 只是不合格草案，不能称为
+交联后单一连通网络。进一步审计显示候选池并不小：15.0 nm 为 37580 条、17.5 nm 为 35972 条，且
+端点墙过滤未删除候选。80 次 chain-driven trials 的最佳草案分别只有 39/37 个正链对覆盖，部分链伙伴
+数仅 5（硬要求为至少 40 个链对、每链至少 7 个伙伴）；随后 preserve-pair-count 和 flexible-pair-count
+两种 HiGHS binary MILP 都将当前候选图与全部 branch/per-chain/sequence/max-unlinked-run/chain-pair
+硬约束的联合问题判定为 infeasible。用户决定在当前目标完成后再单独处理这两个 selector 失败任务；
+本轮没有放宽约束、修改其 run-dir 或重新提交作业。

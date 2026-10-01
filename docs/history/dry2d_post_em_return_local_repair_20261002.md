@@ -76,7 +76,7 @@ Audits:
 - `Different_Degree_of_Crosslinking/271/120_nve_limit_only_experiment/post_em_return_forcefield_em_2/forcefield_em_validation_audit.json`
   (SHA256 `a7aa33120d7088b2b6af8a684c07da4717f7c4eae20eb112b541f31d4748be4e`)
 
-## Decision
+## Interim decision before the fallback test
 
 The local loop is effective as a geometric repair operation, but repeating it
 without changing the local physical conflict creates a deterministic cycle:
@@ -89,8 +89,61 @@ density, or stress imbalance. A soft-NPT stage could move the defect or delay
 its detection, but it would not establish that the crosslinker/ring topology is
 physically valid.
 
-The next engineering investigation should focus on that local pair: verify the
-XLK placement and bonded graph, inspect whether the aromatic ring lies between
-the two C-O branches, and test a topology-aware crosslinker rotation/replacement
-or selector rejection before rerunning the original-force-field EM. The hard
-bond and piercing gates must remain unchanged.
+The next engineering investigation could therefore focus on that local pair:
+verify the XLK placement and bonded graph, inspect whether the aromatic ring
+lies between the two C-O branches, and test a topology-aware crosslinker
+rotation/replacement or selector rejection before rerunning the
+original-force-field EM. The hard bond and piercing gates must remain
+unchanged.
+
+## Requested bounded soft-NPT fallback
+
+The user clarified the intended acceptance sequence: every terminal structure
+must be validated by an original-force-field GROMACS EM; when a bounded local
+repair/EM cycle repeats, a bounded soft-NPT fallback may be tested, but soft-NPT
+itself is never the final validator.
+
+An isolated helper, `crosspargen.dry2d_soft_npt_experiment`, was added without
+connecting it to the production `dry2d-build` state machine. It refuses dirty
+inputs, retains fixed z and the dry2d walls, couples pressure only in xy, uses
+the existing `production_20260702_npt` LAMMPS profile for 100000 steps, restores
+complete local QC if necessary, and writes a standalone audit. Both experiments
+used 8 MPI ranks on 8 distinct audited CPU cores without serial fallback.
+
+| System | soft-NPT | NPT local QC | Post-NPT local repair | Final original-FF EM | Fmax (kJ mol-1 nm-1) | Final hard QC |
+| --- | --- | --- | ---: | --- | ---: | --- |
+| 091 | 100000 steps, accepted | bond=0, angle=0, piercing=0 | 0 steps | grompp=0, mdrun=0, GPU used | 461.51166 | accepted |
+| 271 | 100000 steps, accepted | bond=0, angle=0, piercing=0 | 0 steps | grompp=0, mdrun=0, GPU used | 492.91574 | accepted |
+
+The final original-force-field EM structures both have bond fail=0, angle
+fail=0, piercing=0, accepted wall clearance, 240 counterions, and one connected
+covalent component. Their final GRO SHA256 values are:
+
+- system091: `14c7d145f79d9ce806c3f6cba9d7f5fd947ce5ac69f02d887e716bd01cbf73c7`;
+- system271: `3419ddc9922490c99777db7bbb764243414b61c06a1e97f8bbab6e0e75a62109`.
+
+The fallback also exposed an important collective effect. The xy dimensions
+changed from 6.14400 x 6.14400 to 9.48423 x 9.48423 nm for system091 and from
+6.75820 x 6.75820 to 10.39464 x 10.39464 nm for system271. The xy areas are
+therefore about 2.38 and 2.37 times their input values, respectively; z remained
+exactly 10.00000 nm. This expansion may be part of how the repeated local
+conflict was released, but it also means the current soft-NPT parameters cannot
+be promoted unchanged to production solely from the geometry success.
+
+Production integration needs an explicit xy-area/density acceptance contract,
+including an allowed area-change range and a decision about subsequent
+real-force-field area relaxation. The original-force-field EM and all existing
+geometry gates remain mandatory after the fallback. The experiment establishes
+that bounded soft-NPT can break the observed cycle; it does not establish that
+an approximately 2.4-fold area expansion is scientifically acceptable.
+
+Fallback audits:
+
+- system091 soft-NPT audit SHA256:
+  `ce3f8d92648764676d199bb2cc5da1d80a2aa08e24edfb329b91ad7d01513e78`;
+- system091 final EM audit SHA256:
+  `cfef6696fcc3229f73f287dae076833d2165405ad17dd07c4060873db4dd61e3`;
+- system271 soft-NPT audit SHA256:
+  `66fc75ec91dfdafa715bfe7f87676dc717b3d0633eabc8588b69991fcf96db37`;
+- system271 final EM audit SHA256:
+  `ca71c60c535f8e55213d42f0d7ad0245a026d3765dfc69310ec81a0de6efa6c6`.
