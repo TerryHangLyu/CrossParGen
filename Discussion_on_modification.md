@@ -14871,3 +14871,42 @@ dry2d 与 bulk3d 的顺序相同，只允许边界条件分叉：dry2d 固定 z�
 全周期体积耦合。LAMMPS 多核 MPI 应优先使用，只有已验证 affinity 正常后遇到允许串行回退的模拟运行
 故障才可退回单 rank；资源/affinity 错误不能被串行回退掩盖。上述顺序已有 system181/XL120 隔离成功
 分支的实验证据，但尚未整体替换生产状态机，下一步代码修改应以该边界为准。
+
+用户要求在正式改写生产结构修复状态机前，以 system181/XL120 已验证的隔离流程继续检查 system091、
+system271 和 system361。需要澄清的是，system181 的这项验证是在开发主机 `u002` 本机完成的，使用本机
+`xpoly-gpu` 和 `xpoly-lammps` 环境，没有经由 w000、Slurm 或 portable bundle；本轮三套验证也保持
+相同执行位置和软件环境，避免把调度与 bundle 差异混入算法比较。
+
+本轮没有修改生产状态机，也没有覆盖 `Different_Degree_of_Crosslinking/{091,271,361}/100` 中的既有
+结果。每套体系都从对应 `/100` 目录建立独立的 `120_nve_limit_only_experiment` 副本，然后用正式
+selector、全原子构建、topology gate 和 counterion lifecycle 生成 10 chains、DP150、XL120、240 个
+Cl-、10.0 nm 盒高的可审计输入。三套 topology gate 均通过，GROMACS `grompp` return code 为 0，
+missing bonded parameters 为 0，counterion 数量均为 240。局部循环的初始硬缺陷分别为：091 bond
+fail=84、angle fail=465、piercing=80；271 bond fail=65、angle fail=465、piercing=84；361 bond
+fail=32、angle fail=448、piercing=65。
+
+三套随后均执行与 181 相同的隔离算法：缺陷导向 Python 修复 -> LAMMPS soft-CG -> 300 K
+`nve/limit 0.05` 5000 steps -> soft-CG -> 完整 QC，且明确不执行 soft-NPT。091 和 271 各用了两轮
+（第二轮处理角度残差），361 用一轮。三套局部终态均 `accepted=true`、`soft_npt_executed=false`，
+并达到 bond fail=0、angle fail=0、piercing=0、missing parameters=0、wall violation=0、单一共价网络、
+120 个 XLK、240 个 Cl-。具体审计分别位于
+`Different_Degree_of_Crosslinking/<system>/120_nve_limit_only_experiment/nve_limit_only_repair/`
+`nve_limit_only_experiment_audit.json`。
+
+局部循环通过后，三套均继续使用各自原始 LigParGen-full + RESP 拓扑、`pbc=xy` 和正式 GROMACS 双墙
+合同执行 GPU 非键合的 steep EM；命令明确采用 `-ntmpi 1 -ntomp 8 -nb gpu -pme cpu -bonded cpu`。
+三套 `grompp` 和 `mdrun` return code 都为 0，GPU 均实际使用，Fmax 分别为 091 489.83365、271
+462.40393、361 428.66406 kJ mol^-1 nm^-1；墙、counterion 数量和单一连通网络终检也全部通过。
+
+然而原力场 EM 的几何后验结果具有体系差异。361 完整通过：bond fail=0、angle fail=0、piercing=0、
+wall violation=0，最终 `forcefield_em_validation_audit.json` 为 `accepted=true`。091 和 271 均在 EM 后
+新出现 7 个 XLK 长键和 1 个穿环，最大 bond deviation 分别为 1.393569 和 1.394318 A；两者 angle
+fail 仍为 0、wall violation=0、240 个 Cl- 和单一网络保持不变，因此整体审计按硬门槛正确记录为
+`accepted=false`。这不是 GROMACS 启动、GPU、墙、拓扑或连通性失败，而是原力场优化重新暴露出的
+局部交联剂几何失败。
+
+这组三体系证据修正了仅凭 181 成功样本可能产生的过度外推：Python + soft-CG/nve-limit 局部循环在
+091、181、271、361 四类样本上都能清除输入几何缺陷，但原力场 GROMACS EM 后只有 181 和 361 保持
+全部硬门槛通过；091 和 271 需要按先前约定从 EM 输出返回局部定向修复，再决定是否仍有资格触发后置
+soft-NPT。由此进一步确认 GROMACS EM 与 EM 后完整 QC 不能省略，也不应在局部循环通过后直接宣布
+生产结构完成；soft-NPT 仍应是有条件 fallback，而不能用来掩盖明确的局部长键或穿环。
