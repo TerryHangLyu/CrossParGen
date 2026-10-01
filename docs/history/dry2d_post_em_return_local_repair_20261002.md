@@ -126,16 +126,18 @@ The fallback also exposed an important collective effect. The xy dimensions
 changed from 6.14400 x 6.14400 to 9.48423 x 9.48423 nm for system091 and from
 6.75820 x 6.75820 to 10.39464 x 10.39464 nm for system271. The xy areas are
 therefore about 2.38 and 2.37 times their input values, respectively; z remained
-exactly 10.00000 nm. This expansion may be part of how the repeated local
-conflict was released, but it also means the current soft-NPT parameters cannot
-be promoted unchanged to production solely from the geometry success.
+exactly 10.00000 nm. This expansion is not a hard failure for the intended
+workflow: the following 11 ns original-force-field formal annealing uses
+semi-isotropic pressure coupling with 100 bar in xy, zero z compressibility,
+`pbc=xy`, and the two GROMACS walls. It is therefore the stage responsible for
+redensifying the membrane while preserving its target height.
 
-Production integration needs an explicit xy-area/density acceptance contract,
-including an allowed area-change range and a decision about subsequent
-real-force-field area relaxation. The original-force-field EM and all existing
-geometry gates remain mandatory after the fallback. The experiment establishes
-that bounded soft-NPT can break the observed cycle; it does not establish that
-an approximately 2.4-fold area expansion is scientifically acceptable.
+Production integration should record the soft-NPT area change but need not
+reject it solely for being large. The hard requirements at this boundary are
+fixed z, complete local geometry QC, and a successful original-force-field EM.
+Area/density recovery must then be demonstrated by the formal annealing and its
+post-annealing QC. The original-force-field EM and all existing geometry gates
+remain mandatory after the fallback.
 
 Fallback audits:
 

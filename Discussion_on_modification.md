@@ -15012,3 +15012,11 @@ pre-crosslink 结构仍是 10 条独立高分子链，日志中的 120/120 或 1
 两种 HiGHS binary MILP 都将当前候选图与全部 branch/per-chain/sequence/max-unlinked-run/chain-pair
 硬约束的联合问题判定为 infeasible。用户决定在当前目标完成后再单独处理这两个 selector 失败任务；
 本轮没有放宽约束、修改其 run-dir 或重新提交作业。
+
+用户说明 soft-NPT 导致 xy 盒长显著放大并非问题，因为后续正式模拟退火会使膜重新致密；真正必须保持的
+是盒高。代码核查确认该判断与现有 dry2d 正式退火合同一致：`_write_formal_annealing_mdp()` 使用
+`pcoupl=Berendsen`、`pcoupltype=semiisotropic`、xy 参考压力 100 bar、`compressibility=4.5e-5 0.0`、
+`pbc=xy` 和双墙，因此 xy 可以在 11 ns 原力场退火中重新致密化，而 z 压缩率为 0、目标盒高保持不变。
+相应设计结论修正为：soft-NPT 的 xy 面积变化应完整记录，但不因变化较大单独判为修复失败；fallback
+边界的硬门槛是固定 z、局部完整 QC 和原力场 GROMACS EM 通过，面积/密度恢复则由随后正式退火及其
+退火后 QC 证明。
