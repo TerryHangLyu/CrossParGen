@@ -14477,3 +14477,19 @@ dangerous builds=0，总 wall time 10:17，说明 LAMMPS 正常完成。需要�
 `srun --overlap` 也未获准。因此当前在 w000 可直接看 2012134 的 `log.lammps`；2012132/2012133
 只能通过持久 Slurm stdout 看阶段边界，待退出 rsync 后在 `/store` 查看完整 stage log。此限制来自
 站点访问策略，不应通过把 CrossParGen 科学流程改成服务器架构模式来绕过。
+
+2026-10-01 再次核验 XL140 生产矩阵时，Slurm accounting 显示 181/140 `2012133`、271/140
+`2012134` 和 361/140 `2012135` 均为 `COMPLETED 0:0`，耗时分别为 05:03:42、06:27:49 和
+06:34:35。不能仅凭退出码认定科学流程成功，因此又读取三套持久 run-dir：每套的
+`dry2d_completion_audit.json`、`formal_annealing_audit.json`、`post_annealing_dry_qc.json`、
+`annealing_energy_search_integration_audit.json` 和最终 `dry_stage_complete.json` 均
+`accepted=true`；最终候选分别为 `systemPYRIDINE_181_DRY2D_XL140_best_observed_energy_minimum`、
+`systemPYRIDINE_271_DRY2D_XL140_best_observed_energy_minimum` 和
+`systemPYRIDINE_361_DRY2D_XL140_best_observed_energy_minimum`。三个 stdout 均以
+`accepted=True` 和 workspace 同步回 `/store` 结束，因此确认这三套 140-crosslink 二维干膜已完成。
+
+091/140 `2012132` 在同一时刻仍于 v005 运行，已耗时约 11:46。其 adaptive annealing 当前处于
+cycle 5 的 `phase_03_cool`，最近报告到 227.36/2000 ps；此前 heat 与 high-hold 各 segment 均
+`advanced=True`、`returncode=0`，尚未看到错误。核验开始时当前会话的 `/scratch/shared` 挂载短暂
+不可见，导致本地命令进程无法以仓库目录作为 cwd；改从 `/tmp` 只读 SSH 查询 w000 后取得上述权威
+状态，随后用户恢复挂载。该挂载波动只影响本地查看共享目录，没有改变 Slurm 中计算节点上的作业。
