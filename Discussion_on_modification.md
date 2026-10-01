@@ -14589,3 +14589,17 @@ GROMACS EM、bond/angle/piercing/connectivity/Fmax QC；不同的是这些原语
 soft-NPT 只在首次 GROMACS EM 后仍需释放集体体积/压力应力且几何门槛已干净时条件触发。故不能再将
 两者概括为“同一个循环只替换边界条件”；更准确的是“共享内核，但状态机和 NPT 所处位置不同”。
 本轮仅记录现状与设计判断，不改变任何生产代码、参数或已有 bundle。
+
+用户提出 dry2d 与 bulk3d 应采用相同修复顺序，并询问 soft-NPT 应前置还是后置。讨论结论倾向于
+soft-NPT 后置于局部几何清理，但不能把它作为没有后验验证的最终一步。理由是 NPT 属于时间积分并会
+改变全局面积或体积，不应接收仍有异常键、异常角、穿环或危险墙距的结构；另一方面 soft 非键势下的
+NPT 不能代表最终真实力场平衡，并可能在盒子变化后重新引入局部缺陷，因此其输出必须再次完整 QC，
+最后再由 GROMACS 真实力场 EM 收尾。
+
+建议统一状态机为：边界/拓扑 preflight -> full geometry QC -> 必要的确定性几何修复 ->
+`soft-CG -> nve/limit 限位升温 -> soft-CG` 局部循环直到 hard geometry clean -> 仅对 clean
+结构执行 soft-NPT 集体应力/密度松弛 -> 再次 full QC，若退化则返回局部修复 -> GROMACS 真实
+力场 L-BFGS/steep -> 最终 hard QC。若真实力场 EM 暴露仍属集体应力的问题，可在有上限的状态机中
+回到 soft-NPT，但每次 NPT 前都必须重新证明 geometry clean。二维和三维只在同一 NPT stage 的物理
+参数上分叉：dry2d 为固定 z、带墙、仅 xy 面积耦合；bulk3d 为 xyz 全周期、isotropic 体积耦合。
+这不是两套流程，而是同一状态机的边界策略。当前仍处于设计讨论，没有修改代码。
