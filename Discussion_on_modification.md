@@ -14580,3 +14580,12 @@ L-BFGS/steep。
 激进。更保守且逻辑一致的候选顺序应是：先消费 pre-relaxation full QC；若不干净先做确定性/局部
 `nve_limit` 修复；无论是否原本干净，在正式 xy-NPT 前增加 300 K `nve/limit + Langevin` 的限位
 升温；确认局部几何安全后才运行长 soft-NPT。此处先完成事实核查与设计讨论，尚未修改生产算法。
+
+用户据此确认二维和三维的“循环修复结构流程”实际并不相同，并明确要求先讨论、不急于改代码。进一步
+澄清：二者共享的是底层修复原语和最终硬门槛，例如缺陷导向几何操作、soft CG、`nve/limit`、
+GROMACS EM、bond/angle/piercing/connectivity/Fmax QC；不同的是这些原语的编排。dry2d 将长时间、
+带墙、xy-coupled soft-NPT 前置为 formal precleanup，然后才做完整 cleanup QC，并仅在仍有局部缺陷
+时调用 `nve_limit` 修复。bulk3d 则先以 `soft-EM -> nve/limit -> soft-EM` 处理局部不合理结构，
+soft-NPT 只在首次 GROMACS EM 后仍需释放集体体积/压力应力且几何门槛已干净时条件触发。故不能再将
+两者概括为“同一个循环只替换边界条件”；更准确的是“共享内核，但状态机和 NPT 所处位置不同”。
+本轮仅记录现状与设计判断，不改变任何生产代码、参数或已有 bundle。
