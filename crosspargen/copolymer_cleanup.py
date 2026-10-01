@@ -1423,6 +1423,7 @@ def run_copolymer_cleanup(
         )
 
     em_attempts: list[dict[str, Any]] = []
+    segmented_soft_npt_recovery: dict[str, Any] | None = None
     current_gro = pre_em_gro
     final_qc: dict[str, Any] | None = None
     final_em: dict[str, Any] = {}
@@ -1632,6 +1633,60 @@ def run_copolymer_cleanup(
         recovery.append({"geometry_repair_checkpoint": retry_checkpoint})
         repair_attempts.extend(recovery)
 
+    if (
+        not (_em_force_ok(final_em) and _core_geometry_accepted(final_qc))
+        and final_qc is not None
+        and pbc_dimensions == "xy"
+        and profile == "post_crosslink_product"
+        and effective_counterion_count is not None
+    ):
+        # Imported only at the post-crosslink fallback boundary.  The recovery
+        # implementation stages topology workspaces through cleanup_engine,
+        # which itself imports this production cleanup entry point.
+        from .dry2d_soft_npt_recovery import (
+            run_segmented_dry2d_soft_npt_recovery,
+        )
+
+        segmented_soft_npt_recovery = run_segmented_dry2d_soft_npt_recovery(
+            source_gro=workdir / current_gro,
+            source_topology=workdir / "topol.top",
+            recovery_root=package_dir / "segmented_soft_npt_recovery",
+            gmx_executable=gmx_executable,
+            jobs=jobs,
+            ntomp=ntomp,
+            request_gpu=request_gpu,
+            lammps_command=lammps_command,
+            lammps_cpu_command=lammps_cpu_command,
+            mpiexec_command=mpiexec_command,
+            lammps_ranks=lammps_ranks,
+            expected_counterion_count=int(effective_counterion_count),
+            target_box_height_nm=target_box_height_nm,
+        )
+        repair_attempts.append(
+            {"segmented_dry2d_soft_npt_recovery": segmented_soft_npt_recovery}
+        )
+        if segmented_soft_npt_recovery.get("accepted"):
+            recovered_path = Path(str(segmented_soft_npt_recovery["final_gro"]))
+            promoted_name = "final_segmented_soft_npt_forcefield_em.gro"
+            shutil.copy2(recovered_path, workdir / promoted_name)
+            final_em_gro = promoted_name
+            final_em = dict(segmented_soft_npt_recovery.get("final_em") or {})
+            recovered_qc = dict(segmented_soft_npt_recovery.get("final_qc") or {})
+            recovered_qc["recovery_source_gro"] = recovered_qc.get("gro")
+            recovered_qc["gro"] = promoted_name
+            final_qc = recovered_qc
+            em_attempts.append(
+                {
+                    "attempt": "segmented_soft_npt_recovery",
+                    "input_gro": current_gro,
+                    "output_gro": final_em_gro,
+                    "em": final_em,
+                    "qc": final_qc,
+                    "segmented_soft_npt_recovery": segmented_soft_npt_recovery,
+                    "accepted": True,
+                }
+            )
+
     final_bond = final_qc.get("bond", {}) if final_qc else {}
     final_detect = final_qc.get("detect", {}) if final_qc else {}
     final_angle = final_qc.get("angle", {}) if final_qc else {}
@@ -1676,6 +1731,8 @@ def run_copolymer_cleanup(
             "conditional geometric repair",
             "conditional InterMol-backed LAMMPS soft cleanup",
             "guided recovery for residual diagnosed defects",
+            "post-EM dry2d fallback in checkpointed 10000-step soft-NPT segments",
+            "original-force-field GROMACS EM and complete hard QC after every soft-NPT segment",
             "unconstrained 3D GROMACS L-BFGS ordinary EM",
             "final bond/angle/all-bonds-piercing/force hard QC plus local-improper audit",
         ],
@@ -1711,6 +1768,7 @@ def run_copolymer_cleanup(
         "pre_em_resume": pre_em_resume,
         "pre_em_box_restore": box_restore_audit,
         "em_attempts": em_attempts,
+        "segmented_soft_npt_recovery": segmented_soft_npt_recovery,
         "final_em_gro": final_em_gro,
         "final_em": final_em,
         "final_qc": final_qc,

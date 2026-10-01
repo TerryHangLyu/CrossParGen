@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import crosspargen.copolymer_cleanup as cleanup
+import crosspargen.dry2d_soft_npt_recovery as soft_npt_recovery
 
 
 def _clean_qc() -> dict:
@@ -130,3 +131,98 @@ def test_force_fallback_runs_full_qc_after_reference_soft_repair(
     assert "angle" not in soft_step["reference_qc"]
     assert soft_step["qc"]["angle"]["fail_count"] == 0
     assert soft_step["accepted"] is True
+
+
+def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
+    monkeypatch, tmp_path: Path
+) -> None:
+    package = tmp_path / "cleanup_profile"
+    workdir = package / "workdir"
+    workdir.mkdir(parents=True)
+    (workdir / "conf.gro").write_text("conf\n0\n1 1 10\n", encoding="ascii")
+    (workdir / "formal.gro").write_text("formal\n0\n1 1 10\n", encoding="ascii")
+    (workdir / "topol.top").write_text("[ system ]\ntest\n", encoding="ascii")
+    (package / "packing_audit.json").write_text(
+        '{"target_dir": "' + str(workdir) + '", "target_label": "post"}',
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        '{"success": true, "system": "TEST"}', encoding="utf-8"
+    )
+    clean = _clean_qc()
+    failed = {
+        "bond": {"missing_param_count": 0, "fail_count": 1},
+        "angle": {"missing_params": 0, "fail_count": 0},
+        "detect": {"piercing_count": 0},
+    }
+    monkeypatch.setattr(
+        cleanup,
+        "_run_formal_make_dry_precleanup",
+        lambda *_args, **_kwargs: ("formal.gro", {"success": True}),
+    )
+    monkeypatch.setattr(
+        cleanup,
+        "_fresh_pre_em_validation",
+        lambda *_args, **_kwargs: {
+            "accepted": True,
+            "geometry": clean,
+            "wall": {"accepted": True},
+            "counterions": {"accepted": True, "expected_count": 0},
+            "connectivity": {"accepted": True},
+            "box": {"accepted": True},
+        },
+    )
+
+    def fake_qc(_workdir, gro, *_args, **_kwargs):
+        return failed if gro == "failed.gro" else clean
+
+    def fake_lbfgs(*_args, **_kwargs):
+        (workdir / "failed.gro").write_text(
+            "failed\n0\n1 1 10\n", encoding="ascii"
+        )
+        return "failed.gro", {
+            "lbfgs_ok": True,
+            "maximum_force": 900.0,
+            "mdrun_returncode": 0,
+        }
+
+    recovery_calls: list[dict] = []
+
+    def fake_segmented(**kwargs):
+        recovery_calls.append(kwargs)
+        recovered = tmp_path / "recovered.gro"
+        recovered.write_text("recovered\n0\n1 1 10\n", encoding="ascii")
+        return {
+            "accepted": True,
+            "final_gro": str(recovered),
+            "final_em": {"steep_ok": True, "maximum_force": 20.0},
+            "final_qc": clean,
+        }
+
+    monkeypatch.setattr(cleanup, "_qc", fake_qc)
+    monkeypatch.setattr(cleanup, "_run_lbfgs", fake_lbfgs)
+    monkeypatch.setattr(
+        cleanup,
+        "_restore_box_floor",
+        lambda _workdir, gro, *_args, **_kwargs: (gro, {"changed": False}),
+    )
+    monkeypatch.setattr(
+        soft_npt_recovery,
+        "run_segmented_dry2d_soft_npt_recovery",
+        fake_segmented,
+    )
+
+    result = cleanup.run_copolymer_cleanup(
+        package,
+        request_gpu=False,
+        target_box_height_nm=10.0,
+        expected_counterion_count=0,
+        max_em_attempts=1,
+    )
+
+    assert result["accepted"] is True
+    assert len(recovery_calls) == 1
+    assert recovery_calls[0]["source_gro"] == workdir / "formal.gro"
+    assert recovery_calls[0]["expected_counterion_count"] == 0
+    assert result["segmented_soft_npt_recovery"]["accepted"] is True
+    assert result["final_em_gro"] == "final_segmented_soft_npt_forcefield_em.gro"

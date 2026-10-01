@@ -24,8 +24,8 @@ from .pe_aromatic_cleanup import (
 from .topology import audit_network_connectivity
 
 
-EXPERIMENT_POLICY_VERSION = "dry2d_guarded_soft_npt_v1"
-DEFAULT_SOFT_NPT_STEPS = 100000
+EXPERIMENT_POLICY_VERSION = "dry2d_guarded_soft_npt_segment_v2"
+DEFAULT_SOFT_NPT_STEPS = 10_000
 
 
 def _sha256(path: Path) -> str:
@@ -189,7 +189,7 @@ def run_dry2d_soft_npt_experiment(
             target_height,
             "nve_limit",
             5000,
-            lammps_ranks=1,
+            lammps_ranks=lammps_ranks,
         )
         final_qc = _qc(output_dir, final_gro, "soft_npt_final", jobs)
 
@@ -226,7 +226,7 @@ def run_dry2d_soft_npt_experiment(
         "lammps_time_ps": run_steps * 0.001,
         "requested_lammps_ranks": lammps_ranks,
         "serial_fallback_allowed_for_runtime_failure": True,
-        "post_npt_local_repair_ranks": 1,
+        "post_npt_local_repair_ranks": lammps_ranks,
         "source_gro": str(source_gro),
         "source_gro_sha256": _sha256(source_gro),
         "source_topology": str(source_topology),

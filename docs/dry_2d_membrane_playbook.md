@@ -377,6 +377,25 @@ marker but the calling Python process is interrupted, use the `collect-lammps`
 stage to validate, convert, center, and audit the existing result rather than
 rerunning the trajectory. The collector must reject partial output.
 
+Post-crosslink dry2d cleanup uses soft-NPT only as a fallback after the local
+repair / original-force-field EM loop has failed.  The fallback is segmented:
+each round runs exactly 10,000 soft-NPT steps with the fixed z box and the
+dry2d walls, performs terminal soft-CG and complete local hard-gate checks,
+then runs an independent LigParGen-full + RESP GROMACS EM validation.  A round
+passes only when the EM terminal has zero missing bond/angle parameters, zero
+bond and angle failures, zero piercing events, valid wall clearance, the
+expected counterion count, one covalent network, and Fmax below the production
+limit.  A failed EM does not become the next dynamics input: the next round
+continues from the preceding round's locally clean soft-NPT terminal.
+
+Every round is published transactionally below
+`segmented_soft_npt_recovery/<physical-input-id>/iteration_NNN/`.  Only a
+round with `completed_audit.json` can be resumed; an interrupted round is
+preserved and rerun from the last complete terminal.  The old one-shot
+100,000-step budget is retained as a fail-closed ceiling of ten segments.  If
+none passes, cleanup fails with all hard gates intact instead of looping
+without bound or accepting the soft-force-field structure directly.
+
 For checkpointed GROMACS annealing, command provenance must come from the
 stdout that actually wrote the final coordinates. An earlier attempt's command
 can remain in an append-mode `annealing.log`; selecting it would produce a

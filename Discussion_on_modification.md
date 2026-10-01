@@ -15040,3 +15040,24 @@ angle=0、piercing=0，墙、240 个 Cl- 和单一共价网络同时通过；对
 记录，没有修改 CrossParGen 的生产默认步数；是否统一改为 10000 或 20000，应在 091/181/361 至少
 再取得可比证据后决定。完整表格写入
 `docs/history/dry2d_post_em_return_local_repair_20261002.md`。
+
+用户根据 system271 的轨迹分析决定采用分段式后置 soft-NPT：每轮固定运行 10000 steps，结束后立即
+执行末端 soft-CG、完整 bond/angle/piercing/wall/counterion/connectivity 检查以及原
+LigParGen-full + RESP 的 dry2d 双墙 GROMACS EM；只有原力场 EM 的 Fmax 与全部后验硬门槛同时通过，
+才进入下一生产阶段。若本轮终检失败，下一轮从本轮 locally-clean soft-NPT 终态继续另外 10000
+steps，而不是回到最初 200000-step precleanup，也不把原力场 EM 产生的失败坐标作为下一轮动力学
+输入。这样 GROMACS EM 是独立验证分支，soft 势终态本身永远不能直接成为生产验收结果。
+
+实现采用无新增用户选项的内部固定策略。新增
+`crosspargen.dry2d_soft_npt_recovery`，按物理输入 fingerprint 建立恢复目录，每轮独立保存 soft-NPT、
+原力场 EM、完整 QC 和最后原子化写入的 `completed_audit.json`；中断轮次不覆盖，恢复时从最后一个完整
+轮次继续。单段运行继续使用现有 dry2d WCA 墙、固定 z、xy-coupled soft-NPT 和多 rank LAMMPS，
+局部后处理也沿用请求的 `lammps_ranks`。为避免不可修复结构无限占用节点，保留旧 100000-step
+one-shot fallback 的总计算预算，固定最多十个 10000-step segments；十轮仍未通过则 fail closed，
+完整保留审计且不放宽任何硬门槛。
+
+生产接入点仅限 `post_crosslink_product` 的 dry2d 清理：既有局部修复、L-BFGS/steep、force fallback
+和 residual fallback 均未通过时才进入 segmented soft-NPT。pre-crosslink cleanup 不会误用单一网络/
+Cl- 合同，bulk3d 原有全周期 soft-NPT 路径也不变。每轮通过后，将原力场 GROMACS EM 终态发布回
+cleanup workdir，再沿用既有 final QC 和后续 formal annealing。针对性单元测试覆盖单段步数、两轮
+收敛、失败轮次断点复用、100000-step 总预算硬停止，以及生产 post-crosslink 接入边界。

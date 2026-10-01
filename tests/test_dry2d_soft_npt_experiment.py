@@ -48,7 +48,7 @@ def _prepare(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Pat
     return gro, top
 
 
-def test_guarded_soft_npt_uses_xy_walls_and_100000_steps(
+def test_guarded_soft_npt_uses_xy_walls_and_10000_steps(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     gro, top = _prepare(monkeypatch, tmp_path)
@@ -87,13 +87,14 @@ def test_guarded_soft_npt_uses_xy_walls_and_100000_steps(
     assert audit["accepted"] is True
     assert audit["soft_npt_executed"] is True
     assert audit["gromacs_em_executed"] is False
-    assert audit["lammps_run_steps"] == 100000
+    assert audit["lammps_run_steps"] == 10000
     assert captured["lammps_profile"] == "production_20260702_npt"
-    assert captured["lammps_run_steps"] == 100000
+    assert captured["lammps_run_steps"] == 10000
     assert captured["lammps_np"] == 8
     assert captured["pbc_dimensions"] == "xy"
     assert captured["target_box_height_nm"] == 1.0
     assert captured["allow_serial_fallback"] is True
+    assert audit["post_npt_local_repair_ranks"] == 8
 
 
 def test_guarded_soft_npt_refuses_dirty_input(
