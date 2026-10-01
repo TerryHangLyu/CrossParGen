@@ -15076,3 +15076,21 @@ make-dry 前置 soft-NPT precleanup 仍存在，当前常量仍是 200000 steps�
 “局部修复 -> 原力场 EM -> 仅失败时 segmented soft-NPT”，还需要单独迁移或取消该前置 formal
 soft-NPT，并为旧 run-dir 的恢复语义、缓存失效和相应回归测试做专门修改；不能把 `257e30c` 描述成
 已经完成这一整套顺序重构。
+
+用户指出此前已经明确要求 soft-NPT 后置，因此仅新增 fallback、却继续保留 post-crosslink 前置
+200000-step make-dry soft-NPT 并不符合最终设计。该纠正被接受：生产状态机现改为仅针对
+`post_crosslink_product` 使用 `dry2d_post_crosslink_local_first_v1` 顺序。新的交联结构从发布的
+`conf.gro` 开始，先执行完整 QC；不合格则进入既有 `_repair_to_pre_em_clean`，即 Python 定向
+push-ring/fragment、局部长键和 bonded-image 整理、soft-CG、300 K `nve/limit 0.05` 5000 steps、
+第二次 soft-CG、guided recovery 和完整 QC。只有 fresh pre-EM validation 通过后才运行原力场
+GROMACS EM；EM 后回归的局部缺陷继续返回同一局部循环。上述路径仍失败时，才进入每轮 10000 steps
+的 segmented soft-NPT fallback。
+
+旧 `_run_formal_make_dry_precleanup` helper 没有删除，因为未交联初始装箱/其它 cleanup profile 仍有其
+独立物理职责；但 post-crosslink dry2d 不再调用它。resume schema 升级到 v7：没有可信下游结果时，
+原 `post_crosslink_lammps_cleanup` 阶段记为 `policy_skipped/skip`，恢复边界直接落在 pre-EM 局部修复；
+旧 run-dir 若已有 lineage-verified pre-EM 候选或事务式 geometry checkpoint，则记为
+`superseded_pending_validation/validate_downstream_checkpoint`，通过当前完整 QC 后继续，而不重放旧的
+前置 200000-step soft-NPT。已有 accepted post-cleanup terminal 仍按完整 provenance 复用。新增测试
+用“调用即报错”的 fake formal precleanup 证明新 post-crosslink 路径不会前置 soft-NPT，并验证 dirty
+`conf.gro` 的调用顺序严格为 `local_repair -> gromacs_em`。

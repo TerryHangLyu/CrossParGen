@@ -192,10 +192,10 @@ GPU/KOKKOS-to-CPU fallback. A CUDA-linked LAMMPS executable is never reused as
 the CPU fallback. These child-process settings do not modify the
 OpenMP configuration subsequently used by GROMACS.
 
-### 8. Run residual CrossParGen geometry repair
+### 8. Run local-first CrossParGen geometry repair
 
-The long soft-NPT profile can still leave local defects. Run the established
-CrossParGen loop:
+Post-crosslink dry2d cleanup does not start with the historical 200,000-step
+make-dry soft-NPT. Run the established CrossParGen loop first:
 
 ```text
 all-bond piercing and parameter-aware bond QC
@@ -204,6 +204,7 @@ all-bond piercing and parameter-aware bond QC
 -> short InterMol/LAMMPS soft relaxation
 -> ordinary GROMACS EM
 -> repeat only if hard geometry defects remain
+-> checkpointed 10,000-step soft-NPT only if the local/EM loop remains stuck
 ```
 
 Piercing detection includes every covalent bond, including C-H bonds. LAMMPS
@@ -458,7 +459,7 @@ selects that stage as the automatic rebuild boundary.
 
 Resume decisions are executable contracts, not advisory text. Each stage also
 has an action (`reuse`, `migrate_then_reuse`, `run_fresh_pre_em_qc`,
-`resume_next_iteration`, `rerun`, or `blocked`). The executor uses the same
+`resume_next_iteration`, `skip`, `rerun`, or `blocked`). The executor uses the same
 counterion and LAMMPS validators as the planner and stops on a plan/runtime
 disagreement instead of silently rerunning an expensive upstream stage.
 
@@ -467,19 +468,19 @@ candidates. CrossParGen verifies their recorded path lineage and reruns the
 current bond, angle, piercing, wall, composition, counterion, box, and network
 checks. Only a passing candidate receives a separate
 `pre_em_geometry_repair_audit.json`; a failing candidate becomes the input to
-the next local repair round without replaying the completed 200,000-step
-formal LAMMPS precleanup. Repair rounds are transactionally registered under
+the next local repair round. The historical front-loaded 200,000-step formal
+LAMMPS precleanup is superseded by the local-first policy and is not replayed.
+Repair rounds are transactionally registered under
 `geometry_repair/iteration_NNN`, so an interrupted next round resumes from the
 last complete compatible checkpoint.
 
-If the only failed formal-LAMMPS reuse check is byte identity of its original
-source GRO, and a lineage-verified downstream pre-EM candidate or compatible
-transactional repair checkpoint exists, the planner records
+When a lineage-verified downstream pre-EM candidate or compatible transactional
+repair checkpoint exists in a legacy run, the planner records
 `superseded_pending_validation` with action
 `validate_downstream_checkpoint`. The executor validates that downstream
-structure before invoking formal LAMMPS. This exception does not cover a
-changed topology semantic hash, wall model, box height, run length, failed
-engine-health audit, missing output, or any other physical mismatch.
+structure directly and never replays the retired front-loaded formal LAMMPS
+stage. A changed topology semantic hash, wall model, box height, atom mapping,
+or composition still rejects the downstream candidate.
 
 Formal annealing recovery distinguishes four independently validated results:
 the 11 ns dynamics, formal post-EM, hard post-annealing geometry QC, and

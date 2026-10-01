@@ -864,7 +864,14 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     assert topology_stage["migration_planned"] is True
     assert not (raw_dir / "posre.itp").exists()
     assert "first_dry_11ns_annealing" in plan["reuse_stages"]
-    assert "post_crosslink_lammps_cleanup" in plan["reuse_stages"]
+    assert "post_crosslink_lammps_cleanup" not in plan["reuse_stages"]
+    initial_post_lammps = next(
+        row
+        for row in plan["stages"]
+        if row["stage"] == "post_crosslink_lammps_cleanup"
+    )
+    assert initial_post_lammps["status"] == "superseded_pending_validation"
+    assert initial_post_lammps["action"] == "validate_downstream_checkpoint"
     pre_em_stage = next(
         row for row in plan["stages"] if row["stage"] == "pre_em_geometry_repair"
     )
@@ -958,7 +965,8 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
     )
     assert checkpoint_lammps["action"] == "validate_downstream_checkpoint"
     assert checkpoint_lammps["reasons"] == [
-        "trusted_atomic_downstream_checkpoint_supersedes_regenerated_upstream"
+        "front_loaded_make_dry_soft_npt_is_superseded_by_local_first_policy; "
+        "validate_the_downstream_geometry_candidate"
     ]
     assert checkpoint_pre_em["status"] == "resumable"
     assert checkpoint_pre_em["action"] == "resume_next_iteration"
@@ -1019,8 +1027,15 @@ def test_system091_style_plan_resumes_after_post_lammps_at_final_em(
         expected_counterions=0,
     )
     assert mismatched_plan["selected_resume_boundary"] == (
-        "post_crosslink_lammps_cleanup"
+        "pre_em_geometry_repair"
     )
+    mismatched_post_lammps = next(
+        row
+        for row in mismatched_plan["stages"]
+        if row["stage"] == "post_crosslink_lammps_cleanup"
+    )
+    assert mismatched_post_lammps["status"] == "policy_skipped"
+    assert mismatched_post_lammps["action"] == "skip"
     mismatched_pre_em = next(
         row
         for row in mismatched_plan["stages"]

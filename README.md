@@ -742,13 +742,18 @@ affinity. Legacy pre-EM coordinates from an unsuccessful outer cleanup remain
 pending candidates until current bond, angle, piercing, wall, composition,
 counterion, box, and connectivity checks pass. Local repair rounds are stored
 under `geometry_repair/iteration_NNN`, allowing recovery from the last complete
-round rather than replaying the initial 200,000-step LAMMPS cleanup.
+round. Post-crosslink dry2d now follows a local-first policy: the historical
+front-loaded 200,000-step LAMMPS soft-NPT cleanup is skipped, and checkpointed
+10,000-step soft-NPT segments are used only after local repair plus
+original-force-field GROMACS EM remains unsuccessful.
 When a later counterion/topology migration has changed the currently published
 `conf.gro` bytes, a lineage-verified legacy pre-EM candidate may supersede only
 the resulting `source_gro_byte_identical` failure. The plan records
 `superseded_pending_validation`/`validate_downstream_checkpoint`; execution
-then performs the full current QC before any formal LAMMPS launch. Other
-LAMMPS provenance or physics failures still require the LAMMPS stage to rerun.
+then performs the full current QC without replaying the retired front-loaded
+LAMMPS stage. A topology, atom-mapping, wall, box, or composition mismatch
+rejects that downstream candidate and restarts from the earliest safe
+local-first boundary.
 
 The post-`pdb2gmx` topology is published as a complete, versioned bundle rather
 than as a lone `topol.top`. CrossParGen recursively materializes local include

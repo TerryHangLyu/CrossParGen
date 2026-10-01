@@ -158,7 +158,9 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
     monkeypatch.setattr(
         cleanup,
         "_run_formal_make_dry_precleanup",
-        lambda *_args, **_kwargs: ("formal.gro", {"success": True}),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("post-crosslink dry2d must not run front-loaded soft-NPT")
+        ),
     )
     monkeypatch.setattr(
         cleanup,
@@ -222,7 +224,96 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
 
     assert result["accepted"] is True
     assert len(recovery_calls) == 1
-    assert recovery_calls[0]["source_gro"] == workdir / "formal.gro"
+    assert recovery_calls[0]["source_gro"] == workdir / "conf.gro"
     assert recovery_calls[0]["expected_counterion_count"] == 0
     assert result["segmented_soft_npt_recovery"]["accepted"] is True
     assert result["final_em_gro"] == "final_segmented_soft_npt_forcefield_em.gro"
+
+
+def test_post_crosslink_dry2d_runs_regular_local_repair_before_gromacs_em(
+    monkeypatch, tmp_path: Path
+) -> None:
+    package = tmp_path / "cleanup_profile"
+    workdir = package / "workdir"
+    workdir.mkdir(parents=True)
+    (workdir / "conf.gro").write_text("dirty\n0\n1 1 10\n", encoding="ascii")
+    (workdir / "topol.top").write_text("[ system ]\ntest\n", encoding="ascii")
+    (package / "packing_audit.json").write_text(
+        '{"target_dir": "' + str(workdir) + '", "target_label": "post"}',
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        '{"success": true, "system": "TEST"}', encoding="utf-8"
+    )
+    clean = _clean_qc()
+    dirty = {
+        "bond": {"missing_param_count": 0, "fail_count": 3},
+        "angle": {"missing_params": 0, "fail_count": 1},
+        "detect": {"piercing_count": 1},
+    }
+    order: list[str] = []
+
+    monkeypatch.setattr(
+        cleanup,
+        "_run_formal_make_dry_precleanup",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("front-loaded soft-NPT must remain disabled")
+        ),
+    )
+    monkeypatch.setattr(
+        cleanup,
+        "_qc",
+        lambda _workdir, gro, *_args, **_kwargs: dirty if gro == "conf.gro" else clean,
+    )
+
+    def fake_repair(_workdir, gro, *_args, **_kwargs):
+        order.append("local_repair")
+        assert gro == "conf.gro"
+        (workdir / "repaired.gro").write_text(
+            "repaired\n0\n1 1 10\n", encoding="ascii"
+        )
+        return "repaired.gro", clean, [{"kind": "local_repair"}]
+
+    def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
+        order.append("gromacs_em")
+        assert gro == "repaired.gro"
+        (workdir / "final.gro").write_text(
+            "final\n0\n1 1 10\n", encoding="ascii"
+        )
+        return "final.gro", {"lbfgs_ok": True, "maximum_force": 25.0}
+
+    monkeypatch.setattr(cleanup, "_repair_to_pre_em_clean", fake_repair)
+    monkeypatch.setattr(cleanup, "_run_lbfgs", fake_lbfgs)
+    monkeypatch.setattr(
+        cleanup,
+        "_restore_box_floor",
+        lambda _workdir, gro, *_args, **_kwargs: (gro, {"changed": False}),
+    )
+    monkeypatch.setattr(
+        cleanup,
+        "_fresh_pre_em_validation",
+        lambda *_args, **_kwargs: {
+            "accepted": True,
+            "geometry": clean,
+            "wall": {"accepted": True},
+            "counterions": {"accepted": True, "expected_count": 0},
+            "connectivity": {"accepted": True},
+            "box": {"accepted": True},
+        },
+    )
+
+    result = cleanup.run_copolymer_cleanup(
+        package,
+        request_gpu=False,
+        target_box_height_nm=10.0,
+        expected_counterion_count=0,
+        resume_stage_actions={"post_crosslink_lammps_cleanup": "skip"},
+    )
+
+    assert result["accepted"] is True
+    assert order == ["local_repair", "gromacs_em"]
+    assert result["formal_make_dry_precleanup"]["executed"] is False
+    assert result["formal_make_dry_precleanup"]["reason"] == (
+        "post_crosslink_local_repair_precedes_soft_npt"
+    )
+    assert result["segmented_soft_npt_recovery"] is None

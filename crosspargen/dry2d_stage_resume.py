@@ -34,6 +34,7 @@ GEOMETRY_REPAIR_CHECKPOINT_VERSION = "crosspargen_geometry_repair_checkpoint_v3"
 COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v3"
 COUNTERION_CLEARANCE_ATTEMPTS_NM = (0.35, 0.30, 0.10, 0.001)
 COUNTERION_BASE_SEED = 5821
+POST_CROSSLINK_CLEANUP_ORDER_VERSION = "dry2d_post_crosslink_local_first_v1"
 
 
 def gromacs_bond_graph_identity(path: Path) -> dict[str, Any] | None:
@@ -207,6 +208,7 @@ def stage_action(status: str) -> str:
         "superseded_pending_validation": "validate_downstream_checkpoint",
         "resumable": "resume_next_iteration",
         "migrated_pending_validation": "run_fresh_pre_em_qc",
+        "policy_skipped": "skip",
         "not_requested": "blocked",
     }.get(status, "rerun")
 

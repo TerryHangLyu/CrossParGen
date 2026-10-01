@@ -22,6 +22,7 @@ from .gromacs_topology_bundle import (
 from .gromacs_wall import inspect_gromacs_wall_contract
 from .dry2d_stage_resume import (
     COUNTERION_INSERTION_POLICY_VERSION,
+    POST_CROSSLINK_CLEANUP_ORDER_VERSION,
     assess_geometry_checkpoint_target,
     assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
@@ -39,8 +40,8 @@ from .fixed_z_box import (
 )
 
 
-RESUME_PLAN_SCHEMA_VERSION = 6
-RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v6"
+RESUME_PLAN_SCHEMA_VERSION = 7
+RESUME_SEMANTICS_VERSION = "crosspargen_dry2d_resume_semantics_v7"
 
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s+["<]([^">]+)[">]')
 _VALID_REUSE_STATES = {"valid", "migrated_valid"}
@@ -48,6 +49,7 @@ _NONINVALID_STAGE_STATES = {
     *_VALID_REUSE_STATES,
     "superseded_valid",
     "superseded_pending_validation",
+    "policy_skipped",
 }
 
 
@@ -1294,6 +1296,46 @@ def build_dry2d_resume_plan(
             "terminal_resume_validation": terminal_resume,
             "reasons": [],
         }
+    if geometry_mode != "periodic_3d_bulk" and not terminal_resume["accepted"]:
+        if pre_em.get("status") in {
+            "valid",
+            "resumable",
+            "migrated_pending_validation",
+        }:
+            post_lammps = {
+                **post_lammps,
+                "status": "superseded_pending_validation",
+                "reusable": False,
+                "superseded_by": "post_crosslink_local_first_geometry_candidate",
+                "cleanup_order_policy_version": (
+                    POST_CROSSLINK_CLEANUP_ORDER_VERSION
+                ),
+                "downstream_candidate": (
+                    pre_em.get("compatible_geometry_checkpoint")
+                    or {
+                        "kind": "legacy_pre_em_candidate",
+                        "path": pre_em.get("artifact"),
+                        "sha256": pre_em.get("artifact_sha256"),
+                    }
+                ),
+                "reasons": [
+                    "front_loaded_make_dry_soft_npt_is_superseded_by_local_first_policy; "
+                    "validate_the_downstream_geometry_candidate"
+                ],
+            }
+        else:
+            post_lammps = {
+                **post_lammps,
+                "status": "policy_skipped",
+                "reusable": False,
+                "cleanup_order_policy_version": (
+                    POST_CROSSLINK_CLEANUP_ORDER_VERSION
+                ),
+                "reasons": [
+                    "post_crosslink_dry2d_starts_with_local_geometry_repair_and_"
+                    "original_forcefield_em; soft_npt_is_post_em_fallback_only"
+                ],
+            }
     formal = _audit_stage(
         package_dir,
         stage="formal_annealing",

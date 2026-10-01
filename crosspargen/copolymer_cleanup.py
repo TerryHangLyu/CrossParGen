@@ -21,6 +21,7 @@ from .fixed_z_box import (
 )
 from .gromacs_wall import GROMACS_DRY2D_WALL_POLICY_VERSION
 from .dry2d_stage_resume import (
+    POST_CROSSLINK_CLEANUP_ORDER_VERSION,
     assess_geometry_checkpoint_target,
     assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
@@ -1182,12 +1183,27 @@ def run_copolymer_cleanup(
                 "was superseded by downstream validation but the referenced "
                 "candidate cannot be proven at execution time"
             )
-        supersession_assessment = evaluate_lammps_cleanup_resume(
-            package_dir,
-            source_gro=workdir / "conf.gro",
-            source_topology=workdir / "topol.top",
-            run_steps=MAKE_DRY_RUN_STEPS,
-            target_box_height_nm=target_box_height_nm,
+        supersession_assessment = (
+            {
+                "accepted": True,
+                "checks": {
+                    "source_topology_lammps_semantics": True,
+                    "completed_lammps_bond_graph_identity": True,
+                },
+                "reason": (
+                    "transactional_local_first_geometry_checkpoint_owns_its_"
+                    "coordinate_topology_pair"
+                ),
+                "checkpoint": completed_checkpoints[-1],
+            }
+            if resume_candidate_source == "transactional_geometry_checkpoint"
+            else evaluate_lammps_cleanup_resume(
+                package_dir,
+                source_gro=workdir / "conf.gro",
+                source_topology=workdir / "topol.top",
+                run_steps=MAKE_DRY_RUN_STEPS,
+                target_box_height_nm=target_box_height_nm,
+            )
         )
         supersession_checks = supersession_assessment.get("checks", {})
         if not (
@@ -1225,6 +1241,32 @@ def run_copolymer_cleanup(
             "topology_coordinate_mapping_assessment": supersession_assessment,
             "legacy_candidate_identity": legacy_candidate_identity,
         }
+    elif profile == "post_crosslink_product":
+        if planned_post_lammps_action not in {None, "rerun", "skip", "reuse"}:
+            raise RuntimeError(
+                "accepted_resume_plan_runtime_mismatch: unsupported post-crosslink "
+                f"local-first action {planned_post_lammps_action!r}"
+            )
+        formal_start_gro = "conf.gro"
+        formal_make_dry = {
+            "created_at": utc_timestamp(),
+            "phase": "formal_make_dry_precleanup",
+            "success": True,
+            "executed": False,
+            "skipped": True,
+            "reused_existing_output": False,
+            "reason": "post_crosslink_local_repair_precedes_soft_npt",
+            "cleanup_order_policy_version": (
+                POST_CROSSLINK_CLEANUP_ORDER_VERSION
+            ),
+            "superseded_legacy_precleanup_audit": str(
+                package_dir / "make_dry_precleanup_audit.json"
+            ),
+            "resume_action_consumed": planned_post_lammps_action,
+        }
+        # A legacy candidate is still considered below and must pass current
+        # full validation.  The old make-dry terminal by itself is not used as
+        # the starting point for the local-first policy.
     else:
         formal_start_gro, formal_make_dry = _run_formal_make_dry_precleanup(
             package_dir,
@@ -1718,6 +1760,11 @@ def run_copolymer_cleanup(
         "lammps_wall_model": (
             dry2d_lammps_wall_model()
             if target_box_height_nm is not None
+            else None
+        ),
+        "post_crosslink_cleanup_order_policy_version": (
+            POST_CROSSLINK_CLEANUP_ORDER_VERSION
+            if pbc_dimensions == "xy" and profile == "post_crosslink_product"
             else None
         ),
         "accepted": accepted,
