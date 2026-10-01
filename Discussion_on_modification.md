@@ -14543,3 +14543,18 @@ fixed-z MDP，必须满足 wall atomtype contract。bulk3d 使用 `pbc_dimension
 是“全周期局部 soft repair -> 普通 3D EM -> 必要时 soft-NPT 集体应力释放 -> 再修复/EM”的闭环。
 二者最后都不能靠放宽 bond、angle、piercing、connectivity 或 Fmax 门槛通过，差异只用于尊重各自的
 物理边界，而不是降低科学验收标准。
+
+用户指出三维情况下记忆中的 LAMMPS 基础修复是 soft 势 EM 加短步长 `nve/limit`，这一点正确，
+并对上一段过度突出 bulk soft-NPT 的概括作出更正。当前 `nve_limit` profile 的真实顺序是：使用
+`pair_style soft` 和 CG `minimize 1e-8 1e-8 10000 10000`，随后以 300 K 初速度执行
+`fix relax all nve/limit 0.05`（默认 5000 steps），再做一次同参数 CG minimize 并输出结构。bulk3d
+的每轮常规局部修复正是该 profile；它在 xyz 周期下可使用 `lammps_ranks` 多 rank。dry2d 的局部
+缺陷修复也复用同一 `nve_limit` 骨架，但以墙面和固定 z 约束运行，当前为避免原始 slab 极端成键跨度
+导致并行域分解问题而默认单 rank。
+
+`bulk3d_soft_npt` 不是三维每轮修复的替代品或起点，而是条件性第二层恢复：只有第一次 GROMACS
+L-BFGS 未通过、随后局部几何修复已重新达到 bond/angle/piercing clean 时才执行。其内部先做 soft
+CG minimize，再用 `nve/limit 0.05 + Langevin` 从 300 K 预热到 1000 K 共 5000 steps，之后进行
+1000 K、100 bar 的全周期 isotropic soft-NPT（当前 100000 steps），最后再 CG minimize；若它产生
+局部异常，才返回常规 `nve_limit` 修复循环。因此准确的三维层次是“常规 soft-EM/nve-limit/soft-EM
+局部修复”为主，“soft-NPT 集体应力释放”为满足前置门槛后的条件性补充。上一段简化流程应按此解释。
