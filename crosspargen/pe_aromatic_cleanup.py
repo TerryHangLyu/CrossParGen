@@ -367,6 +367,11 @@ def _run_pre_em_angle_relief(
     summary_name = f"{prefix}_angle_relief.json"
     cycles_name = f"{prefix}_angle_relief.csv"
     log_path = workdir / f"{prefix}_angle_relief.stdout"
+    topology_name = (
+        "topol_qc_expanded.top"
+        if (workdir / "topol_qc_expanded.top").is_file()
+        else "topol.top"
+    )
     command = [
         sys.executable,
         str(REFERENCE_CLEANUP_DIR / "relieve_angle_param_deviations.py"),
@@ -375,7 +380,7 @@ def _run_pre_em_angle_relief(
         "--gro",
         gro_name,
         "--top",
-        "topol.top",
+        topology_name,
         "--out",
         out_gro,
         "--summary",
@@ -407,6 +412,7 @@ def _run_pre_em_angle_relief(
         "input_gro": gro_name,
         "output_gro": out_gro,
         "command": command,
+        "topology": str(workdir / topology_name),
         "returncode": returncode,
         "summary": _read_json(summary_path),
         "summary_path": str(summary_path),

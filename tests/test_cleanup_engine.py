@@ -494,3 +494,29 @@ def test_pre_em_angle_relief_reenters_soft_cleanup_when_bonds_need_repair(
         "legacy_soft_2",
         "crosspargen_full_geometry_qc",
     ]
+
+
+def test_pre_em_angle_relief_uses_expanded_multi_molecule_topology(
+    monkeypatch, tmp_path: Path
+) -> None:
+    (tmp_path / "topol.top").write_text("production\n", encoding="utf-8")
+    (tmp_path / "topol_qc_expanded.top").write_text("expanded\n", encoding="utf-8")
+
+    def fake_run(command, workdir, _log_path):
+        assert command[command.index("--top") + 1] == "topol_qc_expanded.top"
+        out_name = command[command.index("--out") + 1]
+        summary_name = command[command.index("--summary") + 1]
+        (workdir / out_name).write_text("relieved\n", encoding="utf-8")
+        (workdir / summary_name).write_text("{}\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(pe_aromatic_cleanup, "_run_logged", fake_run)
+
+    gro, audit = pe_aromatic_cleanup._run_pre_em_angle_relief(
+        tmp_path,
+        "input.gro",
+        "repair",
+    )
+
+    assert gro == "repair_angle_relief.gro"
+    assert audit["topology"] == str(tmp_path / "topol_qc_expanded.top")

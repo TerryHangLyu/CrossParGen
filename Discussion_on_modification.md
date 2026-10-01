@@ -14787,3 +14787,23 @@ GROMACS EM -> 全部后验 QC 通过，因此按拟议规则直接结束且不�
 10 chains、DP150、XL120、8 CPUs，并使用当前已验证的 Slurm bundle；服务器差异仍完全由提交脚本
 负责，CrossParGen 不新增架构选择选项。提交的 Slurm job IDs 依次为 2012869--2012875；首次检查时
 前五个正在运行，17.5/20.0 nm 两个等待资源，尚未发现 Slurm 级失败。
+
+厚度敏感性中的 5.0 nm 任务随后在 first-dry 退火之前退出。初始装箱、LAMMPS 局部修复、墙面检查和
+穿环检查均已完成；最终 pre-EM 审计为 bond fail=0、piercing=0、wall violation=0，但仍有 10 个
+angle failures（最大偏差 78.0569 degrees），因此 `pre_em_geometry_repair_failed_current_full_qc` 是
+合理的硬失败，而不是应被忽略的筛选结果。进一步检查三轮 angle-relief 审计发现每轮都错误地报告
+`initial_bad_count=0`，坐标没有发生有效变化。
+
+根因是 topology 生命周期不一致：完整 QC 使用按分子数展开的 `topol_qc_expanded.top`，其中包含 10 条
+链和 48000 个角；但 `_legacy_cleanup_topology` 上下文退出后会恢复生产用的 `topol.top`，随后
+`_run_pre_em_angle_relief()` 又固定读取这个未展开的单分子拓扑。于是 5.0 nm 体系真实存在的多链坏角
+对修复器不可见，三轮循环成为无效空转。使用完全相同的失败 GRO、仅把 `--top` 改为
+`topol_qc_expanded.top` 的只读诊断立即检测到 20 个超阈值角，并将其降至 6 个；完整后验 QC 中 angle
+fail 降为 0。该操作会暂时引入可由下一轮 soft cleanup 处理的 bond failures，符合现有“角度修复后
+重新进入 LAMMPS 局部修复”的状态机。
+
+修复保持最小范围：pre-EM angle relief 在工作目录存在 `topol_qc_expanded.top` 时显式使用它，否则
+保留旧的 `topol.top` fallback；审计新增实际 topology 路径。生产 topology、力场、QC 阈值、墙策略和
+修复顺序均不改变。新增回归测试用同时存在的生产拓扑和展开拓扑确认命令必须选择展开拓扑，并确认
+审计记录该路径。5.0 nm 原 run-dir 中已完成的装箱和局部修复产物应由自动恢复逻辑验证后继续使用，
+不应删除 run-dir 或从头重新装箱。
