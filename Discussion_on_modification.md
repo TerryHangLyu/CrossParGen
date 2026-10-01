@@ -14505,3 +14505,12 @@ cycle 5 的 `phase_03_cool`，最近报告到 227.36/2000 ps；此前 heat 与 h
 cycle 5：heat、high-hold 和 cool 已全部完成，最后的 300-K hold 已推进至 903.2/1000 ps，所有已
 报告 segment 均 `advanced=True`、`returncode=0`。若 cycle 6 仍无显著改善，将达到连续两轮无改善
 的 `2/2` 停止条件并进入终态验收；若产生显著改善，则清零 streak 并继续后续 cycle。
+
+091/140 `2012132` 随后完成，Slurm accounting 为 `COMPLETED 0:0`，总耗时 12:24:10，独立
+stderr 为 0 字节。adaptive cycle 6 最终能量为 `-540020.81 kJ/mol`，未优于 cycle 4 的最佳值
+`-547338.06 kJ/mol`，`no_improvement_streak=2/2` 后按协议正常停止。stdout 以
+`accepted=True` 和 workspace 同步回 `/store` 结束；持久 run-dir 中的
+`dry2d_completion_audit.json`、`formal_annealing_audit.json`、`post_annealing_dry_qc.json`、
+`annealing_energy_search_integration_audit.json` 及最终 `dry_stage_complete.json` 均
+`accepted=true`，最终候选为 `systemPYRIDINE_091_DRY2D_XL140_best_observed_energy_minimum`。
+至此 091/181/271/361 四套 XL140 二维干膜均已完成并通过最终审计。
