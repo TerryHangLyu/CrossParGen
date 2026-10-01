@@ -14807,3 +14807,15 @@ fail 降为 0。该操作会暂时引入可由下一轮 soft cleanup 处理的 b
 修复顺序均不改变。新增回归测试用同时存在的生产拓扑和展开拓扑确认命令必须选择展开拓扑，并确认
 审计记录该路径。5.0 nm 原 run-dir 中已完成的装箱和局部修复产物应由自动恢复逻辑验证后继续使用，
 不应删除 run-dir 或从头重新装箱。
+
+上述修复通过针对性测试 57 passed、3 skipped 和完整测试 612 passed、8 skipped；`compileall` 与
+`git diff --check` 同时通过。代码提交为 `0704f60`（`Use expanded topology for angle relief`）并已
+推送。随后从干净的该提交生成 `crosspargen-slurm-bundle-0704f60.tar`；bundle manifest 的完整提交为
+`0704f60d887005bdf2ce301a5737023158256b79`、`tracked_worktree_dirty=false`，main/QM/LAMMPS 三个环境
+归档的 SHA256 均验证通过。七个厚度敏感性提交脚本均更新为该不可变 release 路径，但已在运行的旧
+作业不会受脚本更新影响。
+
+5.0 nm 使用原有持久 run-dir 重新提交为 Slurm job `2012919`，没有删除现有装箱或修复结果，也没有
+使用新的 run-dir。提交后状态为 `PENDING (Priority)`，工作目录和 stdout/stderr 均指向原 5.0 nm
+持久目录；因此目前只能确认代码、bundle 与提交边界正确，生产级续跑是否越过原 angle-relief 失败点
+必须等作业实际获得 GPU 资源后由新审计确认，不能在 pending 阶段提前宣称成功。
