@@ -14845,3 +14845,15 @@ XY 盒长、初始刚体放置和局部修复轨迹；即使随机种子相同�
 计算节点另行执行 `pip install`/Conda 安装。已经存在的新版续跑任务 `2012919` 当前仍为
 `PENDING (Priority)`；在它存在时不应再次向同一个 run-dir 提交重复任务。若以后取消该任务再运行同一
 提交脚本，新任务仍会使用 `0704f60` bundle。
+
+用户确认新版 bundle 是否改动了其他已跑通部分。对 `f70a428..0704f60` 做文件级核对后，既有生产
+路径中只有 `crosspargen/pe_aromatic_cleanup.py` 的 8 行 angle-relief topology 选择与审计记录发生
+变化；Slurm staging/transactional rsync、环境激活、GROMACS、LAMMPS launch/affinity、selector、
+counterion、topology bundle、正式退火和自动续跑实现均未修改。期间新增的
+`dry2d_nve_limit_experiment.py` 与 `dry2d_forcefield_em_validation.py` 是显式调用的隔离验证工具，不会被
+正常 `dry2d-build` 自动执行；其余差异为测试和讨论文档。
+
+新 bundle 对三个 Conda 环境重新执行了 conda-pack，因此压缩归档的字节 SHA256/size 因重新打包元数据
+而不同，不能把归档字节不等同解释为环境功能被修改。本轮没有安装、升级或删除环境包；三个新归档均
+通过自身 manifest SHA256 校验，完整 612-test 回归也通过。故合理结论是“保留并重新打包已验证环境，
+仅修复被 5.0 nm 暴露的条件分支”，而不是声称 2.5 GB bundle 与旧 tar 在字节层面完全相同。
