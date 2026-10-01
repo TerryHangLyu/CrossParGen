@@ -15061,3 +15061,18 @@ one-shot fallback 的总计算预算，固定最多十个 10000-step segments；
 Cl- 合同，bulk3d 原有全周期 soft-NPT 路径也不变。每轮通过后，将原力场 GROMACS EM 终态发布回
 cleanup workdir，再沿用既有 final QC 和后续 formal annealing。针对性单元测试覆盖单段步数、两轮
 收敛、失败轮次断点复用、100000-step 总预算硬停止，以及生产 post-crosslink 接入边界。
+
+用户随后追问完整修复是否不只 segmented soft-NPT，并担心 soft-NPT 之前的常规局部修复是否被删除。
+代码复核确认常规局部路径完整保留：pre-EM 候选先经过 fresh QC，不合格时仍调用
+`_repair_to_pre_em_clean`；每次原力场 L-BFGS/steep 后若 bond/angle/piercing 回归，仍返回同一局部
+循环，并保留 force fallback、residual guided recovery、盒高恢复、fresh full validation 和逐轮 geometry
+checkpoint。新增 segmented soft-NPT 只位于这些既有路径全部未通过之后；每个 10000-step segment 后
+若局部 QC 变脏，也仍会再次调用 `_repair_to_pre_em_clean`，再接受原力场 GROMACS EM 终检。因此它没有
+替代或删除 Python 定向几何修复、soft-CG、`nve/limit`、guided recovery 或完整硬门槛。
+
+同时需要纠正前一轮汇报可能造成的范围误解：commit `257e30c` 只完成“既有局部修复/原力场 EM 仍
+失败后的后置分段 soft-NPT fallback”，并没有把整个历史 cleanup 状态机完全改排。尤其旧的 formal
+make-dry 前置 soft-NPT precleanup 仍存在，当前常量仍是 200000 steps。若最终设计要求严格统一为
+“局部修复 -> 原力场 EM -> 仅失败时 segmented soft-NPT”，还需要单独迁移或取消该前置 formal
+soft-NPT，并为旧 run-dir 的恢复语义、缓存失效和相应回归测试做专门修改；不能把 `257e30c` 描述成
+已经完成这一整套顺序重构。
