@@ -14857,3 +14857,17 @@ counterion、topology bundle、正式退火和自动续跑实现均未修改。�
 而不同，不能把归档字节不等同解释为环境功能被修改。本轮没有安装、升级或删除环境包；三个新归档均
 通过自身 manifest SHA256 校验，完整 612-test 回归也通过。故合理结论是“保留并重新打包已验证环境，
 仅修复被 5.0 nm 暴露的条件分支”，而不是声称 2.5 GB bundle 与旧 tar 在字节层面完全相同。
+
+用户把讨论重新转回 CrossParGen 的生产结构修复状态机，并确认此前修改倾向是否仍被保留。此前达成的
+方向仍是：dry2d 与 bulk3d 共用“缺陷识别 -> 定向 Python 几何修复 -> LAMMPS soft-CG minimize ->
+300 K `nve/limit 0.05` 5000 steps -> 再次 soft-CG minimize -> 完整 bond/angle/piercing/wall/
+connectivity QC”的局部循环；局部硬门槛通过后，必须用原 LigParGen-full + RESP 力场执行 GROMACS EM
+并再次完成全部后验 QC。若 EM 重新暴露局部 bond/angle/piercing/wall 缺陷，应回到局部修复循环；仅当
+局部几何保持 clean、但仍存在高力、密度/面积/体积或集体应力问题时，才允许执行一次有上限且可审计的
+soft-NPT，当前倾向为 100000 steps。
+
+soft-NPT 因而是后置条件 fallback，不是默认前置步骤；其后仍须返回完整局部 QC 和原力场 GROMACS EM。
+dry2d 与 bulk3d 的顺序相同，只允许边界条件分叉：dry2d 固定 z、带墙且仅耦合 xy，bulk3d 使用 xyz
+全周期体积耦合。LAMMPS 多核 MPI 应优先使用，只有已验证 affinity 正常后遇到允许串行回退的模拟运行
+故障才可退回单 rank；资源/affinity 错误不能被串行回退掩盖。上述顺序已有 system181/XL120 隔离成功
+分支的实验证据，但尚未整体替换生产状态机，下一步代码修改应以该边界为准。
