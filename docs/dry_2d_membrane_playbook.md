@@ -203,13 +203,18 @@ all-bond piercing and parameter-aware bond QC
 -> bonded-image repair
 -> short InterMol/LAMMPS soft relaxation
 -> ordinary GROMACS EM
--> repeat only if hard geometry defects remain
+-> if rejected, run local repair once more and perform a second GROMACS EM
 -> checkpointed 10,000-step soft-NPT only if the local/EM loop remains stuck
 ```
 
 Piercing detection includes every covalent bond, including C-H bonds. LAMMPS
 soft relaxation is expected to repair temporary bond strain introduced by a
-geometric ring move.
+geometric ring move. Post-crosslink dry2d permits at most two outer
+local-repair/GROMACS-EM attempts. The second rejection transfers directly to
+the segmented soft-NPT recovery; legacy force and residual fallback helpers
+cannot silently add a third EM. This limit does not truncate the bounded
+internal operations of one local-repair call and does not change bulk3d or
+pre-crosslink cleanup.
 
 ### 9. Restore 2D bonded images
 
@@ -379,7 +384,7 @@ stage to validate, convert, center, and audit the existing result rather than
 rerunning the trajectory. The collector must reject partial output.
 
 Post-crosslink dry2d cleanup uses soft-NPT only as a fallback after the local
-repair / original-force-field EM loop has failed.  The fallback is segmented:
+repair / original-force-field EM loop has failed twice. The fallback is segmented:
 each round runs exactly 10,000 soft-NPT steps with the fixed z box and the
 dry2d walls, performs terminal soft-CG and complete local hard-gate checks,
 then runs an independent LigParGen-full + RESP GROMACS EM validation.  A round

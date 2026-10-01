@@ -744,8 +744,11 @@ counterion, box, and connectivity checks pass. Local repair rounds are stored
 under `geometry_repair/iteration_NNN`, allowing recovery from the last complete
 round. Post-crosslink dry2d now follows a local-first policy: the historical
 front-loaded 200,000-step LAMMPS soft-NPT cleanup is skipped, and checkpointed
-10,000-step soft-NPT segments are used only after local repair plus
-original-force-field GROMACS EM remains unsuccessful.
+10,000-step soft-NPT segments are used only after at most two outer
+local-repair/original-force-field-GROMACS-EM attempts remain unsuccessful.
+The two-attempt limit is an internal production policy rather than another
+user-selectable workflow mode. It also suppresses legacy force/residual
+fallback branches that could otherwise add an unreported third EM attempt.
 When a later counterion/topology migration has changed the currently published
 `conf.gro` bytes, a lineage-verified legacy pre-EM candidate may supersede only
 the resulting `source_gro_byte_identical` failure. The plan records

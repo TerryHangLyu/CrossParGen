@@ -34,7 +34,8 @@ GEOMETRY_REPAIR_CHECKPOINT_VERSION = "crosspargen_geometry_repair_checkpoint_v3"
 COUNTERION_INSERTION_POLICY_VERSION = "counterion_insertion_wall_safe_v3"
 COUNTERION_CLEARANCE_ATTEMPTS_NM = (0.35, 0.30, 0.10, 0.001)
 COUNTERION_BASE_SEED = 5821
-POST_CROSSLINK_CLEANUP_ORDER_VERSION = "dry2d_post_crosslink_local_first_v1"
+POST_CROSSLINK_CLEANUP_ORDER_VERSION = "dry2d_post_crosslink_local_first_v2"
+POST_CROSSLINK_LOCAL_EM_ATTEMPT_LIMIT = 2
 
 
 def gromacs_bond_graph_identity(path: Path) -> dict[str, Any] | None:

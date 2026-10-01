@@ -15094,3 +15094,19 @@ GROMACS EM；EM 后回归的局部缺陷继续返回同一局部循环。上述�
 前置 200000-step soft-NPT。已有 accepted post-cleanup terminal 仍按完整 provenance 复用。新增测试
 用“调用即报错”的 fake formal precleanup 证明新 post-crosslink 路径不会前置 soft-NPT，并验证 dirty
 `conf.gro` 的调用顺序严格为 `local_repair -> gromacs_em`。
+
+用户进一步确认 post-crosslink dry2d 的常规阶段不应无限重复，并决定把外层
+`局部修复 -> 原 LigParGen-full + RESP GROMACS EM` 限制为最多两次。这里的“两次”是两次完整的
+外层原力场验收：第一次 EM 不通过后，允许再返回一次既有局部修复流程并执行第二次 EM；它不表示把
+一次 `_repair_to_pre_em_clean` 内部的 push-ring/fragment、bonded-image、soft-CG、300 K
+`nve/limit`、guided recovery 等细粒度步骤削减为两步。第二次 EM 仍不通过时，流程必须直接进入固定
+10000-step 的 segmented soft-NPT，不能再由旧 `_run_force_fallback` 或
+`_run_residual_geometry_fallback` 暗中增加第三次局部修复/EM。
+
+实现将 post-crosslink dry2d cleanup policy 升级为 `dry2d_post_crosslink_local_first_v2`，固定
+`POST_CROSSLINK_LOCAL_EM_ATTEMPT_LIMIT=2`。调用方原有 `max_em_attempts` 仍为兼容输入，但该路径实际
+上限取 `min(requested, 2)`；pre-crosslink 和 bulk3d 继续保持各自原有次数及 fallback，不新增 CLI
+选项。cleanup audit 同时记录 `requested_max_em_attempts`、`effective_max_em_attempts` 和固定策略上限，
+从而使续跑与问题定位能够区分历史请求值和实际生产行为。回归测试分别覆盖“几何已干净但力不收敛”与
+“EM 后仍有局部缺陷”两种情况，要求恰好两次主 EM、两次之间一次常规局部修复、旧隐藏 fallback 零调用，
+之后才允许 segmented soft-NPT。

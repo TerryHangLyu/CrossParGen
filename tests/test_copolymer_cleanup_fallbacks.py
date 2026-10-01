@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import crosspargen.copolymer_cleanup as cleanup
 import crosspargen.dry2d_soft_npt_recovery as soft_npt_recovery
 
@@ -133,8 +135,9 @@ def test_force_fallback_runs_full_qc_after_reference_soft_repair(
     assert soft_step["accepted"] is True
 
 
-def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
-    monkeypatch, tmp_path: Path
+@pytest.mark.parametrize("failure_mode", ["force", "geometry"])
+def test_post_crosslink_dry2d_uses_segmented_soft_npt_after_two_em_attempts(
+    monkeypatch, tmp_path: Path, failure_mode: str
 ) -> None:
     package = tmp_path / "cleanup_profile"
     workdir = package / "workdir"
@@ -150,11 +153,15 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
         '{"success": true, "system": "TEST"}', encoding="utf-8"
     )
     clean = _clean_qc()
-    failed = {
-        "bond": {"missing_param_count": 0, "fail_count": 1},
-        "angle": {"missing_params": 0, "fail_count": 0},
-        "detect": {"piercing_count": 0},
-    }
+    failed = (
+        clean
+        if failure_mode == "force"
+        else {
+            "bond": {"missing_param_count": 0, "fail_count": 1},
+            "angle": {"missing_params": 0, "fail_count": 0},
+            "detect": {"piercing_count": 1},
+        }
+    )
     monkeypatch.setattr(
         cleanup,
         "_run_formal_make_dry_precleanup",
@@ -178,15 +185,27 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
     def fake_qc(_workdir, gro, *_args, **_kwargs):
         return failed if gro == "failed.gro" else clean
 
-    def fake_lbfgs(*_args, **_kwargs):
+    lbfgs_inputs: list[str] = []
+
+    def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
+        lbfgs_inputs.append(gro)
         (workdir / "failed.gro").write_text(
             "failed\n0\n1 1 10\n", encoding="ascii"
         )
         return "failed.gro", {
-            "lbfgs_ok": True,
+            "lbfgs_ok": False,
             "maximum_force": 900.0,
             "mdrun_returncode": 0,
         }
+
+    repair_inputs: list[str] = []
+
+    def fake_repair(_workdir, gro, *_args, **_kwargs):
+        repair_inputs.append(gro)
+        (workdir / "repaired.gro").write_text(
+            "repaired\n0\n1 1 10\n", encoding="ascii"
+        )
+        return "repaired.gro", clean, [{"kind": "local_repair"}]
 
     recovery_calls: list[dict] = []
 
@@ -203,6 +222,21 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
 
     monkeypatch.setattr(cleanup, "_qc", fake_qc)
     monkeypatch.setattr(cleanup, "_run_lbfgs", fake_lbfgs)
+    monkeypatch.setattr(cleanup, "_repair_to_pre_em_clean", fake_repair)
+    monkeypatch.setattr(
+        cleanup,
+        "_run_force_fallback",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("post-crosslink dry2d must not add a force fallback EM")
+        ),
+    )
+    monkeypatch.setattr(
+        cleanup,
+        "_run_residual_geometry_fallback",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("post-crosslink dry2d must not add a residual fallback EM")
+        ),
+    )
     monkeypatch.setattr(
         cleanup,
         "_restore_box_floor",
@@ -219,12 +253,18 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_only_after_em_failure(
         request_gpu=False,
         target_box_height_nm=10.0,
         expected_counterion_count=0,
-        max_em_attempts=1,
+        max_em_attempts=5,
     )
 
     assert result["accepted"] is True
+    assert lbfgs_inputs == ["conf.gro", "repaired.gro"]
+    assert repair_inputs == ["failed.gro"]
+    assert len([row for row in result["em_attempts"] if isinstance(row["attempt"], int)]) == 2
+    assert result["requested_max_em_attempts"] == 5
+    assert result["effective_max_em_attempts"] == 2
+    assert result["post_crosslink_local_em_attempt_limit"] == 2
     assert len(recovery_calls) == 1
-    assert recovery_calls[0]["source_gro"] == workdir / "conf.gro"
+    assert recovery_calls[0]["source_gro"] == workdir / "repaired.gro"
     assert recovery_calls[0]["expected_counterion_count"] == 0
     assert result["segmented_soft_npt_recovery"]["accepted"] is True
     assert result["final_em_gro"] == "final_segmented_soft_npt_forcefield_em.gro"

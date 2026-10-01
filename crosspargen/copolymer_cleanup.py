@@ -22,6 +22,7 @@ from .fixed_z_box import (
 from .gromacs_wall import GROMACS_DRY2D_WALL_POLICY_VERSION
 from .dry2d_stage_resume import (
     POST_CROSSLINK_CLEANUP_ORDER_VERSION,
+    POST_CROSSLINK_LOCAL_EM_ATTEMPT_LIMIT,
     assess_geometry_checkpoint_target,
     assess_legacy_geometry_candidate_identity,
     completed_geometry_checkpoints,
@@ -1020,6 +1021,17 @@ def run_copolymer_cleanup(
         raise ValueError("Minimal/full pdb2gmx and runtime topology gates have not passed")
     if pbc_dimensions == "xyz" and target_box_height_nm is not None:
         raise ValueError("A fixed nonperiodic z height is not valid for periodic xyz cleanup")
+    if max_em_attempts < 1:
+        raise ValueError("max_em_attempts must be at least 1")
+
+    post_crosslink_local_first = (
+        pbc_dimensions == "xy" and profile == "post_crosslink_product"
+    )
+    effective_max_em_attempts = (
+        min(max_em_attempts, POST_CROSSLINK_LOCAL_EM_ATTEMPT_LIMIT)
+        if post_crosslink_local_first
+        else max_em_attempts
+    )
 
     geometry_root = package_dir / "geometry_repair"
     planned_post_lammps_action = (resume_stage_actions or {}).get(
@@ -1470,7 +1482,7 @@ def run_copolymer_cleanup(
     final_qc: dict[str, Any] | None = None
     final_em: dict[str, Any] = {}
     final_em_gro = ""
-    for attempt in range(1, max_em_attempts + 1):
+    for attempt in range(1, effective_max_em_attempts + 1):
         prefix = "final_lbfgs" if attempt == 1 else f"final_lbfgs_retry{attempt - 1}"
         final_em_gro, final_em = _run_lbfgs(
             workdir,
@@ -1529,6 +1541,7 @@ def run_copolymer_cleanup(
             not accepted_attempt
             and final_qc is not None
             and _core_geometry_accepted(final_qc)
+            and not post_crosslink_local_first
         ):
             force_fallback = _run_force_fallback(
                 workdir,
@@ -1553,7 +1566,8 @@ def run_copolymer_cleanup(
         if (
             not accepted_attempt
             and final_qc is not None
-            and attempt >= max_em_attempts
+            and attempt >= effective_max_em_attempts
+            and not post_crosslink_local_first
         ):
             residual = _geometry_acceptance(final_qc)
             piercing_count = int(residual.get("piercing_count") or 0)
@@ -1597,7 +1611,11 @@ def run_copolymer_cleanup(
                 "accepted": accepted_attempt,
             }
         )
-        if accepted_attempt or final_qc is None or attempt >= max_em_attempts:
+        if (
+            accepted_attempt
+            or final_qc is None
+            or attempt >= effective_max_em_attempts
+        ):
             break
         current_gro, _repaired_qc, recovery = _repair_to_pre_em_clean(
             workdir,
@@ -1801,7 +1819,14 @@ def run_copolymer_cleanup(
             "lammps_ranks": lammps_ranks,
             "lammps_threads_per_rank": 1,
         },
-        "max_em_attempts": max_em_attempts,
+        "requested_max_em_attempts": max_em_attempts,
+        "effective_max_em_attempts": effective_max_em_attempts,
+        "max_em_attempts": effective_max_em_attempts,
+        "post_crosslink_local_em_attempt_limit": (
+            POST_CROSSLINK_LOCAL_EM_ATTEMPT_LIMIT
+            if post_crosslink_local_first
+            else None
+        ),
         "initial_qc": initial_qc,
         "soft_stage_executed": bool(repair_attempts),
         "soft_stage_skip_reason": (
