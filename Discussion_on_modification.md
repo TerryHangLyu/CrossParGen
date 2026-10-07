@@ -15584,3 +15584,10 @@ policy、一次 xy box/relax 后进入 EM、预处理仍不干净时继续最多
 分别使用 `formal_post_em_xy_wrapped.gro`、`topol.top` 和同名 `.ff/`。本轮重新验证了七套共 21 个
 目标文件或目录均存在。结构、拓扑、wall/posre include 和 `.ff` 必须按同一厚度、同一目录成套转移，
 不得将低厚度 adaptive-search 结构与厚膜隔离 package 的 topology 混配。
+
+用户询问跨服务器转移成品膜时是否需要同时提交 `posre.itp`。核对推荐成品中的 `topol.top` 后确认，
+拓扑通过 `#ifdef POSRES` 条件块引用同目录的 `posre.itp`。当前未定义 `POSRES` 的 MDP 可能不会实际应用
+位置限制，但自包含 topology bundle 仍必须保留声明的本地 include closure；因此转移时应把
+`posre.itp` 与结构、`topol.top`、`crosspargen_wall_atomtypes.itp` 及体系 `.ff/` 目录一起复制。
+不应只传 GRO、TOP 和 `.ff/` 后因当前未启用 restraint 而省略该文件。最稳妥的操作是复制推荐成品
+目录整体，而不是手工挑选少量文件；这样也会保留其他可能由 topology 递归引用的 `.itp` 和审计文件。
