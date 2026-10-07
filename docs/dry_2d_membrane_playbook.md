@@ -108,6 +108,14 @@ large exact branch-quota problems can enter MILP directly. Every MILP result is
 accepted only after all existing endpoint, per-chain, branch, sequence-gap,
 chain-pair, and partner-degree hard gates have been revalidated.
 
+The normal resolver first attempts the 10--50 A endpoint window. If that
+candidate graph is infeasible under the topology hard gates, it automatically
+retries with the complete cross-chain endpoint graph and zero distance weight.
+Both attempts, the fallback reason, and the effective policy are written to
+`selector_resolution_audit.json`; users do not choose a separate thick-film
+workflow. All topology quotas remain hard, and `bulk3d` keeps its periodic
+three-dimensional selector.
+
 ### 6. Apply the reaction and build topology
 
 For each selected pair:
@@ -199,6 +207,7 @@ make-dry soft-NPT. Run the established CrossParGen loop first:
 
 ```text
 all-bond piercing and parameter-aware bond QC
+-> if dirty, one bounded soft-potential xy box/relax with fixed z and walls
 -> push pierced ring / local bonded repair
 -> bonded-image repair
 -> short InterMol/LAMMPS soft relaxation
@@ -210,9 +219,10 @@ all-bond piercing and parameter-aware bond QC
 Piercing detection includes every covalent bond, including C-H bonds. LAMMPS
 soft relaxation is expected to repair temporary bond strain introduced by a
 geometric ring move. Post-crosslink dry2d permits at most two outer
-local-repair/GROMACS-EM attempts. The second rejection transfers directly to
-the segmented soft-NPT recovery; legacy force and residual fallback helpers
-cannot silently add a third EM. This limit does not truncate the bounded
+local-repair/GROMACS-EM attempts. The second rejected EM terminal receives a
+bounded local repair and then transfers to segmented soft-NPT recovery; legacy
+force and residual fallback helpers cannot silently add a third EM. This limit
+does not truncate the bounded
 internal operations of one local-repair call and does not change bulk3d or
 pre-crosslink cleanup.
 
@@ -391,8 +401,11 @@ then runs an independent LigParGen-full + RESP GROMACS EM validation.  A round
 passes only when the EM terminal has zero missing bond/angle parameters, zero
 bond and angle failures, zero piercing events, valid wall clearance, the
 expected counterion count, one covalent network, and Fmax below the production
-limit.  A failed EM does not become the next dynamics input: the next round
-continues from the preceding round's locally clean soft-NPT terminal.
+limit. A failed EM terminal is not discarded. CrossParGen first applies the
+bounded local repair loop to that actual EM output, verifies parameter coverage,
+wall clearance, counterions, connectivity and fixed z, and only then uses the
+repaired terminal as the next 10,000-step segment input. If that transition
+cannot be made runtime-safe, recovery fails closed.
 
 Every round is published transactionally below
 `segmented_soft_npt_recovery/<physical-input-id>/iteration_NNN/`.  Only a

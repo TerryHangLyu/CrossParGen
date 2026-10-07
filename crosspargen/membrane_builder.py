@@ -1061,7 +1061,6 @@ def _select_links_with_pinned_v5(
     candidate_index: int,
     selector_distance_policy: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    selector_settings = _dry2d_selector_runtime_settings(selector_distance_policy)
     precursor_names: list[str] = []
     attachment_by_precursor: dict[str, str] = {}
     product_by_precursor: dict[str, str] = {}
@@ -1097,38 +1096,110 @@ def _select_links_with_pinned_v5(
     )
     endpoint_contract = _crosslinker_endpoint_contract(package_dir)
     v5_path = require_selector_runtime()
-    selector_audit = run_v5_selector(
-        gro_path=source_gro,
-        output_dir=output_dir,
-        v5_path=v5_path,
-        chain_count=chains,
-        residues_per_chain=cus_per_chain,
-        site_definition=ReactionSiteDefinition(
-            precursor_residue_names=tuple(precursor_names),
-            product_residue_name="",
-            attachment_atom_name="",
-            cu_count_per_cru=ordered_cu_count,
-            eligible_cu_indices=tuple(branch_indices),
-            attachment_atom_by_precursor=tuple(sorted(attachment_by_precursor.items())),
-            product_residue_by_precursor=tuple(sorted(product_by_precursor.items())),
-        ),
-        config=V5SelectorConfig(
-            crosslinks=crosslinks,
-            distance_policy=selector_distance_policy,
-            candidate_pool=int(selector_settings["candidate_pool"]),
-            distance_weight=float(selector_settings["distance_weight"]),
-            endpoint_wall_margin_A=DRY2D_XLINK_PLACEMENT_MARGIN_A,
-            endpoint_attachment_distance_a_A=float(
-                endpoint_contract["A"]["target_distance_A"]
-            ),
-            endpoint_attachment_distance_b_A=float(
-                endpoint_contract["B"]["target_distance_A"]
-            ),
-            seed=1009179 + 104729 * int(candidate_index),
-        ),
+    site_definition = ReactionSiteDefinition(
+        precursor_residue_names=tuple(precursor_names),
+        product_residue_name="",
+        attachment_atom_name="",
+        cu_count_per_cru=ordered_cu_count,
+        eligible_cu_indices=tuple(branch_indices),
+        attachment_atom_by_precursor=tuple(sorted(attachment_by_precursor.items())),
+        product_residue_by_precursor=tuple(sorted(product_by_precursor.items())),
     )
-    selected_rows = _read_csv(output_dir / "selected_pairs.csv")
-    v5_rows = _read_csv(output_dir / "xlink_selection_report.csv")
+    policies = [selector_distance_policy]
+    if selector_distance_policy == "window":
+        policies.append("topology_only_experimental")
+    attempts: list[dict[str, Any]] = []
+    selector_audit: dict[str, Any] | None = None
+    selected_output_dir: Path | None = None
+    effective_selector_distance_policy: str | None = None
+    last_error: ValueError | None = None
+    for policy_index, policy in enumerate(policies):
+        selector_settings = _dry2d_selector_runtime_settings(policy)
+        attempt_dir = (
+            output_dir
+            if policy_index == 0
+            else output_dir / "topology_only_fallback"
+        )
+        try:
+            current_audit = run_v5_selector(
+                gro_path=source_gro,
+                output_dir=attempt_dir,
+                v5_path=v5_path,
+                chain_count=chains,
+                residues_per_chain=cus_per_chain,
+                site_definition=site_definition,
+                config=V5SelectorConfig(
+                    crosslinks=crosslinks,
+                    distance_policy=policy,
+                    candidate_pool=int(selector_settings["candidate_pool"]),
+                    distance_weight=float(selector_settings["distance_weight"]),
+                    endpoint_wall_margin_A=DRY2D_XLINK_PLACEMENT_MARGIN_A,
+                    endpoint_attachment_distance_a_A=float(
+                        endpoint_contract["A"]["target_distance_A"]
+                    ),
+                    endpoint_attachment_distance_b_A=float(
+                        endpoint_contract["B"]["target_distance_A"]
+                    ),
+                    seed=1009179 + 104729 * int(candidate_index),
+                ),
+            )
+        except ValueError as exc:
+            audit_path = attempt_dir / "selector_audit.json"
+            if not audit_path.is_file() or not str(exc).startswith(
+                "v5-compatible selector failed hard gates:"
+            ):
+                raise
+            current_audit = read_json(audit_path)
+            attempts.append(
+                {
+                    "policy": policy,
+                    "accepted": False,
+                    "output_dir": str(attempt_dir),
+                    "selector_audit": str(audit_path),
+                    "hard_gate_failures": current_audit.get("hard_gate_failures", []),
+                }
+            )
+            last_error = exc
+            continue
+        attempts.append(
+            {
+                "policy": policy,
+                "accepted": True,
+                "output_dir": str(attempt_dir),
+                "selector_audit": str(attempt_dir / "selector_audit.json"),
+                "hard_gate_failures": [],
+            }
+        )
+        selector_audit = current_audit
+        selected_output_dir = attempt_dir
+        effective_selector_distance_policy = policy
+        break
+    if selector_audit is None or selected_output_dir is None:
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("dry2d selector resolution ended without an accepted attempt")
+    resolution = {
+        "created_at": utc_timestamp(),
+        "accepted": True,
+        "requested_distance_policy": selector_distance_policy,
+        "effective_distance_policy": effective_selector_distance_policy,
+        "automatic_topology_fallback_used": (
+            selector_distance_policy == "window"
+            and effective_selector_distance_policy == "topology_only_experimental"
+        ),
+        "solver_attempt_count": len(attempts),
+        "attempts": attempts,
+        "selected_output_dir": str(selected_output_dir),
+    }
+    write_json(output_dir / "selector_resolution_audit.json", resolution)
+    selector_audit = {
+        **selector_audit,
+        "requested_distance_policy": selector_distance_policy,
+        "effective_distance_policy": effective_selector_distance_policy,
+        "selector_resolution": resolution,
+    }
+    selected_rows = _read_csv(selected_output_dir / "selected_pairs.csv")
+    v5_rows = _read_csv(selected_output_dir / "xlink_selection_report.csv")
     if len(selected_rows) != len(v5_rows):
         raise ValueError("Pinned v5 selected-pair and spatial-report lengths differ")
     endpoint_by_key = {
@@ -1174,12 +1245,12 @@ def _select_links_with_pinned_v5(
                 "direct_endpoint_distance_A_plan": round(float(np.linalg.norm(xyz_b - xyz_a)), 4),
                 "preferred_endpoint_distance_A": (
                     "not_scored_topology_only"
-                    if selector_distance_policy == "topology_only_experimental"
+                    if effective_selector_distance_policy == "topology_only_experimental"
                     else "v5_weighted_distance"
                 ),
                 "min_endpoint_pair_distance_A": (
                     0.0
-                    if selector_distance_policy == "topology_only_experimental"
+                    if effective_selector_distance_policy == "topology_only_experimental"
                     else 10.0
                 ),
                 "max_endpoint_pair_distance_A": (
@@ -1188,16 +1259,16 @@ def _select_links_with_pinned_v5(
                         + (0.5 * float(endpoint_box[1])) ** 2
                         + float(endpoint_box[2]) ** 2
                     )
-                    if selector_distance_policy == "topology_only_experimental"
+                    if effective_selector_distance_policy == "topology_only_experimental"
                     else 50.0
                 ),
                 "min_selected_endpoint_separation_A": 4.0,
                 "pairing_policy": (
                     "pinned_v5_topology_only_all_chain_pairs_experimental"
-                    if selector_distance_policy == "topology_only_experimental"
+                    if effective_selector_distance_policy == "topology_only_experimental"
                     else "pinned_v5_metadata_driven_balanced_xy_only"
                 ),
-                "selector_distance_policy": selector_distance_policy,
+                "selector_distance_policy": effective_selector_distance_policy,
                 "precursor_residue_a": selected["precursor_residue_a"],
                 "product_residue_a": selected["product_residue_a"],
                 "attachment_atom_a": selected["attachment_atom_a"],
@@ -1449,6 +1520,9 @@ def write_membrane_plan(
     )
     pinned_v5_audit: dict[str, Any] | None = None
     bulk3d_audit: dict[str, Any] | None = None
+    effective_selector_distance_policy = (
+        "window" if geometry_mode == "periodic_3d_bulk" else selector_distance_policy
+    )
     if endpoint_xyz and endpoint_box is not None:
         endpoints = _all_eligible_endpoints(
             chain_count=chains,
@@ -1482,6 +1556,11 @@ def write_membrane_plan(
                 branch_indices=branch_indices,
                 candidate_index=candidate_index,
                 selector_distance_policy=selector_distance_policy,
+            )
+            effective_selector_distance_policy = str(
+                pinned_v5_audit.get(
+                    "effective_distance_policy", selector_distance_policy
+                )
             )
     else:
         if geometry_mode == "periodic_3d_bulk":
@@ -1654,13 +1733,14 @@ def write_membrane_plan(
             "chain_pair_max_le_5": max(pair_counts[pair] for pair in all_chain_pairs) <= 5,
             "distance_constraint_enforced": (
                 geometry_mode == "periodic_3d_bulk"
-                or selector_distance_policy == "window"
+                or effective_selector_distance_policy == "window"
             ),
             "xy_pbc_endpoint_distance_in_window": (
                 True
                 if (
                     geometry_mode != "periodic_3d_bulk"
-                    and selector_distance_policy == "topology_only_experimental"
+                    and effective_selector_distance_policy
+                    == "topology_only_experimental"
                 )
                 else (
                     min(float(row["xy_pbc_endpoint_distance_A_plan"]) for row in links)
@@ -1675,13 +1755,22 @@ def write_membrane_plan(
             if bulk3d_audit is not None
             else (
                 "pinned_v5_topology_only_all_chain_pairs_experimental"
-                if selector_distance_policy == "topology_only_experimental"
+                if effective_selector_distance_policy
+                == "topology_only_experimental"
                 else "pinned_v5_metadata_driven_balanced_xy_only"
             )
             if pinned_v5_audit is not None
             else "deterministic_plan_fallback"
         ),
         "pinned_v5_selector_audit": pinned_v5_audit,
+        "selector_distance_policy_requested": selector_distance_policy,
+        "selector_distance_policy_effective": effective_selector_distance_policy,
+        "automatic_topology_fallback_used": bool(
+            pinned_v5_audit
+            and pinned_v5_audit.get("selector_resolution", {}).get(
+                "automatic_topology_fallback_used"
+            )
+        ),
         "bulk3d_selector_audit": bulk3d_audit,
         "plan_only_not_all_atom": True,
     }
@@ -1726,6 +1815,12 @@ def write_membrane_plan(
         ),
         "selector_reference": "bundled pinned v5 selector: xy PBC, no z-boundary links, balanced selector/candidate audit",
         "selector_distance_policy": selector_distance_policy,
+        "effective_selector_distance_policy": effective_selector_distance_policy,
+        "selector_solver_attempt_count": int(
+            (pinned_v5_audit or {})
+            .get("selector_resolution", {})
+            .get("solver_attempt_count", 1)
+        ),
         "crosslink_selection_report": str(package_dir / "crosslink_selection_report.csv"),
         "endpoint_plan": str(package_dir / "membrane_endpoint_plan.csv"),
         "balance_summary": str(package_dir / "crosslink_balance_summary.json"),

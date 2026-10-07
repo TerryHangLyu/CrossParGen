@@ -652,21 +652,59 @@ def _fresh_pre_em_validation(
             )
         ),
     }
-    accepted = bool(
-        _core_geometry_accepted(geometry)
+    parameter_complete = bool(
+        int(geometry.get("bond", {}).get("missing_param_count", -1)) == 0
+        and int(geometry.get("angle", {}).get("missing_params", -1)) == 0
+    )
+    runtime_safe = bool(
+        parameter_complete
         and wall.get("accepted")
         and counterions["accepted"]
         and connectivity.get("accepted")
         and box["accepted"]
     )
+    accepted = bool(_core_geometry_accepted(geometry) and runtime_safe)
+    runtime_safety_failures: list[str] = []
+    if not parameter_complete:
+        runtime_safety_failures.append("bonded_parameter_coverage")
+    if not wall.get("accepted"):
+        runtime_safety_failures.append("wall_clearance")
+    if not counterions["accepted"]:
+        runtime_safety_failures.append("counterion_composition")
+    if not connectivity.get("accepted"):
+        runtime_safety_failures.append("covalent_network_connectivity")
+    if not box["accepted"]:
+        runtime_safety_failures.append("fixed_z_box")
     return {
         "accepted": accepted,
+        "runtime_safe": runtime_safe,
+        "runtime_safety_failures": runtime_safety_failures,
+        "parameter_complete": parameter_complete,
         "geometry": geometry,
         "wall": wall,
         "counterions": counterions,
         "connectivity": connectivity,
         "box": box,
     }
+
+
+def _pre_em_runtime_safe(validation: dict[str, Any]) -> bool:
+    """Read the recovery safety gate, including pre-v3 in-memory validators."""
+
+    if "runtime_safe" in validation:
+        return bool(validation["runtime_safe"])
+    geometry = validation.get("geometry", {})
+    parameter_complete = bool(
+        int(geometry.get("bond", {}).get("missing_param_count", -1)) == 0
+        and int(geometry.get("angle", {}).get("missing_params", -1)) == 0
+    )
+    return bool(
+        parameter_complete
+        and validation.get("wall", {}).get("accepted")
+        and validation.get("counterions", {}).get("accepted")
+        and validation.get("connectivity", {}).get("accepted")
+        and validation.get("box", {}).get("accepted")
+    )
 
 
 def _push_piercing_bonds_outward(
@@ -1362,20 +1400,62 @@ def run_copolymer_cleanup(
         )
     )
     if needs_repair:
-        pre_em_gro, pre_em_qc, repair_attempts = _repair_to_pre_em_clean(
-            workdir,
-            repair_input,
-            repair_input_qc,
-            f"cleanup_repair_iteration_{next_checkpoint_iteration:03d}",
-            jobs,
-            ntomp,
-            lammps_command,
-            mpiexec_command,
-            pbc_dimensions,
-            target_box_height_nm,
-            lammps_ranks=lammps_ranks,
-        )
-        pre_em_resume["repair_started_from"] = repair_input
+        initial_repair_input = repair_input
+        if post_crosslink_local_first:
+            box_relax_input = repair_input
+            (
+                repair_input,
+                repair_input_qc,
+                box_relax_attempts,
+            ) = _repair_to_pre_em_clean(
+                workdir,
+                box_relax_input,
+                repair_input_qc,
+                f"cleanup_repair_iteration_{next_checkpoint_iteration:03d}_xy_box_relax",
+                jobs,
+                ntomp,
+                lammps_command,
+                mpiexec_command,
+                pbc_dimensions,
+                target_box_height_nm,
+                lammps_profile="xy_min",
+                lammps_run_steps=0,
+                lammps_ranks=lammps_ranks,
+                max_rounds=1,
+                parallel_dry2d_lammps=True,
+            )
+            repair_attempts.append(
+                {
+                    "kind": "dry2d_one_time_xy_box_relax_preconditioner",
+                    "input_gro": box_relax_input,
+                    "output_gro": repair_input,
+                    "qc": repair_input_qc,
+                    "attempts": box_relax_attempts,
+                    "maximum_rounds": 1,
+                    "fixed_z": True,
+                }
+            )
+        if not _core_geometry_accepted(repair_input_qc):
+            pre_em_gro, pre_em_qc, fixed_box_attempts = _repair_to_pre_em_clean(
+                workdir,
+                repair_input,
+                repair_input_qc,
+                f"cleanup_repair_iteration_{next_checkpoint_iteration:03d}",
+                jobs,
+                ntomp,
+                lammps_command,
+                mpiexec_command,
+                pbc_dimensions,
+                target_box_height_nm,
+                lammps_ranks=lammps_ranks,
+                max_rounds=(2 if post_crosslink_local_first else 8),
+                parallel_dry2d_lammps=post_crosslink_local_first,
+            )
+            repair_attempts.extend(fixed_box_attempts)
+        else:
+            pre_em_gro = repair_input
+            pre_em_qc = repair_input_qc
+        pre_em_resume["repair_started_from"] = initial_repair_input
     if pbc_dimensions == "xyz":
         box_restore_audit = {
             "changed": False,
@@ -1439,12 +1519,18 @@ def run_copolymer_cleanup(
     pre_em_audit = {
         "created_at": utc_timestamp(),
         "accepted": bool(full_pre_em_validation["accepted"]),
+        "runtime_safe": _pre_em_runtime_safe(full_pre_em_validation),
+        "runtime_safety_failures": full_pre_em_validation.get(
+            "runtime_safety_failures", []
+        ),
         "status": (
             "migrated_valid"
             if resume_candidate_source == "legacy_cleanup_loop_candidate"
             and full_pre_em_validation["accepted"]
             else "valid"
             if full_pre_em_validation["accepted"]
+            else "runtime_safe_pending_original_forcefield_em"
+            if _pre_em_runtime_safe(full_pre_em_validation)
             else "stale"
         ),
         "source": resume_candidate_source or "current_cleanup_execution",
@@ -1470,9 +1556,9 @@ def run_copolymer_cleanup(
         "checkpoint": checkpoint,
     }
     write_json(package_dir / "pre_em_geometry_repair_audit.json", pre_em_audit)
-    if not full_pre_em_validation["accepted"]:
+    if not _pre_em_runtime_safe(full_pre_em_validation):
         raise RuntimeError(
-            "pre_em_geometry_repair_failed_current_full_qc: inspect "
+            "pre_em_geometry_repair_failed_runtime_safety: inspect "
             f"{package_dir / 'pre_em_geometry_repair_audit.json'}"
         )
 
@@ -1611,11 +1697,12 @@ def run_copolymer_cleanup(
                 "accepted": accepted_attempt,
             }
         )
-        if (
-            accepted_attempt
-            or final_qc is None
-            or attempt >= effective_max_em_attempts
-        ):
+        if accepted_attempt or final_qc is None:
+            break
+        repair_after_em = bool(
+            attempt < effective_max_em_attempts or post_crosslink_local_first
+        )
+        if not repair_after_em:
             break
         current_gro, _repaired_qc, recovery = _repair_to_pre_em_clean(
             workdir,
@@ -1629,6 +1716,8 @@ def run_copolymer_cleanup(
             pbc_dimensions,
             target_box_height_nm,
             lammps_ranks=lammps_ranks,
+            max_rounds=(2 if post_crosslink_local_first else 8),
+            parallel_dry2d_lammps=post_crosslink_local_first,
         )
         if pbc_dimensions == "xyz" and attempt == 1:
             current_gro, _bulk_npt_qc, bulk_npt = (
@@ -1692,6 +1781,13 @@ def run_copolymer_cleanup(
         next_checkpoint_iteration += 1
         recovery.append({"geometry_repair_checkpoint": retry_checkpoint})
         repair_attempts.extend(recovery)
+        if not _pre_em_runtime_safe(retry_validation):
+            raise RuntimeError(
+                "post_gromacs_geometry_repair_failed_runtime_safety: inspect "
+                f"checkpoint {retry_checkpoint['checkpoint_id']} under {geometry_root}"
+            )
+        if attempt >= effective_max_em_attempts:
+            break
 
     if (
         not (_em_force_ok(final_em) and _core_geometry_accepted(final_qc))
@@ -1790,14 +1886,14 @@ def run_copolymer_cleanup(
             (
                 "fully periodic xyz cleanup without slab walls"
                 if pbc_dimensions == "xyz"
-                else "required InterMol make_dry profile: accelerator-audited LAMMPS soft, z walls, 1000 K xy-NPT 200 ps"
+                else "post-crosslink dry2d local-first cleanup with fixed z and z walls"
             ),
             "bond/angle/all-bonds-piercing hard QC plus audited local-improper deviations",
-            "conditional geometric repair",
-            "conditional InterMol-backed LAMMPS soft cleanup",
-            "guided recovery for residual diagnosed defects",
+            "one bounded xy box/relax preconditioner when the initial geometry is dirty",
+            "at most two fixed-box local repair and original-force-field EM attempts",
             "post-EM dry2d fallback in checkpointed 10000-step soft-NPT segments",
-            "original-force-field GROMACS EM and complete hard QC after every soft-NPT segment",
+            "repair every rejected original-force-field EM terminal before the next segment",
+            "complete hard QC after every original-force-field GROMACS EM",
             "unconstrained 3D GROMACS L-BFGS ordinary EM",
             "final bond/angle/all-bonds-piercing/force hard QC plus local-improper audit",
         ],

@@ -24,7 +24,7 @@ from .pe_aromatic_cleanup import (
 from .topology import audit_network_connectivity
 
 
-EXPERIMENT_POLICY_VERSION = "dry2d_guarded_soft_npt_segment_v2"
+EXPERIMENT_POLICY_VERSION = "dry2d_guarded_soft_npt_segment_v3"
 DEFAULT_SOFT_NPT_STEPS = 10_000
 
 
@@ -48,6 +48,13 @@ def _counterion_count(path: Path) -> int:
         1
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[2:-1]
         if line[5:10].strip().upper() == "CL"
+    )
+
+
+def _bonded_parameters_complete(qc: dict[str, Any]) -> bool:
+    return bool(
+        int(qc.get("bond", {}).get("missing_param_count", -1)) == 0
+        and int(qc.get("angle", {}).get("missing_params", -1)) == 0
     )
 
 
@@ -125,24 +132,41 @@ def run_dry2d_soft_npt_experiment(
         expected_component_count=1,
     )
     initial_counterions = _counterion_count(output_dir / "conf.gro")
-    initial_accepted = bool(
-        initial_qc.get("accepted_geometry")
+    initial_parameter_complete = _bonded_parameters_complete(initial_qc)
+    initial_fixed_z = abs(_box_height_nm(output_dir / "conf.gro") - target_height) <= 5.0e-5
+    initial_runtime_safe = bool(
+        initial_parameter_complete
+        and initial_fixed_z
         and initial_wall.get("accepted")
         and initial_connectivity.get("accepted")
         and initial_counterions == expected_counterion_count
     )
-    if not initial_accepted:
+    if not initial_runtime_safe:
+        runtime_failures: list[str] = []
+        if not initial_parameter_complete:
+            runtime_failures.append("bonded_parameter_coverage_failed")
+        if not initial_fixed_z:
+            runtime_failures.append("fixed_z_box_failed")
+        if not initial_wall.get("accepted"):
+            runtime_failures.append("wall_clearance_failed")
+        if not initial_connectivity.get("accepted"):
+            runtime_failures.append("network_connectivity_failed")
+        if initial_counterions != expected_counterion_count:
+            runtime_failures.append("counterion_count_mismatch")
         audit = {
             "created_at": utc_timestamp(),
             "policy_version": EXPERIMENT_POLICY_VERSION,
             "accepted": False,
             "blocked_before_soft_npt": True,
-            "blocker": "dry2d_soft_npt_requires_clean_complete_input",
+            "blocker": "dry2d_soft_npt_input_not_runtime_safe",
+            "runtime_safety_failures": runtime_failures,
             "soft_npt_executed": False,
             "gromacs_em_executed": False,
             "source_gro": str(source_gro),
             "source_topology": str(source_topology),
             "initial_geometry_qc": initial_qc,
+            "initial_bonded_parameters_complete": initial_parameter_complete,
+            "initial_fixed_z": initial_fixed_z,
             "initial_wall_qc": initial_wall,
             "initial_connectivity_qc": initial_connectivity,
             "initial_counterion_count": initial_counterions,
@@ -190,6 +214,7 @@ def run_dry2d_soft_npt_experiment(
             "nve_limit",
             5000,
             lammps_ranks=lammps_ranks,
+            max_rounds=2,
         )
         final_qc = _qc(output_dir, final_gro, "soft_npt_final", jobs)
 
@@ -208,6 +233,15 @@ def run_dry2d_soft_npt_experiment(
         expected_component_count=1,
     )
     final_counterions = _counterion_count(final_path)
+    final_parameter_complete = _bonded_parameters_complete(final_qc)
+    final_fixed_z = abs(_box_height_nm(final_path) - target_height) <= 5.0e-5
+    runtime_safe_terminal = bool(
+        final_parameter_complete
+        and final_fixed_z
+        and final_wall.get("accepted")
+        and final_connectivity.get("accepted")
+        and final_counterions == expected_counterion_count
+    )
     accepted = bool(
         final_qc.get("accepted_geometry")
         and final_wall.get("accepted")
@@ -218,6 +252,7 @@ def run_dry2d_soft_npt_experiment(
         "created_at": utc_timestamp(),
         "policy_version": EXPERIMENT_POLICY_VERSION,
         "accepted": accepted,
+        "runtime_safe_terminal": runtime_safe_terminal,
         "question": "Can bounded dry2d soft-NPT break a repeatable local-repair/EM cycle?",
         "soft_npt_executed": True,
         "gromacs_em_executed": False,
@@ -227,6 +262,7 @@ def run_dry2d_soft_npt_experiment(
         "requested_lammps_ranks": lammps_ranks,
         "serial_fallback_allowed_for_runtime_failure": True,
         "post_npt_local_repair_ranks": lammps_ranks,
+        "post_npt_maximum_local_repair_rounds": 2,
         "source_gro": str(source_gro),
         "source_gro_sha256": _sha256(source_gro),
         "source_topology": str(source_topology),
@@ -237,6 +273,8 @@ def run_dry2d_soft_npt_experiment(
         "gromacs_wall_contract": wall_contract,
         "fixed_z_input": fixed,
         "initial_geometry_qc": initial_qc,
+        "initial_bonded_parameters_complete": initial_parameter_complete,
+        "initial_fixed_z": initial_fixed_z,
         "initial_wall_qc": initial_wall,
         "initial_connectivity_qc": initial_connectivity,
         "initial_counterion_count": initial_counterions,
@@ -247,6 +285,8 @@ def run_dry2d_soft_npt_experiment(
         "final_gro": str(final_path),
         "final_gro_sha256": _sha256(final_path),
         "final_geometry_qc": final_qc,
+        "final_bonded_parameters_complete": final_parameter_complete,
+        "final_fixed_z": final_fixed_z,
         "final_wall_qc": final_wall,
         "final_connectivity_qc": final_connectivity,
         "final_counterion_count": final_counterions,

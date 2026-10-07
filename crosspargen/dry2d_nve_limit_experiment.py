@@ -18,7 +18,7 @@ from .pe_aromatic_cleanup import _qc, _repair_to_pre_em_clean
 from .topology import audit_network_connectivity
 
 
-EXPERIMENT_POLICY_VERSION = "dry2d_nve_limit_only_v1"
+EXPERIMENT_POLICY_VERSION = "dry2d_nve_limit_only_v3"
 
 
 def _sha256(path: Path) -> str:
@@ -36,6 +36,21 @@ def _box_height_nm(path: Path) -> float:
     return float(values[2])
 
 
+def _counterion_count(path: Path) -> int:
+    return sum(
+        1
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[2:-1]
+        if line[5:10].strip().upper() == "CL"
+    )
+
+
+def _bonded_parameters_complete(qc: dict[str, Any]) -> bool:
+    return bool(
+        int(qc.get("bond", {}).get("missing_param_count", -1)) == 0
+        and int(qc.get("angle", {}).get("missing_params", -1)) == 0
+    )
+
+
 def run_nve_limit_only_experiment(
     *,
     source_gro: Path,
@@ -48,6 +63,7 @@ def run_nve_limit_only_experiment(
     lammps_ranks: int = 1,
     expected_counterion_count: int = 240,
     target_box_height_nm: float | None = None,
+    parallel_lammps: bool = True,
 ) -> dict[str, Any]:
     """Run the existing local geometry-repair loop without soft-NPT or GROMACS EM."""
 
@@ -103,7 +119,17 @@ def run_nve_limit_only_experiment(
         expected_crosslinker_external_bonds=2,
         expected_component_count=1,
     )
-    if not input_wall["accepted"] or not input_connectivity["accepted"]:
+    initial_qc = _qc(output_dir, "conf.gro", "nve_limit_only_initial", jobs)
+    input_counterion_count = _counterion_count(output_dir / "conf.gro")
+    input_parameter_complete = _bonded_parameters_complete(initial_qc)
+    input_fixed_z = abs(_box_height_nm(output_dir / "conf.gro") - target_height) <= 5.0e-5
+    if not (
+        input_wall["accepted"]
+        and input_connectivity["accepted"]
+        and input_counterion_count == expected_counterion_count
+        and input_parameter_complete
+        and input_fixed_z
+    ):
         audit = {
             "created_at": utc_timestamp(),
             "policy_version": EXPERIMENT_POLICY_VERSION,
@@ -115,11 +141,14 @@ def run_nve_limit_only_experiment(
             "source_topology": str(source_topology),
             "input_wall_qc": input_wall,
             "input_connectivity_qc": input_connectivity,
+            "input_counterion_count": input_counterion_count,
+            "input_bonded_parameters_complete": input_parameter_complete,
+            "input_fixed_z": input_fixed_z,
+            "initial_geometry_qc": initial_qc,
         }
         write_json(summary_path, audit)
         return audit
 
-    initial_qc = _qc(output_dir, "conf.gro", "nve_limit_only_initial", jobs)
     final_gro, final_qc, attempts = _repair_to_pre_em_clean(
         output_dir,
         "conf.gro",
@@ -134,6 +163,8 @@ def run_nve_limit_only_experiment(
         "nve_limit",
         5000,
         lammps_ranks=lammps_ranks,
+        max_rounds=2,
+        parallel_dry2d_lammps=parallel_lammps,
     )
     lammps_attempts = [
         step["soft"]
@@ -152,6 +183,19 @@ def run_nve_limit_only_experiment(
             "The nve/limit-only experiment invoked forbidden LAMMPS profiles: "
             + ", ".join(unexpected_profiles)
         )
+    lammps_executions = [
+        attempt.get("lammps_execution", {}) for attempt in lammps_attempts
+    ]
+    actual_lammps_rank_counts = sorted(
+        {
+            int(execution["used_np"])
+            for execution in lammps_executions
+            if execution.get("used_np") is not None
+        }
+    )
+    serial_fallback_used = any(
+        bool(execution.get("serial_fallback")) for execution in lammps_executions
+    )
     final_path = output_dir / final_gro
     final_wall = audit_gro_wall_clearance(
         final_path,
@@ -166,29 +210,37 @@ def run_nve_limit_only_experiment(
         expected_crosslinker_external_bonds=2,
         expected_component_count=1,
     )
-    counterion_count = sum(
-        1
-        for line in final_path.read_text(encoding="utf-8", errors="replace").splitlines()[2:-1]
-        if line[5:10].strip().upper() == "CL"
-    )
-    accepted = bool(
-        final_qc.get("accepted_geometry")
+    counterion_count = _counterion_count(final_path)
+    final_box_height_nm = _box_height_nm(final_path)
+    fixed_z_preserved = abs(final_box_height_nm - target_height) <= 5.0e-5
+    final_parameter_complete = _bonded_parameters_complete(final_qc)
+    valid_next_soft_npt_terminal = bool(
+        final_parameter_complete
         and final_wall.get("accepted")
         and final_connectivity.get("accepted")
         and counterion_count == expected_counterion_count
+        and fixed_z_preserved
+    )
+    accepted = bool(
+        final_qc.get("accepted_geometry")
+        and valid_next_soft_npt_terminal
     )
     audit = {
         "created_at": utc_timestamp(),
         "policy_version": EXPERIMENT_POLICY_VERSION,
         "accepted": accepted,
+        "valid_next_soft_npt_terminal": valid_next_soft_npt_terminal,
         "question": "Can local repair reach full geometry QC without soft-NPT?",
         "soft_npt_executed": False,
         "gromacs_em_executed": False,
         "lammps_profile": "nve_limit",
         "lammps_run_steps_per_round": 5000,
+        "maximum_local_repair_rounds": 2,
         "requested_lammps_ranks": lammps_ranks,
-        "effective_lammps_ranks": 1,
-        "serial_due_to_current_dry2d_policy": True,
+        "parallel_lammps_requested": parallel_lammps,
+        "actual_lammps_rank_counts": actual_lammps_rank_counts,
+        "serial_fallback_allowed": parallel_lammps,
+        "serial_fallback_used": serial_fallback_used,
         "source_gro": str(source_gro),
         "source_gro_sha256": _sha256(source_gro),
         "source_topology": str(source_topology),
@@ -196,11 +248,17 @@ def run_nve_limit_only_experiment(
         "target_box_height_nm": target_height,
         "expected_counterion_count": expected_counterion_count,
         "observed_counterion_count": counterion_count,
+        "final_box_height_nm": final_box_height_nm,
+        "fixed_z_preserved": fixed_z_preserved,
+        "final_bonded_parameters_complete": final_parameter_complete,
         "topology_staging": topology_staging,
         "gromacs_wall_contract": wall_contract,
         "fixed_z_input": fixed,
         "input_wall_qc": input_wall,
         "input_connectivity_qc": input_connectivity,
+        "input_counterion_count": input_counterion_count,
+        "input_bonded_parameters_complete": input_parameter_complete,
+        "input_fixed_z": input_fixed_z,
         "initial_geometry_qc": initial_qc,
         "repair_rounds": attempts,
         "repair_audit_step_count": len(attempts),

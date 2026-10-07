@@ -199,13 +199,16 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_after_two_em_attempts(
         }
 
     repair_inputs: list[str] = []
+    repair_kwargs: list[dict] = []
 
     def fake_repair(_workdir, gro, *_args, **_kwargs):
         repair_inputs.append(gro)
-        (workdir / "repaired.gro").write_text(
-            "repaired\n0\n1 1 10\n", encoding="ascii"
+        repair_kwargs.append(_kwargs)
+        repaired_name = f"repaired_{len(repair_inputs)}.gro"
+        (workdir / repaired_name).write_text(
+            f"{repaired_name}\n0\n1 1 10\n", encoding="ascii"
         )
-        return "repaired.gro", clean, [{"kind": "local_repair"}]
+        return repaired_name, clean, [{"kind": "local_repair"}]
 
     recovery_calls: list[dict] = []
 
@@ -257,17 +260,109 @@ def test_post_crosslink_dry2d_uses_segmented_soft_npt_after_two_em_attempts(
     )
 
     assert result["accepted"] is True
-    assert lbfgs_inputs == ["conf.gro", "repaired.gro"]
-    assert repair_inputs == ["failed.gro"]
+    assert lbfgs_inputs == ["conf.gro", "repaired_1.gro"]
+    assert repair_inputs == ["failed.gro", "failed.gro"]
+    assert [row["max_rounds"] for row in repair_kwargs] == [2, 2]
+    assert [row["parallel_dry2d_lammps"] for row in repair_kwargs] == [True, True]
     assert len([row for row in result["em_attempts"] if isinstance(row["attempt"], int)]) == 2
     assert result["requested_max_em_attempts"] == 5
     assert result["effective_max_em_attempts"] == 2
     assert result["post_crosslink_local_em_attempt_limit"] == 2
     assert len(recovery_calls) == 1
-    assert recovery_calls[0]["source_gro"] == workdir / "repaired.gro"
+    assert recovery_calls[0]["source_gro"] == workdir / "repaired_2.gro"
     assert recovery_calls[0]["expected_counterion_count"] == 0
     assert result["segmented_soft_npt_recovery"]["accepted"] is True
     assert result["final_em_gro"] == "final_segmented_soft_npt_forcefield_em.gro"
+
+
+def test_post_crosslink_runtime_safe_residual_geometry_enters_gromacs_em(
+    monkeypatch, tmp_path: Path
+) -> None:
+    package = tmp_path / "cleanup_profile"
+    workdir = package / "workdir"
+    workdir.mkdir(parents=True)
+    (workdir / "conf.gro").write_text("dirty\n0\n1 1 10\n", encoding="ascii")
+    (workdir / "topol.top").write_text("[ system ]\ntest\n", encoding="ascii")
+    (package / "packing_audit.json").write_text(
+        '{"target_dir": "' + str(workdir) + '", "target_label": "post"}',
+        encoding="utf-8",
+    )
+    (package / "copolymer_topology_audit.json").write_text(
+        '{"success": true, "system": "TEST"}', encoding="utf-8"
+    )
+    dirty = {
+        "bond": {"missing_param_count": 0, "fail_count": 2},
+        "angle": {"missing_params": 0, "fail_count": 1},
+        "detect": {"piercing_count": 0},
+    }
+    clean = _clean_qc()
+    em_inputs: list[str] = []
+    repair_policies: list[tuple[str, int]] = []
+
+    monkeypatch.setattr(
+        cleanup,
+        "_run_formal_make_dry_precleanup",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("front-loaded soft-NPT must remain disabled")
+        ),
+    )
+    monkeypatch.setattr(cleanup, "_qc", lambda *_args, **_kwargs: dirty)
+
+    def fake_repair(*_args, **kwargs):
+        repair_policies.append(
+            (str(kwargs.get("lammps_profile", "nve_limit")), int(kwargs["max_rounds"]))
+        )
+        return "conf.gro", dirty, []
+
+    monkeypatch.setattr(cleanup, "_repair_to_pre_em_clean", fake_repair)
+    monkeypatch.setattr(
+        cleanup,
+        "_fresh_pre_em_validation",
+        lambda *_args, **_kwargs: {
+            "accepted": False,
+            "runtime_safe": True,
+            "runtime_safety_failures": [],
+            "parameter_complete": True,
+            "geometry": dirty,
+            "wall": {"accepted": True},
+            "counterions": {"accepted": True, "expected_count": 0},
+            "connectivity": {"accepted": True},
+            "box": {"accepted": True},
+        },
+    )
+
+    def fake_lbfgs(_workdir, gro, *_args, **_kwargs):
+        em_inputs.append(gro)
+        (workdir / "final.gro").write_text("final\n0\n1 1 10\n", encoding="ascii")
+        return "final.gro", {"lbfgs_ok": True, "maximum_force": 25.0}
+
+    monkeypatch.setattr(cleanup, "_run_lbfgs", fake_lbfgs)
+    monkeypatch.setattr(
+        cleanup,
+        "_qc",
+        lambda _workdir, gro, *_args, **_kwargs: dirty if gro == "conf.gro" else clean,
+    )
+    monkeypatch.setattr(
+        cleanup,
+        "_restore_box_floor",
+        lambda _workdir, gro, *_args, **_kwargs: (gro, {"changed": False}),
+    )
+
+    result = cleanup.run_copolymer_cleanup(
+        package,
+        request_gpu=False,
+        target_box_height_nm=10.0,
+        expected_counterion_count=0,
+        resume_stage_actions={"post_crosslink_lammps_cleanup": "skip"},
+    )
+
+    assert result["accepted"] is True
+    assert em_inputs == ["conf.gro"]
+    assert repair_policies == [("xy_min", 1), ("nve_limit", 2)]
+    audit = cleanup._read_json(package / "pre_em_geometry_repair_audit.json")
+    assert audit["accepted"] is False
+    assert audit["runtime_safe"] is True
+    assert audit["status"] == "runtime_safe_pending_original_forcefield_em"
 
 
 def test_post_crosslink_dry2d_runs_regular_local_repair_before_gromacs_em(
@@ -292,6 +387,7 @@ def test_post_crosslink_dry2d_runs_regular_local_repair_before_gromacs_em(
         "detect": {"piercing_count": 1},
     }
     order: list[str] = []
+    repair_policies: list[tuple[str, int]] = []
 
     monkeypatch.setattr(
         cleanup,
@@ -308,6 +404,9 @@ def test_post_crosslink_dry2d_runs_regular_local_repair_before_gromacs_em(
 
     def fake_repair(_workdir, gro, *_args, **_kwargs):
         order.append("local_repair")
+        repair_policies.append(
+            (str(_kwargs.get("lammps_profile", "nve_limit")), int(_kwargs["max_rounds"]))
+        )
         assert gro == "conf.gro"
         (workdir / "repaired.gro").write_text(
             "repaired\n0\n1 1 10\n", encoding="ascii"
@@ -352,6 +451,7 @@ def test_post_crosslink_dry2d_runs_regular_local_repair_before_gromacs_em(
 
     assert result["accepted"] is True
     assert order == ["local_repair", "gromacs_em"]
+    assert repair_policies == [("xy_min", 1)]
     assert result["formal_make_dry_precleanup"]["executed"] is False
     assert result["formal_make_dry_precleanup"]["reason"] == (
         "post_crosslink_local_repair_precedes_soft_npt"

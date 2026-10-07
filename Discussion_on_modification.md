@@ -15219,3 +15219,358 @@ provenance；旧 45000-edge plan 不允许被完整图实验静默复用。完�
 初始交联剂键，但完全忽略距离会同时引入大量空间上不相容的约束，系统级负担不能由当前有限修复循环
 可靠消除。生产默认 `window` 和 4.0 A 构建保护均保持不变；后续若要改善厚膜可行性，应研究经物理
 论证的放宽距离/可修复性约束，而不是无界地允许所有跨链端点对。
+
+用户询问本轮膜是否都已制好。需要明确区分“完成 selector/全原子构建”和“得到生产合格膜”：本轮
+15.0、17.5、20.0 nm 的完整 topology-only 候选图实验都能选满 120 条交联并生成全原子交联结构，
+但结构修复后分别仍有 4、110、181 条键未通过硬门槛。因此三者均未进入正式退火和最终均匀性 QC，
+不能称为已经制好的膜。历史受限候选池中的 17.5 nm 6.4996 A 个例只证明该量级的单个异常键可能被
+soft 势修复，也不等于完整 topology-only 厚膜已经通过生产验收。
+
+用户要求进一步检查 topology-only 完整图实验中 soft 势运行本身出了什么问题。日志核查表明三套
+LAMMPS 计算均正常结束，不存在引擎崩溃：`lammps_execution.success=true`，没有 Lost atoms、NaN、
+missing bond atoms、dangerous neighbor build 或非零返回码。以第 8 轮末端 CG 为例，15.0、17.5、
+20.0 nm 的最终最大力分量分别降到约 0.385、0.652、0.710 kcal mol^-1 A^-1，停止原因为 energy
+tolerance。soft 输入也符合预期：非键作用为 `pair_style soft`，键/角/二面角仍保留 harmonic/
+multi-harmonic，流程为 soft-CG、300 K `nve/limit 0.05` 5000 steps、第二次 soft-CG，并保留
+dry2d 双 WCA 墙和固定 z 盒高。
+
+真正的数值现象是进入受挫平台而非程序失败。15.0 nm 的后几轮仍在 2--4 条 bond failures 之间变化；
+17.5 nm 在约 112--120 条之间波动；20.0 nm 在约 179--187 条之间波动。最终 15.0 nm 的 4 条失败键
+中 2 条位于 XLK 内部；17.5 nm 的 110 条中 86 条位于 XLK 内部；20.0 nm 的 181 条中 161 条位于
+XLK 内部。典型残余 XLK C-C 键平衡长度为 1.529 A，实际约 1.90--1.94 A，超过 QC 的 0.25 A
+偏差硬阈值。低净力与长键并不矛盾：大量远距离端点约束使完整网络在固定 xy/z 盒形中形成互相抵消的
+键、角、二面角与非键力；CG 找到了 soft Hamiltonian 的局部低力点，但该点仍不满足逐键原力场几何
+门槛。
+
+本轮还暴露两个独立的流程/性能缺口。第一，`_repair_to_pre_em_clean()` 当前仅在 `pbc_dimensions=xyz`
+时使用传入的多 rank；dry2d 被明确写成 `lammps_np=1`，所以这三套局部 soft 轮次实际是串行运行，
+并非 MPI 失败后回退。它影响耗时，不解释最终几何失败。第二，segmented soft-NPT fallback 的位置晚于
+pre-EM clean 硬门槛：只有局部修复先通过、进入 GROMACS EM 后仍失败，代码才会调用分段 soft-NPT；
+若 8 轮局部 soft 后仍有长键，程序先抛出
+`pre_em_geometry_repair_failed_current_full_qc`，分段 soft-NPT 根本没有机会运行。三个完整图目录中都没有
+`segmented_soft_npt_recovery`，确认这不是 soft-NPT 运行失败，而是控制流未到达它。日志中的
+`Inconsistent image flags` 警告同时存在，但前置 bonded-image 审计显示 maximum MIC bond 小于约
+1.95 A、communication cutoff 为 10 A，且无 missing/Lost atoms，故不是本次主因。后续若修改代码，
+应让 dry2d 局部 soft 使用已验证的多 rank affinity，并允许“局部修复预算耗尽但仍未 pre-EM clean”的
+候选从最后事务检查点进入分段 soft-NPT，而不是提前终止；所有原有 QC 硬门槛仍必须保留。
+
+用户认为残余 XLK 键约 1.90--1.94 A 在几何上仍可能修复，并提出在 soft 优化时同步优化晶胞。复核
+LAMMPS 官方 `fix box/relax` 语义与仓库旧实现后确认该方向可以做隔离试验：仓库早期
+`lammps_soft_relax.py` 已有 `x 1.0 y 1.0 couple xy` 的正确基本形式，但当前 InterMol `nve_limit`
+路径没有接入。对 dry2d 不能使用会包含 z 的 `iso`，也不应使用代表剪切倾角的 `xy` 关键字；应保持
+`boundary p p f` 和双 z 墙，只耦合调整周期 x/y 盒长。由于 soft pair 压力是临时清理 Hamiltonian 的
+压力而非生产物理压力，晶胞变化必须有界，结果仍须经过固定盒 soft-CG、原 LigParGen-full + RESP
+GROMACS EM 和完整 QC。
+
+为避免先改生产流程，已给 15.0、17.5 和 20.0 nm 第 8 轮 soft 终态分别增加隔离的
+`xy_box_relax_probe.input`。它们从既有 `soft_min.lammps-data` 开始，先固定盒 CG，再执行 1 atm、
+`couple xy`、`vmax=1e-4`、最多 200 次迭代的等比例 xy 晶胞松弛（理论单段线性变化上限约 2%），
+随后解除 `fix box/relax` 并在新晶胞下做固定盒 CG。输入使用独立输出名，不覆盖原修复结果，并打印
+初末 Lx/Ly/Lz 与面积比；z 高度、非周期边界和 WCA 墙保持不变。
+
+三份输入随后使用 `xpoly-lammps` 中的 LAMMPS 22 Jul 2025 Update 5 做了真实串行验证。验证中先发现
+LAMMPS `write_data` 在当前 hybrid bonded styles 下没有把 Bond/Angle/Dihedral Coeffs 完整写入
+`soft_min.lammps-data`，因此最终输入不再把该文件误当成自包含 restart。修正后的输入先读取原始
+InterMol `.lmp` 以恢复全部参数，再用 `read_dump` 从第 8 轮 `soft_min.lammpstrj` 的终帧替换坐标与
+盒子；三套均可正常完成，无 Lost atoms、NaN、missing bond atoms 或 dangerous builds。
+
+15.0 nm 的 Lx/Ly 从 52.737 A 变为 53.294885 A，面积比 1.021269；fresh QC 仍为 bond fail=4、
+angle fail=0、piercing=0，最大键偏差 0.31328 A。17.5 nm 从 50.093 A 变为 50.814339 A，面积比
+1.029007；bond fail 从 110 降至 99，angle/piercing 仍为 0，最大键偏差 0.38383 A。20.0 nm 从
+45.895 A 变为 46.638499 A，面积比 1.032662；bond fail 从 181 降至 154，angle/piercing 仍为 0，
+最大键偏差 0.38772 A。三者 z 分别严格保持 150/175/200 A。该对照证明受控 xy 晶胞优化能够释放
+一部分整体应力，但单个保守 box/relax 段不能替代局部修复、soft-NPT 后备或原力场 GROMACS EM，
+也不能据此放宽 bond hard gate。
+
+## 2026-10-05：晶胞松弛后回到固定晶胞局部修复
+
+用户询问：`fix box/relax` 仅减少而未清除全部 bond fail 后，是否可以继续使用原来不优化晶胞的修复流程。结论是可以，而且应当将晶胞松弛定位为一次性的全局预处理，而不是每轮局部修复都继续放大盒子。
+
+建议顺序为：先对 x/y 做一次受限的 `box/relax`（z 和非周期墙间距保持不变），随后冻结新的 x/y/z 盒子；对该终态重新执行完整 bond、angle、piercing、wall、连通性 QC，并按失败键定位做 guided bond recovery、bonded-image repair 或必要的 push-ring/fragment 修复；之后在固定晶胞下执行 soft CG minimize、300 K `nve/limit 0.05` 5000 步、再次 soft CG minimize，再运行完整 QC。局部硬门槛通过后，必须用 LigParGen+RESP 原力场进行 GROMACS EM 和最终 QC。按照此前讨论，`局部修复 -> GROMACS EM` 最多尝试两轮；仍不能通过时，再进入每段 10000 步、每段后检查的 soft-NPT 后备流程，而不是反复使用 `box/relax` 掩盖长键。
+
+本次探针结果支持这种分工：15 nm 的晶胞松弛前后均剩 4 个 bond fail，适合直接做固定晶胞定向修复；17.5 nm 从 110 降到 99，20 nm 从 181 降到 154，说明晶胞松弛释放了部分全局面内应力，但大量残余缺陷仍需局部修复，若两轮后明显停滞，则应进入分段 soft-NPT 或判定该交联拓扑不可修复。所有路径继续保持 bond hard gate，不因键长接近 1.90--1.94 A 而降低验收标准。
+
+## 2026-10-05：所有 LAMMPS 最小化阶段均启用 box/relax 的对照实验
+
+用户提出是否可以让所有 LAMMPS 优化过程都使用 `box/relax`。需要先区分：`fix box/relax` 只对 `minimize` 有效，不能在 `nve/limit` 时间积分阶段保持激活。因此隔离探针采用 `x/y box-relax CG -> 固定当时晶胞的 300 K nve/limit 0.05（5000 步）-> x/y box-relax CG`，z 维度和两面墙保持固定；两次 CG 均使用 `couple xy`、`vmax=1e-5`，不修改生产实现。
+
+实际结果如下：15 nm 的 x/y 从 52.737 A 增至 54.1216 A，面积增加 5.32%，bond fail 从一次性晶胞松弛方案的 4 降至 2；17.5 nm 从 50.093 A 增至 52.5035 A，面积增加 9.86%，bond fail 从 99 反而升至 115；20 nm 从 45.895 A 增至 48.3464 A，面积增加 10.97%，bond fail 从 154 略升至 156。三套 z 均严格保持 150/175/200 A，angle fail 和 piercing 均为 0，LAMMPS 无 lost atoms、NaN 或 dangerous builds。
+
+因此，反复允许晶胞随 soft 势最小化膨胀不能替代定向局部修复：它对 15 nm 的少量残余键有帮助，却使 17.5 nm 明显回退，并以较大的面积膨胀换取不稳定的键质量变化。后续应冻结一次晶胞松弛得到的盒子，恢复原固定晶胞流程，针对失败键执行 guided/local bonded repair，再做 soft CG、固定盒 `nve/limit`、soft CG 和完整 QC；最终仍由 LigParGen+RESP 原力场 GROMACS EM 验收。全程 box/relax 探针仅保留为实验对照，不进入默认生产路径。
+
+补充澄清：上述对照实验没有运行 soft-NPT。实际执行的是 `box/relax` 可变 x/y 晶胞的 CG 最小化、固定晶胞的 300 K `nve/limit` 5000 步、以及第二次 `box/relax` CG 最小化。`fix box/relax` 属于能量最小化时的晶胞自由度优化，不是具有温度和时间演化的 NPT 动力学；分段 soft-NPT 仍保留为固定晶胞局部修复和原力场 EM 不能消除缺陷时的后备阶段，目前尚未运行。
+
+## 2026-10-05：面向不同膜厚的统一结构修复状态机
+
+用户希望找到不依赖具体膜厚、对不同厚度 dry2d 体系均可使用的流程。统一性应建立在相同的阶段顺序、判据和退出条件上，而不是要求每个体系无条件运行相同数量的动力学步。建议所有厚度采用同一状态机：先做完整初始 QC；最多两轮固定晶胞的定向局部修复（guided bond / bonded image / 必要时 push-ring）与 `soft CG -> 300 K nve/limit 0.05 5000 steps -> soft CG`；达到 pre-EM 硬门槛后运行 LigParGen+RESP 原力场 GROMACS EM 并重新 QC；若固定晶胞阶段不能通过，进入 x/y 可变、z 固定且保留双墙的 soft-NPT，每次仅运行 10000 步，每段结束后固定晶胞最小化和完整 QC，累计最多 100000 步；一旦通过即停止 soft-NPT 并进入原力场 EM。若达到累计上限仍不通过，则明确判为当前交联拓扑不可修复，而不是继续无限膨胀盒子或放宽硬门槛。
+
+该设计对 5--20 nm 等不同厚度使用完全相同的控制逻辑：薄膜可能在固定晶胞局部阶段结束，较厚且具有长程交联应力的体系可能自动进入若干 soft-NPT 分段。`box/relax` 因对不同厚度表现不一致，不作为默认生产阶段；可以保留为有面积变化上限的诊断性预处理。所有分支最终都必须通过相同的 bond、angle、piercing、wall、单一共价连通、盒高和原力场 GROMACS EM 后验 QC。
+
+用户进一步确认：目标正是“所有厚度使用同一套状态机和硬门槛，而不是无条件执行完全相同的计算步数”。后续实现不得以膜厚数值选择不同算法、参数模板或捷径；膜厚只作为结构与盒子的物理输入。状态迁移只能由 bond、angle、piercing、wall clearance、共价连通性、盒高保持和原力场 GROMACS EM 结果触发，并在审计中记录触发条件、当前轮次、累计 soft-NPT 步数及退出原因。
+
+## 2026-10-05：一次 box/relax 后接两轮固定晶胞局部修复的实测
+
+按照用户提出的“先允许模拟盒子优化，再进行原局部修复”顺序，使用15、17.5、20 nm三个困难样本的一次性 x/y `box/relax` 终态作为输入，执行现有定向局部修复、固定盒 soft CG、300 K `nve/limit 0.05` 5000步、固定盒 soft CG。旧修复器内部仍配置最多8轮；本次为符合新状态机，在第二轮完整输出形成后主动停止，没有让其继续第三至第八轮。
+
+结果如下：15 nm 从 box-relax 后4个bond fail降至第一轮3个、第二轮3个；17.5 nm从99降至第一轮92，第二轮回退到97，因此最佳检查点为第一轮；20 nm从154降至第一轮149，第二轮回退到150，因此最佳检查点同样为第一轮。对三个最佳检查点补做完整 CrossParGen QC 后，angle fail、piercing、planarity failure、wall violation均为0，共价网络均保持单一连通；唯一未通过项仍是bond fail，分别为3、92、149。所有键的最大实际长度分别为约1.804、1.915、1.892 A，没有大于2.0 A的通信危险长键。由于pre-EM bond硬门槛未通过，本次没有启动原力场GROMACS EM。
+
+该试验说明流程前半段可作为统一状态机的一部分，但不足以覆盖不同厚度：固定盒第二轮已出现停滞或回退，继续到旧上限8轮没有依据。按照统一流程，下一状态应为分段soft-NPT。当前实现存在衔接矛盾：`dry2d_soft_npt_experiment` 要求输入已经 `accepted_geometry=true`，即bond fail必须为0；而分段soft-NPT的用途正是处理两轮局部修复后仍残留、但幅度受控且LAMMPS运行安全的bond偏差。后续应明确分离“soft-NPT运行安全入口门槛”和“最终科学接受硬门槛”：入口仍必须要求参数完整、无穿环、墙距合格、单一连通、角度/平面性合格、counterion正确，并对最大实际键长和最大参数偏差设置保守上限；soft-NPT及后续局部修复和原力场EM之后，最终验收仍严格要求bond fail=0，不得降低科学门槛。
+
+## 2026-10-06：恢复原 soft-NPT 入口语义并完成三个厚膜隔离测试
+
+用户纠正了上一段建议：原流程并不要求 soft-NPT 输入先达到 `bond fail=0`，也不应为本轮恢复另设
+0.70--2.00 A 等新的键长入口区间。对历史提交追踪后确认，要求 `accepted_geometry=true` 的 dry2d
+soft-NPT 入口是在后续 guarded experiment 中新增的，并非原始清理流程的既有判断标准。隔离实现因此恢复为：
+上游 topology、wall、共价网络连通和 counterion 组成必须有效，但残余 bond failure 只记录，不阻断
+soft-NPT 或原力场 GROMACS EM。最终科学接受仍严格要求原力场 EM 后 bond/angle/piercing 均为零，
+wall、单一连通、counterion 和固定 z 盒高全部通过。
+
+经再次对齐，隔离状态机为：一次受限 x/y box/relax 预处理；最多两轮固定盒局部 soft 修复；对最佳
+候选实际运行 LigParGen-full + RESP 原力场 GROMACS EM；若 EM 后完整 QC 通过则采用其终态，否则从
+EM 前候选进入每段 10000 steps 的 soft-NPT。每段之后最多两轮固定盒局部修复，再运行 GPU GROMACS
+EM 和完整 QC；通过即停止，累计上限 100000 steps。失败的 GROMACS EM 输出不作为下一 soft-NPT
+段输入，下一段从该段经局部修复后的 soft terminal 继续。所有运行位于独立实验目录，没有覆盖生产
+结构；本轮代码和结果暂不提交、不推送。
+
+首先直接检验两轮局部修复后的最佳候选。15、17.5、20 nm 的输入分别有 3、92、149 个 bond
+failure，但 angle/piercing 均为零，wall、连通性和 240 个 Cl- 均合格。三套均成功通过 grompp 并
+实际使用 `-ntmpi 1 -ntomp 8 -nb gpu -pme cpu -bonded cpu -gpu_id 0` 运行原力场 EM，证明残余
+bond failure 不应在入口处被硬拦截。EM 后三者仍未通过：15 nm 为 bond/angle/piercing=30/0/2，
+17.5 nm 为 329/4/0，20 nm 为 211/12/1，故三者均按状态机进入 soft-NPT，而不是采用这些失败的
+EM 终态。
+
+分段 soft-NPT 的最终结果为：20 nm 在第一段 10000 steps 后通过，原力场 EM 的 Fmax=493.21869，
+最终 bond/angle/piercing=0/0/0，wall、单一连通、240 个 Cl- 均通过，盒子为
+6.52704 x 6.52704 x 20.00000 nm；17.5 nm 在第二段通过，累计 20000 steps，Fmax=454.24527，
+最终 0/0/0，盒子为 7.16105 x 7.16105 x 17.50000 nm。15 nm 跑满 10 段、累计 100000 steps
+后仍未通过，因此按上限 fail closed；最后一段 Fmax=413.77176，angle/piercing=0/0，wall、连通和
+counterion 均通过，只剩 1 个 bond failure。该残余键为 atom 13853--13861、B03:C566--N04:C519，
+平衡长 1.529 A、实际 1.79145 A、偏差 0.26245 A，刚刚超过 0.25 A 硬阈值。15 nm 的每段 soft
+terminal 都能达到 0/0/0，但原力场 EM 后残余 bond failure 从 3 降至 2，再降至 1，并在后五段稳定
+为 1；这说明失败点是同一原力场残余键，而不是 LAMMPS 崩溃、穿环、墙面、连通性或 checkpoint
+故障。该结果不得通过手工修改审计或放宽硬门槛伪造为成功。
+
+## 2026-10-07：失败的原力场 EM 输出必须先修复，再进入下一段 soft-NPT
+
+用户指出上一版隔离状态机仍有一个关键生命周期错误：每段 soft-NPT 后虽然会执行原
+LigParGen-full + RESP GROMACS EM 和完整 QC，但 EM 后出现的新 bond、angle 或 piercing 异常被
+直接丢弃；下一段 soft-NPT 仍从 EM 之前的 soft terminal 开始。这会让下一段看不到原力场已经暴露的
+局部异常，也解释了 15 nm 案例为何同一条残余键可能长期停滞。
+
+修正后的隔离状态机为：`10000-step soft-NPT -> 最多两轮固定盒局部修复 -> 原力场 GROMACS EM
+-> 完整 QC`。若 EM 通过全部硬门槛，则采用 EM 终态并退出；若 EM 产生了可读取但几何不合格的
+终态，则以该 EM 输出为输入，再执行最多两轮定向局部修复。只有修复结果仍满足双墙安全、共价网络
+单一连通、Cl- 数量正确和固定 z 盒高，才登记为下一段 soft-NPT 的输入；任一运行安全条件失败都硬
+停止。GROMACS 没有产生可验证终态时同样停止，不能用增加 soft-NPT 段数掩盖引擎错误。
+
+审计中将原始 `segment_terminal_gro` 与新的 `next_segment_source_gro` 分开：前者仅代表本段
+soft-NPT/局部修复终态，后者必须明确标记为 `post_forcefield_em_locally_repaired`。checkpoint 复用
+同时验证后者的路径、SHA256 和运行安全状态。该修改目前仅用于隔离实验，未改变生产 CLI、bundle 或
+默认工作流，也尚未提交或推送；应先在此前未通过的 15 nm 体系上真实验证效果。
+
+隔离实测启动后，用户要求局部 LAMMPS 也优先利用多核。前五段已经按旧 dry2d 单 rank 局部修复完成，
+并形成完整 checkpoint；第六段开始前安全中断。随后只给隔离 `nve_limit_only` 路径增加显式的
+`parallel_dry2d_lammps` 接口，使其优先使用请求的 MPI rank 和统一 rank-affinity wrapper，并允许在
+MPI 已正确绑定但 LAMMPS 因几何/域分解运行失败时回退串行。affinity 审计失败、资源越界等错误仍不
+允许以串行回退掩盖。生产调用不传该开关，因此本轮没有改变正式 dry2d 默认行为；恢复时从已完成的
+第五段继续，第六段未完成目录由事务恢复器归档后重做。
+
+15 nm 真实隔离验证最终成功。前五段使用旧单 rank 局部修复形成完整 checkpoint；切换多 rank 后，
+恢复器复用这五段，仅归档并重做中断的第六段。第六段 post-EM 局部修复实际使用 8 MPI ranks，affinity
+审计观察到 8 个不同物理核心（CPU 0、2、4、6、8、10、12、14），无串行回退。原流程在 100000
+steps 后仍残留 1 个原力场 bond failure；新反馈流程在第 7 段、累计 70000 steps 时通过原力场 EM，
+证明“修复失败 EM 输出后再反馈给下一段”能够摆脱原来的停滞。
+
+最终 LigParGen-full + RESP GROMACS EM 的 Fmax 为 488.5434 kJ mol^-1 nm^-1，EM 后
+bond/angle/piercing=0/0/0。最终盒子为 7.03716 x 7.03716 x 15.00000 nm；共价网络为单一连通分量，
+120 个 XLK 均有两个外部共价键，240 个 Cl- 完整；Cl- 和共价网络最小墙距分别为 0.891 和
+1.992 nm，wall audit 全部通过。最终结构 SHA256 为
+`9c538ddd69f23752ed58fe42038ca0c5319bcf76ea86bc555183aa3ee1859887`。本结果仍属于隔离实验：代码
+未提交、未推送，生产入口与 bundle 尚未切换到该状态机。
+
+针对状态转换、checkpoint 复用、失败修复安全门槛、显式多 rank opt-in、默认单 rank 兼容、bulk3d
+边界及 cleanup fallback 的测试结果为 46 passed、1 skipped；`compileall` 和 `git diff --check` 通过。
+用户同时询问正式成品位置。四套 80 条交联剂膜的 completion audit 均为 accepted=true；最终低能结构
+位于 `Different_Degree_of_Crosslinking/{091,181,271,361}/80/run/package/annealing_energy_search/
+best_observed_minimum.gro`，配套拓扑、wall/posre include 和体系专属 LigParGen-full 力场位于相同体系的
+`run/package/formal_annealing/`。厚度系列中 5.0、7.5、10.0 和 12.5 nm 也已正式完成；15、17.5、
+20 nm 仍不得与正式成品混淆，其中本轮 15 nm 只是成功通过结构修复/原力场 EM 的隔离产物。
+
+用户据此确认该方案看来能够处理 15 nm 膜遇到的问题。当前证据支持这一判断，但结论范围应限定为本次
+120 条交联剂的具体隔离构型：新反馈循环把旧流程在 100000 soft-NPT steps 后仍残留的原力场异常键
+消除，并在 70000 steps 时通过全部硬门槛。它证明状态机设计有效，不等于已经证明所有随机种子、所有
+15 nm 构型或其他膜厚都必然成功；生产化前仍应保持相同硬门槛和失败上限，并补充跨样本回归。
+
+用户进一步询问是否因此所有厚度的膜都已经制备完成。需要继续严格区分结构修复隔离实验与正式膜
+成品：当前 completion audit 正式 accepted 的厚度为 5.0、7.5、10.0 和 12.5 nm。15 nm 仅完成本轮
+隔离结构修复和原力场 EM 验收，尚未执行正式退火、退火后结构 QC、均匀性 QC 和最终 completion
+acceptance；17.5 和 20 nm 同样只有此前隔离修复/EM 证据，尚未形成正式生产成品。因此目前不能称为
+所有厚度均已制备完成。
+
+## 2026-10-08：15、17.5 和 20 nm 修复终态的隔离正式退火与后验 QC
+
+用户要求在本机继续运行三个厚膜已完成结构修复后的阶段，并明确采用隔离运行。为避免把实验桥接
+逻辑混入生产 CLI，本次在 `experiments/topology_only_selector/formal_followup_isolated_v1/` 下建立
+独立 package。隔离运行器在启动计算前验证各自的 `segmented_soft_npt_recovery_audit.json` 已接受、
+最终 GRO 的实际 SHA256 与审计一致、bond/angle/piercing 均为零；随后复制对应的 181 LigParGen-full
++ RESP 力场和 selector 交联摘要，写入带来源路径和哈希的 `isolated_formal_followup_contract.json`
+及 `final_qc.json` 桥接审计，再调用 CrossParGen 现有正式 post-crosslink annealing 实现。原修复
+实验目录保持只读，所有新轨迹、checkpoint、拓扑和 QC 均写入隔离 package。
+
+三套体系均使用同一参数：1 个 thread-MPI rank、8 个 OpenMP 线程，GROMACS 正式动力学采用 GPU 的
+nonbonded、PME 和 bonded 路径，执行完整 11 ns 温度程序；随后执行原力场 post-EM、bond/angle/
+piercing、双墙与膜几何检查，以及包内 uniformity QC。结果全部接受：15 nm 的 post-EM Fmax 为
+492.12848 kJ mol^-1 nm^-1、均匀性 score 为 7.80061；17.5 nm 分别为 487.30246 和 8.07800；
+20 nm 分别为 485.77646 和 7.99801。三套最终 bond/angle/piercing 均为 0/0/0，formal annealing
+和 post-annealing QC 均 `accepted=true`，最终 z 盒高严格为 15.0、17.5、20.0 nm。
+
+20 nm 在约 5.29 ns 时遇到 Codex 会话服务器重启。GROMACS 进程停止，但 checkpoint 完整；同一
+隔离命令从约 5292.1 ps 接续到 5519.3 ps，而非从 0 ps 重算，随后完成 11 ns。恢复时还暴露出隔离
+运行器的幂等性缺口：首次复制的只读力场不能被第二次 `copytree` 覆盖。运行器已改为目标存在时逐文件
+比较清单和 SHA256，完全一致则复用、不一致则硬失败。完成后再次执行 20 nm 同一命令仅用约 0.8 秒
+返回，`resume_status=valid` 且 formal/post-QC 均标记复用，没有启动新的 mdrun。
+
+最终结构、拓扑、力场、均匀性 TSV 和全部哈希汇总在
+`experiments/topology_only_selector/formal_followup_isolated_v1/isolated_formal_followup_summary.json`。
+本次隔离任务完成了正式 11 ns、post-EM 和后验结构/均匀性 QC，但没有执行 adaptive energy search；
+因此这些结果已经是通过正式退火硬门槛的隔离成品，仍不应把它们的实验 package 冒充为原生产
+run-dir 的 completion audit，也没有改动或推送生产工作流代码。
+
+用户据此确认各个高度的膜模型看来都已经做好。按科学结果可以确认：5.0、7.5、10.0、12.5 nm
+来自原生产流程的 accepted 成品；15.0、17.5、20.0 nm 已在隔离 package 中完成结构修复、原力场
+EM、正式 11 ns 退火、post-EM、完整结构硬 QC 和均匀性 QC，因而也已有可用于后续研究的结构、拓扑
+和力场组合。管理状态仍需区分：后三套没有执行 adaptive energy search，也没有把隔离结果回写成原
+生产 run-dir 的 completion audit。若后续研究只需要正式退火并通过硬 QC 的膜模型，当前 5--20 nm
+全系列已经齐备；若要求与启用 adaptive energy search 的完整生产命令完全同级，则后三套还差该阶段。
+
+用户随后要求列出全系列的结构、拓扑和力场位置。逐项复核后，5.0、7.5、10.0、12.5 nm 的
+`dry2d_completion_audit.json` 与 adaptive-search post-QC 均 accepted；推荐使用各自
+`Sensitivity_Analysis_of_Thickness/<height>/run/package/annealing_energy_search/
+best_observed_final_qc/` 中的 `best_observed_minimum_xy_wrapped.gro`、`topol.top` 和
+`PYRIDINE_181_LIGPARGEN_FULL.ff/`，这三者是同一自包含 topology bundle。15.0、17.5、20.0 nm
+的隔离 post-QC 均 accepted；推荐使用仓库内
+`experiments/topology_only_selector/formal_followup_isolated_v1/<height>/package/formal_annealing/`
+中的 `formal_post_em_xy_wrapped.gro`、`topol.top` 和同名 `.ff/`。所有 21 个目标文件或目录均已在
+当前文件系统中确认存在；不得把较早阶段的 GRO 与其他目录的拓扑混配。
+
+用户询问本窗口是否也曾制备 system091、181、271、361 的三维体相交联干膜模型。重新核对共享盘
+真实审计后确认，不只是准备了可用于 bulk3d 的化学包：四套
+`bulk3d_20chains_dp150_xlinks240_box30p654nm/package/bulk3d_completion_audit.json` 均为
+`accepted=true`，`geometry_mode=periodic_3d_bulk`、`pbc_dimensions=xyz`、20 条链、DP150、240 条
+交联剂，且 `remaining_required_gates=[]`。四套 accepted 终态均位于各自 package 的
+`formal_bulk3d_annealing/formal_post_em.gro`，配套拓扑为同目录 `topol.top`。因此应明确回答：这些
+四组三维体相交联模型确实是在本项目历史中完成并验收过的正式产物，而不是仅有输入或中间结构。
+
+用户进一步确认这些三维模型是否由集成在 CrossParGen 内的三维构建模块生成。代码核对结果为是：
+公开入口是 `crosspargen bulk3d-build`，`cmd_bulk3d_build()` 将共享构建入口切换为
+`geometry_mode=periodic_3d_bulk` 后执行；专用的空间交联选择和三维均匀性验收分别位于
+`crosspargen/bulk3d_selector.py` 与 `crosspargen/bulk3d_qc.py`，全周期装箱、拓扑、cleanup、正式
+bulk3d 退火和 completion audit 则由 `crosspargen/dry2d_integrated.py` 中按 geometry mode 分支的
+统一工作流编排。它不是仓库外脚本，也不是把二维墙模型直接套到三维：bulk3d 使用 xyz 全周期边界、
+显式三维盒长且不注入 dry2d 墙类型。更准确的名称是“三维交联体相模型”，而非有上下表面的三维膜。
+
+## 2026-10-08：确认隔离测试所得的最新交联后异常结构修复状态机
+
+用户要求重新概括隔离测试中形成的最新流程。当前设计先对交联全原子结构、拓扑和 counterion 做墙面、
+连通性、原子数及运行安全预检；隔离实验可先执行一次仅放松 xy、固定 z 盒高并保留双墙的受限
+`box/relax` 预处理。随后最多进行两轮固定盒局部修复：完整识别 bond、angle 和 piercing 问题，按问题
+执行 guided bond recovery、bonded-image 修复及定向 push-ring/fragment 几何操作，再依次运行
+LAMMPS soft CG、300 K `nve/limit 0.05` 5000 steps、第二次 soft CG，并重新执行完整几何 QC。
+
+局部修复后必须用 LigParGen-full + RESP 原力场执行 GROMACS EM；只有原力场 EM 终态同时满足 Fmax、
+bond、angle、piercing、双墙、counterion、固定 z 盒高、交联连接和单一共价网络等全部硬门槛，结构才
+被接受。若两轮局部修复与原力场 EM 仍不能通过，则进入每段 10000 steps 的 soft-NPT；soft-NPT 只
+允许 xy 响应，z 盒高固定并保留墙。每段后再次执行局部修复、原力场 EM 和完整 QC，通过即退出，最多
+10 段、累计 100000 steps，达到上限仍失败则 fail closed。
+
+最新且关键的反馈规则是：如果 soft-NPT 后的原力场 GROMACS EM 能生成可读输出，但该输出出现新的长键、
+角度或穿环问题，不能丢弃该 EM 终态并直接从 EM 前结构开始下一段；应先对这个 EM 输出执行局部修复。
+修复后若墙面、拓扑、counterion、连通性和固定 z 等运行安全条件仍成立，就把它作为下一段 soft-NPT 的
+输入。soft-NPT 的入口不要求已经达到 `bond fail=0`，否则它无法承担恢复异常共价几何的职责；但入口
+必须满足不会导致引擎失控的运行安全约束，最终接受条件仍不放宽。
+
+循环按段写入原子化 checkpoint 和审计，完整段可复用，半完成段不得冒充成功。隔离验证中，15 nm 体系
+采用该 EM 输出反馈机制后在第 7 段、累计 70000 soft-NPT steps 通过原力场 EM，Fmax 为 488.5434
+kJ mol^-1 nm^-1，bond/angle/piercing 为 0/0/0；17.5 nm 和 20 nm 分别在累计 20000 和 10000 steps
+通过。该结果目前属于隔离实验实现和验证结论，尚未宣称已经替换 CrossParGen 生产 CLI/bundle 的默认
+修复流程。
+
+用户追问原先 15、17.5 和 20 nm 无法选出 accepted 交联方案，而当前是否已经可以，以及最关键原因。
+结论是三套隔离 topology-only 完整图实验现在均能选满 120 对并通过 selector 的全部拓扑硬约束；随后
+也都完成了结构修复、原力场 EM、正式 11 ns 退火和后验 QC。但原生产 selector 的准确失败含义不是
+“完全没有交联对”，而是经过 10--50 A 距离过滤后的候选图中不存在同时满足 120 条交联、端点唯一性、
+逐链/branch 配额、序列间隔、最大未交联区段、链对覆盖、伙伴数和链对上限的联合解。15 nm 曾有
+120/120 的不合格草案，17.5 和 20 nm 最佳分别只有 119/120 和 118/120。
+
+能够选出的最关键变化是隔离实验取消了 10--50 A 作为候选资格门槛，并固定使用包含 648000 条边的
+完整跨链端点图（`candidate_pool=0`、`selector_candidate_graph=complete_crosschain`、
+`distance_weight=0.0`）。厚膜中 z 非周期且链在 z 上分层，旧距离窗会删除若干关键链对并耗尽拓扑
+组合余量；完整图恢复这些边后，确定性的分解 MILP 才能构造并验证满足全部拓扑硬约束的 120 对方案。
+实际方案仍有大量边落在旧窗之外：15、17.5、20 nm 分别为 68、73、57 对，说明成功不是随机 seed
+碰巧改善，也不是增加局部搜索迭代，而是候选图的可行域发生了实质变化。
+
+还需区分 selector 成功和最终膜成功。完整图允许很远的端点配对，初始全原子结构因此有大量应变；
+单靠 selector 改动不能得到合格膜。最近形成的一次受限 xy 预处理、两轮局部修复、分段 soft-NPT、
+原力场 EM 异常终态反馈和最终正式退火，才使这些拓扑可行解进一步成为通过几何与力场硬门槛的膜。
+因此“能选出”的第一原因是取消距离删边并使用完整图 MILP，“选出后还能做成膜”的关键则是新的有界
+修复状态机。当前证据属于隔离实验；生产默认 10--50 A selector 尚未被宣称替换，普通生产入口若仍
+使用该默认策略，三个厚度仍可能在 selector 阶段失败。
+
+用户指出一个重要实验现象：虽然 topology-only 隔离实验采用了看似非常激进的做法，即完全取消交联
+端点初始距离上下限，但最终生成的厚膜在拓扑和空间均匀性方面仍表现良好。该观察成立。15、17.5 和
+20 nm 的 selector 始终保留交联数、端点唯一性、逐链与 branch 配额、序列间隔、最大未交联区段、
+链对覆盖、伙伴数和链对上限等拓扑硬约束；最终正式退火后又全部通过 bond、angle、piercing、wall、
+连通性和原力场检查，均匀性 score 分别约为 7.80061、8.07800 和 7.99801。
+
+这说明初始未交联构象中的端点欧氏距离不是最终网络质量的不变量。它描述的是反应前某一瞬时构象，
+而完整网络在局部几何修复、xy 面积响应、分段 soft-NPT 和 11 ns 原力场退火中可以发生显著协同重排；
+拓扑均匀性硬约束则从一开始就保证交联不会集中在少数链、branch 或链对上。因此旧 10--50 A 窗口在
+厚膜中可能过早删除了拓扑上必需、动力学上最终可修复的边，并把本来可形成良好终态的体系误判为无解。
+
+不过该证据不等于“任意远距离都应无条件允许”。完整图方案的初始结构确实产生了大量异常键，并依赖
+较昂贵的有界恢复过程才进入原力场可接受盆地。更合理的后续方向是将初始距离从绝对候选资格硬门槛
+降为排序、代价或可修复性指标：拓扑约束保持硬条件，在拓扑可行解中优先选择预计应变较小的方案，
+并由结构修复与原力场终检决定最终接受。正式替换生产策略前仍需用多个 seed/构象验证成功率、计算成本、
+面积/密度恢复和最终均匀性，避免把当前三个成功样本过度推广。
+
+## 2026-10-08：将厚膜隔离实验验证的选点与异常结构恢复状态机接入正式 dry2d
+
+用户确认可以把隔离测试所得的完整异常结构处理流程整合进 CrossParGen 正式二维膜模块，并继续强调：
+正常用户不应为不同服务器或膜厚选择额外工作流模式；`bulk3d` 不应受影响；最终科学硬门槛不得降低。
+本轮因此把“策略选择”留在工作流内部，而不是增加新的必选 CLI 开关。
+
+正式 dry2d selector 仍优先尝试原 10--50 A 距离窗。只有该候选图经过正式 selector 后不能同时满足交联
+数、端点唯一性、逐链与 branch 配额、序列间隔、最大未交联区段、链对覆盖、伙伴数及链对上限时，包装
+器才自动转入 `topology_only_experimental` 的完整跨链端点图。完整图继续使用固定 seed、零距离权重和
+确定性分解 MILP，并重新验证同一套拓扑硬门槛。`selector_resolution_audit.json` 保存 requested/effective
+policy、每次求解目录、首次失败及求解次数；`membrane_build_audit.json` 和 balance audit 同时记录实际采用
+策略。窗口方案成功时只调用一次求解器，不运行 fallback；`bulk3d` 仍走原三维 selector。对用户而言仍是
+同一条 `dry2d-build` 命令和一次 selector plan resolution，内部求解尝试数另行审计。
+
+交联后 cleanup policy 升级为 `dry2d_post_crosslink_local_first_v4`。若初检已有异常，先执行最多一次
+`xy_min` soft-potential `box/relax` 预处理；它只允许 x/y 等比例响应，z 盒高固定且保留双墙，并采用已
+审计的多 rank LAMMPS 路径。随后最多执行两轮固定盒局部修复，局部修复仍包括 bond/angle/piercing
+识别、定向 push-ring/fragment、bonded-image/guided recovery、soft CG、300 K `nve/limit 0.05`
+5000 steps 和末端 soft CG。预处理或局部循环没有达到 `bond/angle/piercing=0` 不再立即在 pre-EM
+边界硬失败；只要 bond/angle 参数完整、墙距、counterion、单一共价网络和固定 z 均安全，就允许原力场
+GROMACS EM 尝试。最终接受条件仍要求原力场 EM 的 Fmax、bond、angle、piercing、wall、counterion、
+连通性和盒子全部通过。
+
+两次局部修复/原力场 EM 后仍未接受时，才进入每段 10000 steps、最多十段的 soft-NPT。关键反馈规则
+正式接入生产代码：每段 GROMACS EM 若生成了可读但几何未通过的终态，先对该实际 EM 输出执行最多两轮
+局部修复；只有修复结果再次通过参数覆盖、墙距、counterion、连通性和固定 z 运行安全门槛，才成为下一
+段 soft-NPT 输入。旧逻辑从 EM 前 soft-NPT 终态继续会丢失原力场响应，本轮已删除。每段继续使用原子化
+`completed_audit.json`，恢复时同时验证下一段输入路径和 SHA256；半完成目录不能成为 checkpoint。
+
+隔离 helper 的运行安全合同也同步收紧：允许残余 bond/angle/piercing 进入有界恢复，不等于允许参数
+缺失。`dry2d_forcefield_em_validation`、`dry2d_nve_limit_experiment` 和
+`dry2d_soft_npt_experiment` 均显式验证 bond/angle 参数覆盖；后两者还验证 Cl 数量和固定 z。局部 LAMMPS
+默认尝试多 rank，资源/affinity 问题不能以串行掩盖；仅模拟运行时失败保留既有受审计串行 fallback。
+
+新增或扩展的回归覆盖：窗口成功时不 fallback、窗口无解时自动完整图求解、实际 link 使用 effective
+policy、一次 xy box/relax 后进入 EM、预处理仍不干净时继续最多两轮固定盒修复、运行安全但几何未完全
+通过时允许原力场 EM、第二次失败 EM 输出也必须修复后才进入 soft-NPT、下一段 checkpoint 绑定修复后
+输出、参数/墙/连通性/counterion/固定 z 失败时 fail closed，以及 bulk3d 边界不变。针对性宽范围测试为
+145 passed、1 skipped；完整测试为 639 passed、8 skipped；`compileall` 与 `git diff --check` 通过。
+本轮没有启动正式制膜任务，也没有把 `experiments/topology_only_selector/formal_followup_isolated_v1/`
+下的大型隔离结果纳入代码提交。

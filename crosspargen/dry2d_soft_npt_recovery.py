@@ -8,10 +8,11 @@ from typing import Any
 
 from .audit import utc_timestamp, write_json
 from .dry2d_forcefield_em_validation import run_forcefield_em_validation
+from .dry2d_nve_limit_experiment import run_nve_limit_only_experiment
 from .dry2d_soft_npt_experiment import run_dry2d_soft_npt_experiment
 
 
-RECOVERY_POLICY_VERSION = "dry2d_segmented_soft_npt_recovery_v1"
+RECOVERY_POLICY_VERSION = "dry2d_segmented_soft_npt_recovery_v3"
 SOFT_NPT_SEGMENT_STEPS = 10_000
 # The former one-shot fallback used 100,000 steps. Keep that total as a
 # fail-closed ceiling rather than allowing an irreparable structure to loop
@@ -87,6 +88,15 @@ def _round_checkpoint_is_valid(
             failures.append("forcefield_em_final_gro")
         elif checkpoint.get("forcefield_em_final_gro_sha256") != _sha256(final):
             failures.append("forcefield_em_final_gro_sha256")
+    elif checkpoint.get("next_action") == "run_next_10000_step_soft_npt_segment":
+        next_value = checkpoint.get("next_segment_source_gro")
+        next_source = _artifact(run_dir, str(next_value)) if next_value else None
+        if checkpoint.get("next_segment_source_runtime_safe") is not True:
+            failures.append("next_segment_source_runtime_safe")
+        if next_source is None or not next_source.is_file():
+            failures.append("next_segment_source_gro")
+        elif checkpoint.get("next_segment_source_gro_sha256") != _sha256(next_source):
+            failures.append("next_segment_source_gro_sha256")
     return not failures, failures
 
 
@@ -136,6 +146,11 @@ def _summary_from_rounds(
             if last.get("segment_terminal_gro")
             else None
         ),
+        "last_next_segment_source_gro": (
+            str(_artifact(run_dir, last["next_segment_source_gro"]))
+            if last.get("next_segment_source_gro")
+            else None
+        ),
     }
     _atomic_write_json(run_dir / "segmented_soft_npt_recovery_audit.json", summary)
     _atomic_write_json(recovery_root / "latest_segmented_soft_npt_recovery_audit.json", summary)
@@ -162,9 +177,11 @@ def run_segmented_dry2d_soft_npt_recovery(
 ) -> dict[str, Any]:
     """Run checkpointed 10k-step soft-NPT segments until full validation passes.
 
-    Each segment starts from the preceding segment's locally clean terminal.
-    Original-force-field GROMACS EM is a validation branch: a failed EM does
-    not replace the clean coordinate used to start the next soft-NPT segment.
+    Each segment starts from the preceding segment's accepted transition
+    checkpoint.  When original-force-field GROMACS EM produces a structure
+    that fails geometry QC, that EM output is repaired locally before it is
+    allowed to seed the next soft-NPT segment.  The failed EM coordinates are
+    therefore neither discarded nor passed directly into soft-NPT.
     """
 
     source_gro = source_gro.resolve()
@@ -245,8 +262,20 @@ def run_segmented_dry2d_soft_npt_recovery(
                     resumed_round_count=resumed_round_count,
                     blocker=None,
                 )
-            current_source = _artifact(run_dir, checkpoint["segment_terminal_gro"])
-            current_source_sha256 = checkpoint["segment_terminal_gro_sha256"]
+            if checkpoint.get("next_action") != "run_next_10000_step_soft_npt_segment":
+                return _summary_from_rounds(
+                    recovery_root=recovery_root,
+                    run_dir=run_dir,
+                    run_id=run_id,
+                    rounds=rounds,
+                    accepted=False,
+                    segment_steps=segment_steps,
+                    max_segments=max_segments,
+                    resumed_round_count=resumed_round_count,
+                    blocker=str(checkpoint.get("round_blocker") or "soft_npt_round_blocked"),
+                )
+            current_source = _artifact(run_dir, checkpoint["next_segment_source_gro"])
+            current_source_sha256 = checkpoint["next_segment_source_gro_sha256"]
             continue
 
         if iteration_dir.exists():
@@ -270,11 +299,11 @@ def run_segmented_dry2d_soft_npt_recovery(
             target_box_height_nm=target_box_height_nm,
         )
         terminal = Path(str(segment.get("final_gro") or ""))
-        local_stage_accepted = bool(
-            segment.get("accepted") and terminal.is_file()
+        terminal_runtime_safe = bool(
+            segment.get("runtime_safe_terminal") and terminal.is_file()
         )
         validation: dict[str, Any] | None = None
-        if local_stage_accepted:
+        if terminal_runtime_safe:
             validation = run_forcefield_em_validation(
                 source_gro=terminal,
                 source_topology=source_topology,
@@ -297,6 +326,46 @@ def run_segmented_dry2d_soft_npt_recovery(
         final_em = (
             validation_attempts[-1].get("em") if validation_attempts else None
         )
+        validation_accepted = bool(validation and validation.get("accepted"))
+        post_em_local_repair: dict[str, Any] | None = None
+        next_segment_source: Path | None = None
+        next_segment_source_runtime_safe = False
+        round_blocker: str | None = None
+        if not validation_accepted:
+            if final_validation_path is None or not final_validation_path.is_file():
+                round_blocker = "forcefield_em_failed_without_repairable_output"
+            else:
+                post_em_local_repair = run_nve_limit_only_experiment(
+                    source_gro=final_validation_path,
+                    source_topology=source_topology,
+                    output_dir=iteration_dir / "post_forcefield_em_local_repair",
+                    jobs=jobs,
+                    ntomp=ntomp,
+                    lammps_command=selected_lammps_command,
+                    mpiexec_command=mpiexec_command,
+                    lammps_ranks=lammps_ranks,
+                    expected_counterion_count=expected_counterion_count,
+                    target_box_height_nm=target_box_height_nm,
+                )
+                repaired_value = post_em_local_repair.get("final_gro")
+                repaired_path = Path(str(repaired_value)) if repaired_value else None
+                next_segment_source_runtime_safe = bool(
+                    post_em_local_repair.get("valid_next_soft_npt_terminal")
+                    and repaired_path is not None
+                    and repaired_path.is_file()
+                )
+                if next_segment_source_runtime_safe:
+                    next_segment_source = repaired_path
+                else:
+                    round_blocker = "post_forcefield_em_local_repair_failed_runtime_safety_gate"
+
+        next_action = (
+            "leave_soft_npt_recovery"
+            if validation_accepted
+            else "run_next_10000_step_soft_npt_segment"
+            if next_segment_source_runtime_safe
+            else "blocked_post_forcefield_em_transition"
+        )
         checkpoint = {
             "created_at": utc_timestamp(),
             "completed": True,
@@ -316,7 +385,8 @@ def run_segmented_dry2d_soft_npt_recovery(
                 "gromacs_gpu_requested": request_gpu,
             },
             "segment_audit": segment,
-            "segment_local_hard_gates_passed": local_stage_accepted,
+            "segment_local_hard_gates_passed": bool(segment.get("accepted")),
+            "segment_terminal_runtime_safe": terminal_runtime_safe,
             "segment_terminal_gro": (
                 _relative_artifact(run_dir, terminal) if terminal.is_file() else None
             ),
@@ -338,14 +408,25 @@ def run_segmented_dry2d_soft_npt_recovery(
                 if final_validation_path is not None and final_validation_path.is_file()
                 else None
             ),
-            "accepted": bool(validation and validation.get("accepted")),
-            "next_action": (
-                "leave_soft_npt_recovery"
-                if validation and validation.get("accepted")
-                else "run_next_10000_step_soft_npt_segment"
-                if local_stage_accepted
-                else "blocked_local_hard_gates_failed"
+            "post_forcefield_em_local_repair_executed": post_em_local_repair is not None,
+            "post_forcefield_em_local_repair": post_em_local_repair,
+            "next_segment_source_gro": (
+                _relative_artifact(run_dir, next_segment_source)
+                if next_segment_source is not None
+                else None
             ),
+            "next_segment_source_gro_sha256": (
+                _sha256(next_segment_source) if next_segment_source is not None else None
+            ),
+            "next_segment_source_runtime_safe": next_segment_source_runtime_safe,
+            "next_segment_source_kind": (
+                "post_forcefield_em_locally_repaired"
+                if next_segment_source is not None
+                else None
+            ),
+            "round_blocker": round_blocker,
+            "accepted": validation_accepted,
+            "next_action": next_action,
         }
         _atomic_write_json(completed_path, checkpoint)
         rounds.append(checkpoint)
@@ -361,7 +442,7 @@ def run_segmented_dry2d_soft_npt_recovery(
                 resumed_round_count=resumed_round_count,
                 blocker=None,
             )
-        if not local_stage_accepted:
+        if next_action != "run_next_10000_step_soft_npt_segment":
             return _summary_from_rounds(
                 recovery_root=recovery_root,
                 run_dir=run_dir,
@@ -371,10 +452,10 @@ def run_segmented_dry2d_soft_npt_recovery(
                 segment_steps=segment_steps,
                 max_segments=max_segments,
                 resumed_round_count=resumed_round_count,
-                blocker="soft_npt_segment_failed_local_hard_gates",
+                blocker=round_blocker or "soft_npt_round_blocked",
             )
-        current_source = terminal
-        current_source_sha256 = checkpoint["segment_terminal_gro_sha256"]
+        current_source = next_segment_source
+        current_source_sha256 = checkpoint["next_segment_source_gro_sha256"]
 
     return _summary_from_rounds(
         recovery_root=recovery_root,

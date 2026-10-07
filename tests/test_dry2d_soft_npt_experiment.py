@@ -7,6 +7,15 @@ import pytest
 from crosspargen import dry2d_soft_npt_experiment as experiment
 
 
+def _complete_qc(*, accepted: bool, bond_fail_count: int = 0) -> dict:
+    return {
+        "accepted_geometry": accepted,
+        "bond": {"missing_param_count": 0, "fail_count": bond_fail_count},
+        "angle": {"missing_params": 0, "fail_count": 0},
+        "detect": {"piercing_count": 0},
+    }
+
+
 def _prepare(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
     gro = tmp_path / "source.gro"
     top = tmp_path / "source.top"
@@ -52,7 +61,7 @@ def test_guarded_soft_npt_uses_xy_walls_and_10000_steps(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     gro, top = _prepare(monkeypatch, tmp_path)
-    clean_qc = {"accepted_geometry": True}
+    clean_qc = _complete_qc(accepted=True)
     monkeypatch.setattr(experiment, "_qc", lambda *args, **kwargs: clean_qc)
     monkeypatch.setattr(experiment, "_legacy_cleanup_topology", lambda path: nullcontext())
     captured: dict[str, object] = {}
@@ -97,17 +106,36 @@ def test_guarded_soft_npt_uses_xy_walls_and_10000_steps(
     assert audit["post_npt_local_repair_ranks"] == 8
 
 
-def test_guarded_soft_npt_refuses_dirty_input(
+def test_guarded_soft_npt_does_not_require_zero_bond_failures(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     gro, top = _prepare(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        experiment, "_qc", lambda *args, **kwargs: {"accepted_geometry": False}
-    )
+    dirty_qc = _complete_qc(accepted=False, bond_fail_count=92)
+    clean_qc = _complete_qc(accepted=True)
+    qc_calls = 0
+
+    def fake_qc(*args: object, **kwargs: object):
+        nonlocal qc_calls
+        qc_calls += 1
+        return dirty_qc if qc_calls == 1 else clean_qc
+
+    monkeypatch.setattr(experiment, "_qc", fake_qc)
+    monkeypatch.setattr(experiment, "_legacy_cleanup_topology", lambda path: nullcontext())
+
+    def fake_soft(workdir: Path, source: str, prefix: str, args: object):
+        (workdir / "soft_npt.gro").write_bytes((workdir / source).read_bytes())
+        return "soft_npt.gro", {"lammps_execution": {"success": True}}
+
+    monkeypatch.setattr(experiment, "_reference_cleanup_args", lambda *args, **kwargs: SimpleNamespace())
     monkeypatch.setattr(
         experiment,
         "_load_reference_cleanup_module",
-        lambda: pytest.fail("soft-NPT must not start for dirty input"),
+        lambda: SimpleNamespace(intermol_soft=fake_soft),
+    )
+    monkeypatch.setattr(
+        experiment,
+        "_repair_to_pre_em_clean",
+        lambda *args, **kwargs: pytest.fail("clean output needs no local repair"),
     )
 
     audit = experiment.run_dry2d_soft_npt_experiment(
@@ -117,7 +145,6 @@ def test_guarded_soft_npt_refuses_dirty_input(
         expected_counterion_count=0,
     )
 
-    assert audit["accepted"] is False
-    assert audit["blocked_before_soft_npt"] is True
-    assert audit["soft_npt_executed"] is False
-    assert audit["blocker"] == "dry2d_soft_npt_requires_clean_complete_input"
+    assert audit["accepted"] is True
+    assert audit["soft_npt_executed"] is True
+    assert audit["initial_geometry_qc"]["accepted_geometry"] is False

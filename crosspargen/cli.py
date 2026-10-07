@@ -2795,9 +2795,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("window", "topology-only"),
         default="window",
         help=(
-            "Crosslink-chain-pair eligibility policy. 'topology-only' is the "
-            "audited thick-membrane experiment that removes the 10-50 A "
-            "candidate window while retaining all topology hard gates."
+            "Crosslink-chain-pair eligibility policy. The default first tries "
+            "the 10-50 A window and automatically falls back to the complete "
+            "cross-chain graph only when the window cannot satisfy topology "
+            "hard gates. 'topology-only' requests that complete graph directly."
         ),
     )
     dry2d_build.add_argument(

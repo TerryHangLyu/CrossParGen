@@ -14,7 +14,7 @@ from .pe_aromatic_cleanup import _qc, _run_steep
 from .topology import audit_network_connectivity
 
 
-VALIDATION_POLICY_VERSION = "dry2d_original_forcefield_em_validation_v1"
+VALIDATION_POLICY_VERSION = "dry2d_original_forcefield_em_validation_v2"
 
 
 def _sha256(path: Path) -> str:
@@ -30,6 +30,13 @@ def _counterion_count(path: Path) -> int:
     return sum(1 for line in lines[2:-1] if line[5:10].strip().upper() == "CL")
 
 
+def _bonded_parameters_complete(qc: dict[str, Any]) -> bool:
+    return bool(
+        int(qc.get("bond", {}).get("missing_param_count", -1)) == 0
+        and int(qc.get("angle", {}).get("missing_params", -1)) == 0
+    )
+
+
 def run_forcefield_em_validation(
     *,
     source_gro: Path,
@@ -41,7 +48,7 @@ def run_forcefield_em_validation(
     request_gpu: bool = False,
     expected_counterion_count: int = 240,
 ) -> dict[str, Any]:
-    """Validate an accepted repair terminal with the original GROMACS force field."""
+    """Test a runtime-safe repair terminal with the original GROMACS force field."""
 
     source_gro = source_gro.resolve()
     source_topology = source_topology.resolve()
@@ -83,8 +90,9 @@ def run_forcefield_em_validation(
         expected_component_count=1,
     )
     initial_counterions = _counterion_count(output_dir / "conf.gro")
+    initial_parameter_complete = _bonded_parameters_complete(initial_qc)
     if not (
-        initial_qc.get("accepted_geometry")
+        initial_parameter_complete
         and initial_wall.get("accepted")
         and initial_connectivity.get("accepted")
         and initial_counterions == expected_counterion_count
@@ -98,6 +106,7 @@ def run_forcefield_em_validation(
             "soft_npt_executed": False,
             "geometry_repair_executed": False,
             "initial_geometry_qc": initial_qc,
+            "initial_bonded_parameters_complete": initial_parameter_complete,
             "initial_wall_qc": initial_wall,
             "initial_connectivity_qc": initial_connectivity,
             "initial_counterion_count": initial_counterions,
@@ -180,6 +189,7 @@ def run_forcefield_em_validation(
         "gromacs_wall_contract": wall_contract,
         "gromacs_em_attempts": attempts,
         "initial_geometry_qc": initial_qc,
+        "initial_bonded_parameters_complete": initial_parameter_complete,
         "initial_wall_qc": initial_wall,
         "initial_connectivity_qc": initial_connectivity,
         "initial_counterion_count": initial_counterions,

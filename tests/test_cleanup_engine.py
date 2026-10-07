@@ -4,6 +4,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import crosspargen.cleanup_engine as cleanup_engine
 import crosspargen.pe_aromatic_cleanup as pe_aromatic_cleanup
 from crosspargen.pe_aromatic_cleanup import (
@@ -494,6 +496,58 @@ def test_pre_em_angle_relief_reenters_soft_cleanup_when_bonds_need_repair(
         "legacy_soft_2",
         "crosspargen_full_geometry_qc",
     ]
+
+
+@pytest.mark.parametrize(
+    ("parallel_dry2d_lammps", "expected_np", "expected_fallback"),
+    [(False, 1, False), (True, 8, True)],
+)
+def test_pre_em_repair_parallel_dry2d_is_explicit_opt_in(
+    monkeypatch,
+    tmp_path: Path,
+    parallel_dry2d_lammps: bool,
+    expected_np: int,
+    expected_fallback: bool,
+) -> None:
+    observed: dict[str, object] = {}
+
+    def fake_reference_cleanup(
+        _workdir, current, _prefix, args, *, initial_qc
+    ):
+        observed["lammps_np"] = args.lammps_np
+        observed["allow_serial_fallback"] = args.allow_serial_fallback
+        return current, initial_qc, []
+
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_load_reference_cleanup_module",
+        lambda: SimpleNamespace(cleanup_to_soft_clean=fake_reference_cleanup),
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup,
+        "_legacy_cleanup_topology",
+        lambda _workdir: nullcontext(),
+    )
+    monkeypatch.setattr(
+        pe_aromatic_cleanup, "_qc", lambda *_args, **_kwargs: _pre_em_qc()
+    )
+
+    pe_aromatic_cleanup._repair_to_pre_em_clean(
+        tmp_path,
+        "start.gro",
+        _pre_em_qc(bond_fail=1),
+        "repair",
+        jobs=8,
+        ntomp=8,
+        pbc_dimensions="xy",
+        lammps_ranks=8,
+        parallel_dry2d_lammps=parallel_dry2d_lammps,
+    )
+
+    assert observed == {
+        "lammps_np": expected_np,
+        "allow_serial_fallback": expected_fallback,
+    }
 
 
 def test_pre_em_angle_relief_uses_expanded_multi_molecule_topology(

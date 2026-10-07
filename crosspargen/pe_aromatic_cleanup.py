@@ -255,6 +255,7 @@ def _reference_cleanup_args(
     lammps_profile: str = "nve_limit",
     lammps_run_steps: int = 5000,
     allow_serial_fallback: bool = False,
+    max_rounds: int = 8,
 ) -> argparse.Namespace:
     return argparse.Namespace(
         long_bond_a=2.0,
@@ -268,7 +269,7 @@ def _reference_cleanup_args(
         push_max_step_a=2.0,
         push_stall_rounds=3,
         push_stall_min_reduction=1,
-        max_rounds=8,
+        max_rounds=max_rounds,
         ntomp=ntomp,
         lammps_command=lammps_command,
         mpiexec_command=mpiexec_command,
@@ -448,20 +449,23 @@ def _repair_to_pre_em_clean(
     lammps_profile: str = "nve_limit",
     lammps_run_steps: int = 5000,
     lammps_ranks: int = 8,
+    max_rounds: int = 8,
+    parallel_dry2d_lammps: bool = False,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     reference = _load_reference_cleanup_module()
-    bulk3d_parallel_soft = pbc_dimensions == "xyz"
+    parallel_soft = pbc_dimensions == "xyz" or parallel_dry2d_lammps
     args = _reference_cleanup_args(
         jobs,
         ntomp,
         lammps_command=lammps_command,
         mpiexec_command=mpiexec_command,
-        lammps_np=lammps_ranks if bulk3d_parallel_soft else 1,
-        allow_serial_fallback=bulk3d_parallel_soft,
+        lammps_np=lammps_ranks if parallel_soft else 1,
+        allow_serial_fallback=parallel_soft,
         pbc_dimensions=pbc_dimensions,
         target_box_height_nm=target_box_height_nm,
         lammps_profile=lammps_profile,
         lammps_run_steps=lammps_run_steps,
+        max_rounds=max_rounds,
     )
     current_gro = start_gro
     current_qc = initial_qc

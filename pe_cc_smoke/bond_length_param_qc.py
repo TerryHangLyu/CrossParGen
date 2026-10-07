@@ -249,6 +249,10 @@ def main() -> None:
     fail_count = 0
     max_abs_delta_a = -1.0
     max_row: dict[str, str | int | float] | None = None
+    minimum_bond_distance_a = math.inf
+    maximum_bond_distance_a = -math.inf
+    minimum_distance_row: dict[str, str | int | float] | None = None
+    maximum_distance_row: dict[str, str | int | float] | None = None
 
     for bond_id, (ai, aj, explicit_b0, explicit_kb) in enumerate(bonds, 1):
         if ai not in gro_atoms or aj not in gro_atoms or ai not in top_atoms or aj not in top_atoms:
@@ -302,6 +306,13 @@ def main() -> None:
         if abs_delta_a > max_abs_delta_a:
             max_abs_delta_a = abs_delta_a
             max_row = row
+        distance_a = distance_nm * 10.0
+        if distance_a < minimum_bond_distance_a:
+            minimum_bond_distance_a = distance_a
+            minimum_distance_row = row
+        if distance_a > maximum_bond_distance_a:
+            maximum_bond_distance_a = distance_a
+            maximum_distance_row = row
 
     rows.sort(key=lambda r: float(r["abs_delta_a"]), reverse=True)
     with (workdir / args.out).open("w", encoding="utf-8", newline="") as handle:
@@ -343,11 +354,21 @@ def main() -> None:
         "fail_count": fail_count,
         "max_abs_delta_a": max_abs_delta_a,
         "max_row": max_row,
+        "minimum_bond_distance_a": (
+            minimum_bond_distance_a if rows else None
+        ),
+        "minimum_distance_row": minimum_distance_row,
+        "maximum_bond_distance_a": (
+            maximum_bond_distance_a if rows else None
+        ),
+        "maximum_distance_row": maximum_distance_row,
     }
     (workdir / args.summary).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(
         f"checked={len(rows)} missing_params={missing_params} "
-        f"warn={warn_count} fail={fail_count} max_abs_delta_A={max_abs_delta_a:.6f}"
+        f"warn={warn_count} fail={fail_count} max_abs_delta_A={max_abs_delta_a:.6f} "
+        f"min_bond_A={summary['minimum_bond_distance_a']} "
+        f"max_bond_A={summary['maximum_bond_distance_a']}"
     )
     raise SystemExit(2 if fail_count else 0)
 

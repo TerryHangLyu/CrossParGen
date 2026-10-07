@@ -693,7 +693,13 @@ interior BRANCH state. Both linker endpoints must be written by `specbond.dat`.
 The selector runs once per candidate; the all-atom builder reuses that plan only
 after source, configuration, implementation, and output hashes pass provenance
 validation. Stalled local topology refinement switches to hard-gate-validated
-MILP instead of exhausting the full local iteration budget. Dry2d chloride ions
+MILP instead of exhausting the full local iteration budget. The normal dry2d
+resolution first tries the 10--50 A candidate window. If that graph cannot
+satisfy the unchanged topology hard gates, CrossParGen automatically retries
+with the complete cross-chain endpoint graph and zero distance weight. The
+resolution audit records both solver attempts and the effective policy; this is
+one workflow decision and does not require another user-selected mode. Bulk3d
+retains its existing periodic three-dimensional selector. Dry2d chloride ions
 are sampled with a conservative 0.25 nm z-placement margin after the covalent
 network receives its final z centering. No later preparation step translates
 the ion-containing structure. The temporary LAMMPS `wall/lj126` uses
@@ -746,6 +752,11 @@ round. Post-crosslink dry2d now follows a local-first policy: the historical
 front-loaded 200,000-step LAMMPS soft-NPT cleanup is skipped, and checkpointed
 10,000-step soft-NPT segments are used only after at most two outer
 local-repair/original-force-field-GROMACS-EM attempts remain unsuccessful.
+When the initial post-crosslink geometry is dirty, one bounded soft-potential
+`xy` box/relax preconditioner may run first; z remains fixed and both walls are
+retained. A failed original-force-field EM terminal is locally repaired before
+it can seed the next soft-NPT segment, so the workflow neither discards the EM
+response nor feeds an unsafe terminal directly into dynamics.
 The two-attempt limit is an internal production policy rather than another
 user-selectable workflow mode. It also suppresses legacy force/residual
 fallback branches that could otherwise add an unreported third EM attempt.
