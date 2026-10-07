@@ -15574,3 +15574,13 @@ policy、一次 xy box/relax 后进入 EM、预处理仍不干净时继续最多
 145 passed、1 skipped；完整测试为 639 passed、8 skipped；`compileall` 与 `git diff --check` 通过。
 本轮没有启动正式制膜任务，也没有把 `experiments/topology_only_selector/formal_followup_isolated_v1/`
 下的大型隔离结果纳入代码提交。
+
+用户再次询问 5.0--20.0 nm 各厚度 system181 膜的结构、拓扑和力场位置。重新逐项检查文件系统后确认：
+5.0、7.5、10.0、12.5 nm 的推荐自包含包位于
+`Sensitivity_Analysis_of_Thickness/<height>nm/run/package/annealing_energy_search/best_observed_final_qc/`，
+结构、拓扑和力场分别为 `best_observed_minimum_xy_wrapped.gro`、`topol.top` 和
+`PYRIDINE_181_LIGPARGEN_FULL.ff/`。15.0、17.5、20.0 nm 的推荐隔离正式退火包位于仓库内
+`experiments/topology_only_selector/formal_followup_isolated_v1/<height>nm/package/formal_annealing/`，
+分别使用 `formal_post_em_xy_wrapped.gro`、`topol.top` 和同名 `.ff/`。本轮重新验证了七套共 21 个
+目标文件或目录均存在。结构、拓扑、wall/posre include 和 `.ff` 必须按同一厚度、同一目录成套转移，
+不得将低厚度 adaptive-search 结构与厚膜隔离 package 的 topology 混配。
