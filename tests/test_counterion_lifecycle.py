@@ -198,6 +198,8 @@ def test_final_validation_consumes_cleanup_terminal_topology_pair(
     import crosspargen.pe_aromatic_cleanup as cleanup
     import crosspargen.topology as topology_module
 
+    captured_lbfgs: dict[str, object] = {}
+
     def fake_lbfgs(
         workdir: Path,
         gro: str,
@@ -205,6 +207,7 @@ def test_final_validation_consumes_cleanup_terminal_topology_pair(
         *_args: object,
         **_kwargs: object,
     ) -> tuple[str, dict[str, object]]:
+        captured_lbfgs.update(_kwargs)
         output = workdir / f"{prefix}.gro"
         shutil.copy2(workdir / gro, output)
         return output.name, {"lbfgs_ok": True, "maximum_force": 10.0}
@@ -245,6 +248,10 @@ def test_final_validation_consumes_cleanup_terminal_topology_pair(
     assert result["validation_input_source"] == "cleanup_profile_terminal"
     assert Path(result["validation_input_topology"]) == cleanup_top.resolve()
     assert Path(result["final_topology"]) == cleanup_top.resolve()
+    mdp_text = str(captured_lbfgs["mdp_text"])
+    assert "pbc                     = xy" in mdp_text
+    assert "nwall                   = 2" in mdp_text
+    assert "wall-atomtype           = W W" in mdp_text
 
 
 def test_counterion_xyz_placement_uses_periodic_spatial_index(

@@ -467,3 +467,37 @@ def test_dry2d_soft_input_uses_shared_purely_repulsive_wall_cutoff(
     cutoff = f"{DRY2D_LAMMPS_WALL_CUTOFF_A:.9g}"
     assert text.count(f" 1 1 {cutoff} units box pbc yes") == 2
     assert " 1.0 1.0 2.5 units box" not in text
+
+
+def test_dry2d_xy_min_profile_relaxes_only_xy_before_fixed_box_cg(
+    tmp_path: Path,
+) -> None:
+    intermol_input = tmp_path / "intermol.input"
+    intermol_input.write_text(
+        "bond_style hybrid harmonic\n"
+        "angle_style hybrid harmonic\n"
+        "dihedral_style hybrid multi/harmonic\n",
+        encoding="ascii",
+    )
+    output = tmp_path / "dry2d_xy_min.input"
+
+    write_intermol_soft_input(
+        output,
+        "dry2d.lmp",
+        intermol_input,
+        "xy_min",
+        0,
+        20.0,
+        2.5,
+        True,
+        40.0,
+    )
+
+    text = output.read_text(encoding="ascii")
+    assert "fix relaxbox all box/relax x 1.0 y 1.0 couple xy vmax 0.00001" in text
+    assert "z 1.0" not in text
+    assert "fix            1 all npt" not in text
+    assert "minimize 1e-8 1e-8 200 200" in text
+    assert "minimize 1e-8 1e-8 10000 10000" in text
+    assert "write_data soft_min.lammps-data" in text
+    assert text.count("wall/lj126") == 2

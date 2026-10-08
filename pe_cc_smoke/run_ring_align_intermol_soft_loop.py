@@ -375,6 +375,7 @@ def write_intermol_soft_input(
         "production_20260702_min",
         "production_20260702_npt",
         "bulk3d_soft_npt",
+        "xy_min",
     }:
         if profile == "production_20260702_min":
             stage_block = """min_style cg
@@ -424,6 +425,21 @@ write_data     bulk_soft_npt.final.data
 
 min_style cg
 minimize 1e-8 1e-8 10000 10000
+write_data soft_min.lammps-data
+"""
+        elif profile == "xy_min":
+            stage_block = """# Guarded xy-isotropic box relaxation.  The soft-pair
+# pressure is only a geometric preconditioner, so limit each box update and
+# follow it with a fixed-box minimization.  The z box length is never relaxed.
+fix relaxbox all box/relax x 1.0 y 1.0 couple xy vmax 0.00001
+min_style cg
+minimize 1e-8 1e-8 200 200
+unfix relaxbox
+
+min_style cg
+minimize 1e-8 1e-8 10000 10000
+
+write_data soft_xy_min.lammps-data
 write_data soft_min.lammps-data
 """
         else:

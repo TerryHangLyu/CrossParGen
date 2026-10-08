@@ -4861,6 +4861,7 @@ def run_counterion_final_validation(
     source_topology_override: Path | None = None,
 ) -> dict[str, Any]:
     from .pe_aromatic_cleanup import _qc, _run_lbfgs
+    from .copolymer_cleanup import _fixed_z_em_mdp
     from .membrane_geometry_qc import run_membrane_visual_geometry_qc
     from .topology import audit_network_connectivity
 
@@ -4913,6 +4914,11 @@ def run_counterion_final_validation(
             gmx_executable,
             ntomp,
             True,
+            mdp_text=(
+                _fixed_z_em_mdp(integrator="l-bfgs")
+                if pbc_dimensions == "xy"
+                else None
+            ),
         )
     else:
         final_em_gro = f"neutral_final_lbfgs_CL{count}.gro"
