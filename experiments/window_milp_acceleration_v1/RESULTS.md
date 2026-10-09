@@ -36,6 +36,12 @@ The full 45,000-edge system361/140 model with the feasibility objective also
 finished in 3.83 s. Candidate reduction therefore helps, but removing the
 nonessential optimization objective is the primary improvement.
 
+A final full-graph check on system091/80 was even more decisive: all 45,000
+edges solved in 2.36 s and passed the hard gates, while progressive K=1 then
+K=2 reduction took 48.43 s because the K=1 subproblem consumed its budget.
+Consequently, candidate reduction is not recommended as the default at the
+current 45,000-edge scale.
+
 ## 20 nm correction
 
 The earlier 20-minute 20 nm run stopped before the pinned selector had emitted
@@ -57,12 +63,13 @@ validation; a plain self-loop must not be counted as connecting another chain.
 ## Recommended production policy
 
 1. Keep the existing scientific hard constraints and final validator unchanged.
-2. Use a constant feasibility objective for the global fallback.
-3. Give exact preservation of mature-selector pair counts only a short internal
-   preference budget; it is not a scientific hard gate.
-4. Start with K=2 candidate reduction, then expand deterministically to K=4,
-   K=8, and the complete graph when no feasible solution is returned.
-5. Record graph level, edge count, solver status, elapsed time, and final hard
-   gate metrics. Do not expose another server/user mode option.
+2. Use the complete candidate graph with a constant feasibility objective for
+   the global fallback; this is the simplest tested policy.
+3. Do not optimize exact preservation of mature-selector pair counts as a
+   primary objective. Global reassignment still enforces pair-count maximum,
+   pair coverage, partner degree, and all other scientific hard gates.
+4. Retain deterministic candidate reduction only as an internal fallback for
+   substantially larger future graphs, never as a required user/server mode.
+5. Record edge count, solver status, elapsed time, and final hard-gate metrics.
 
 Production code was deliberately not changed in this isolation experiment.
