@@ -23,11 +23,23 @@ import crosspargen.membrane_builder as membrane_builder
 
 CHAIN_COUNT = 10
 RESIDUES_PER_CHAIN = 150
-BOX_HEIGHT_NM = 15.0
 
 
 def read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def gro_box_height_nm(path: Path) -> float:
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines:
+        raise ValueError(f"GRO file is empty: {path}")
+    fields = lines[-1].split()
+    if len(fields) < 3:
+        raise ValueError(f"GRO box line has fewer than three dimensions: {path}")
+    height = float(fields[2])
+    if height <= 0.0:
+        raise ValueError(f"GRO z box length must be positive: {path}")
+    return height
 
 
 def write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -235,6 +247,8 @@ def main() -> int:
         atoms_by_residue, source_box = membrane_builder._parse_gro_atoms_angstrom(
             source_gro
         )
+        box_height_nm = gro_box_height_nm(source_gro)
+        result["source_box_height_nm"] = box_height_nm
         original_source_reader = membrane_builder._first_dry_relaxed_source
         original_validator = membrane_builder.validate_membrane_plan
         membrane_builder._first_dry_relaxed_source = lambda _package: (
@@ -316,7 +330,7 @@ def main() -> int:
             lammps_acceleration="cpu",
             lammps_ranks=args.jobs,
             pbc_dimensions="xy",
-            target_box_height_nm=BOX_HEIGHT_NM,
+            target_box_height_nm=box_height_nm,
             expected_counterion_count=counterions,
         )
         result["cleanup"] = cleanup

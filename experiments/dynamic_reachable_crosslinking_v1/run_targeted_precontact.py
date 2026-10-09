@@ -72,6 +72,7 @@ pull-ngroups            = {pull_ngroups}
 pull-ncoords            = {pull_ncoords}
 pull-nstxout             = 100
 pull-nstfout             = 100
+pull-pbc-ref-prev-step-com = yes
 {pull_block}
 """
 
@@ -157,17 +158,92 @@ def choose_endpoints(
         distance, delta, site_a, site_b = min(candidates, key=lambda row: row[0])
         reserved.add(planner.endpoint_key(site_a))
         reserved.add(planner.endpoint_key(site_b))
-        selected.append(
-            {
-                "pair": [chain_a, chain_b],
-                "initial_distance_A": distance,
-                "initial_delta_A": [float(value) for value in delta],
-                "pull_direction": [float(value / distance) for value in delta],
-                "site_a": dict(site_a),
-                "site_b": dict(site_b),
-            }
-        )
+        selected.append(selected_row(site_a, site_b, delta, distance))
     return selected
+
+
+def selected_row(
+    site_a: dict[str, Any],
+    site_b: dict[str, Any],
+    delta: np.ndarray,
+    distance: float,
+) -> dict[str, Any]:
+    if distance <= 0.0:
+        raise ValueError("Targeted precontact endpoints must not be coincident")
+    return {
+        "pair": [int(site_a["chain_index"]), int(site_b["chain_index"])],
+        "initial_distance_A": distance,
+        "initial_delta_A": [float(value) for value in delta],
+        "pull_direction": [float(value / distance) for value in delta],
+        "site_a": dict(site_a),
+        "site_b": dict(site_b),
+    }
+
+
+def choose_explicit_endpoints(
+    selector_gro: Path,
+    selector_config: Path,
+    prior_plan: Path,
+    endpoint_pairs: list[tuple[tuple[int, int], tuple[int, int]]],
+) -> list[dict[str, Any]]:
+    prior = planner.load_prior(prior_plan)
+    reserved = {
+        planner.endpoint_key(edge[side])
+        for edge in prior
+        for side in ("site_a", "site_b")
+    }
+    definition = planner.site_definition(selector_config)
+    sites, _residues, box = build_site_inventory(
+        selector_gro,
+        chain_count=planner.CHAIN_COUNT,
+        residues_per_chain=planner.RESIDUES_PER_CHAIN,
+        site_definition=definition,
+    )
+    by_endpoint = {planner.endpoint_key(site): site for site in sites}
+    selected = []
+    for endpoint_a, endpoint_b in endpoint_pairs:
+        if endpoint_a not in by_endpoint or endpoint_b not in by_endpoint:
+            raise ValueError(
+                "Explicit endpoint is absent from the selector structure: "
+                f"{endpoint_a}-{endpoint_b}"
+            )
+        if endpoint_a in reserved or endpoint_b in reserved:
+            raise ValueError(
+                "Explicit endpoint is already reserved by the prior plan: "
+                f"{endpoint_a}-{endpoint_b}"
+            )
+        if endpoint_a[0] == endpoint_b[0]:
+            raise ValueError("Targeted precontact requires endpoints on different chains")
+        site_a = by_endpoint[endpoint_a]
+        site_b = by_endpoint[endpoint_b]
+        delta = np.array(
+            [
+                float(site_b["x_A"]) - float(site_a["x_A"]),
+                float(site_b["y_A"]) - float(site_a["y_A"]),
+                float(site_b["z_A"]) - float(site_a["z_A"]),
+            ]
+        )
+        delta[0] -= round(delta[0] / float(box[0])) * float(box[0])
+        delta[1] -= round(delta[1] / float(box[1])) * float(box[1])
+        distance = float(np.linalg.norm(delta))
+        reserved.update((endpoint_a, endpoint_b))
+        selected.append(selected_row(site_a, site_b, delta, distance))
+    return selected
+
+
+def parse_endpoint_pair(token: str) -> tuple[tuple[int, int], tuple[int, int]]:
+    try:
+        left, right = token.split("-", maxsplit=1)
+        endpoint_a = tuple(int(value) for value in left.split(":", maxsplit=1))
+        endpoint_b = tuple(int(value) for value in right.split(":", maxsplit=1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "Explicit endpoints must use CHAIN:ZERO_BASED_SEQUENCE-"
+            "CHAIN:ZERO_BASED_SEQUENCE notation"
+        ) from exc
+    if len(endpoint_a) != 2 or len(endpoint_b) != 2:
+        raise ValueError("Each explicit endpoint requires a chain and sequence index")
+    return endpoint_a, endpoint_b
 
 
 def main() -> int:
@@ -177,25 +253,45 @@ def main() -> int:
     parser.add_argument("--selector-gro", type=Path, required=True)
     parser.add_argument("--selector-config", type=Path, required=True)
     parser.add_argument("--prior-plan", type=Path, required=True)
-    parser.add_argument("--pairs", nargs="+", required=True)
+    target_group = parser.add_mutually_exclusive_group(required=True)
+    target_group.add_argument("--pairs", nargs="+")
+    target_group.add_argument("--endpoints", nargs="+")
+    parser.add_argument("--target-distance-nm", type=float, default=1.5)
+    parser.add_argument("--force-constant", type=float, default=2000.0)
+    parser.add_argument(
+        "--hold-target",
+        action="store_true",
+        help="Hold every component at the target for the full trajectory instead of ramping",
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gmx", type=Path, required=True)
     args = parser.parse_args()
+    if not 100.0 <= args.force_constant <= 20000.0:
+        raise ValueError("Pull force constant must be between 100 and 20000")
 
     source_gro = args.source_gro.resolve()
     source_topology = args.source_topology.resolve()
     selector_gro = args.selector_gro.resolve()
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    pairs = [tuple(int(value) for value in token.split("-")) for token in args.pairs]
-    if any(len(pair) != 2 or pair[0] >= pair[1] for pair in pairs):
-        raise ValueError("Pairs must use ascending CHAIN-CHAIN notation")
-    selected = choose_endpoints(
-        selector_gro,
-        args.selector_config.resolve(),
-        args.prior_plan.resolve(),
-        pairs,
-    )
+    if args.endpoints:
+        endpoint_pairs = [parse_endpoint_pair(token) for token in args.endpoints]
+        selected = choose_explicit_endpoints(
+            selector_gro,
+            args.selector_config.resolve(),
+            args.prior_plan.resolve(),
+            endpoint_pairs,
+        )
+    else:
+        pairs = [tuple(int(value) for value in token.split("-")) for token in args.pairs]
+        if any(len(pair) != 2 or pair[0] >= pair[1] for pair in pairs):
+            raise ValueError("Pairs must use ascending CHAIN-CHAIN notation")
+        selected = choose_endpoints(
+            selector_gro,
+            args.selector_config.resolve(),
+            args.prior_plan.resolve(),
+            pairs,
+        )
 
     shutil.copy2(source_gro, output_dir / "input.gro")
     shutil.copy2(source_topology, output_dir / "topol.top")
@@ -214,24 +310,66 @@ def main() -> int:
         for start in range(1, atom_count + 1, 15)
     )
     pull_lines = []
-    for coordinate, row in enumerate(selected, start=1):
-        group_a = 2 * coordinate - 1
-        group_b = 2 * coordinate
-        name_a = f"PULL_{coordinate}_A"
-        name_b = f"PULL_{coordinate}_B"
+    coordinate = 0
+    for pair_index, row in enumerate(selected, start=1):
+        group_a = 2 * pair_index - 1
+        group_b = 2 * pair_index
+        name_a = f"PULL_{pair_index}_A"
+        name_b = f"PULL_{pair_index}_B"
         atom_a = int(row["site_a"]["attachment_atom_number"])
         atom_b = int(row["site_b"]["attachment_atom_number"])
         index_lines.extend((f"[ {name_a} ]", str(atom_a), f"[ {name_b} ]", str(atom_b)))
-        target_nm = 1.5
+        target_nm = float(args.target_distance_nm)
+        if not 0.8 <= target_nm <= 2.0:
+            raise ValueError("Target precontact distance must be between 0.8 and 2.0 nm")
         duration_ps = 100.0
-        rate = (target_nm - float(row["initial_distance_A"]) / 10.0) / duration_ps
         direction = row["pull_direction"]
         row["target_distance_nm"] = target_nm
-        row["pull_rate_nm_ps"] = rate
-        pull_lines.extend(
-            (
-                f"pull-group{group_a}-name = {name_a}",
-                f"pull-group{group_b}-name = {name_b}",
+        pull_lines.extend((
+            f"pull-group{group_a}-name = {name_a}",
+            f"pull-group{group_b}-name = {name_b}",
+        ))
+        if args.endpoints:
+            component_rates = []
+            delta = row["initial_delta_A"]
+            for axis in range(3):
+                coordinate += 1
+                sign = -1.0 if float(delta[axis]) < 0.0 else 1.0
+                vector = [0.0, 0.0, 0.0]
+                vector[axis] = sign
+                initial_component_nm = abs(float(delta[axis])) / 10.0
+                target_component_nm = abs(float(direction[axis])) * target_nm
+                rate = (
+                    0.0
+                    if args.hold_target
+                    else (target_component_nm - initial_component_nm) / duration_ps
+                )
+                component_rates.append(rate)
+                pull_lines.extend(
+                    (
+                        f"pull-coord{coordinate}-type = umbrella",
+                        f"pull-coord{coordinate}-geometry = direction-periodic",
+                        f"pull-coord{coordinate}-groups = {group_a} {group_b}",
+                        f"pull-coord{coordinate}-dim = Y Y Y",
+                        f"pull-coord{coordinate}-vec = "
+                        f"{vector[0]:.1f} {vector[1]:.1f} {vector[2]:.1f}",
+                        f"pull-coord{coordinate}-start = "
+                        f"{'no' if args.hold_target else 'yes'}",
+                        *(
+                            (f"pull-coord{coordinate}-init = {target_component_nm:.8f}",)
+                            if args.hold_target
+                            else ()
+                        ),
+                        f"pull-coord{coordinate}-rate = {rate:.8f}",
+                        f"pull-coord{coordinate}-k = {args.force_constant:.6f}",
+                    )
+                )
+            row["pull_rate_nm_ps_components"] = component_rates
+        else:
+            coordinate += 1
+            rate = (target_nm - float(row["initial_distance_A"]) / 10.0) / duration_ps
+            row["pull_rate_nm_ps"] = rate
+            pull_lines.extend((
                 f"pull-coord{coordinate}-type = umbrella",
                 f"pull-coord{coordinate}-geometry = direction-periodic",
                 f"pull-coord{coordinate}-groups = {group_a} {group_b}",
@@ -240,14 +378,13 @@ def main() -> int:
                 f"{direction[0]:.10f} {direction[1]:.10f} {direction[2]:.10f}",
                 f"pull-coord{coordinate}-start = yes",
                 f"pull-coord{coordinate}-rate = {rate:.8f}",
-                f"pull-coord{coordinate}-k = 2000.0",
-            )
-        )
+                f"pull-coord{coordinate}-k = {args.force_constant:.6f}",
+            ))
     (output_dir / "precontact.ndx").write_text("\n".join(index_lines) + "\n")
     (output_dir / "precontact.mdp").write_text(
         MDP_TEMPLATE.format(
             pull_ngroups=2 * len(selected),
-            pull_ncoords=len(selected),
+            pull_ncoords=coordinate,
             pull_block="\n".join(pull_lines),
         )
     )
@@ -270,7 +407,11 @@ def main() -> int:
     audit = {
         "created_at": utc_timestamp(),
         "phase": "isolated_topology_directed_precontact",
-        "policy_version": "targeted_precontact_original_ff_100ps_k2000_v3",
+        "policy_version": "targeted_precontact_original_ff_100ps_k2000_v7",
+        "target_distance_nm": float(args.target_distance_nm),
+        "force_constant_kJ_mol_nm2": float(args.force_constant),
+        "hold_target": bool(args.hold_target),
+        "target_selection_mode": "explicit_endpoints" if args.endpoints else "chain_pairs",
         "accepted": accepted,
         "source_gro": str(source_gro),
         "source_gro_sha256": sha256(source_gro),

@@ -15883,3 +15883,42 @@ angle fail=0、piercing=0、wall violation=0；缺失 bond/angle 参数均为 0�
 诊断包、提出新假设和隔离实验，但它不能在生产运行中静默修改科学门槛或直接宣布通过。这样可以把本轮
 已经证明具有普适性的经验固化进算法，同时承认新型失败仍需要研究推理，而不是把 CrossParGen 错误地
 包装成无所不能的专家系统。
+
+## 2026-10-09：将 15 nm 动态可达流程扩展到 17.5 和 20.0 nm
+
+用户要求使用与 15 nm 相同的原则制备 17.5 和 20.0 nm、10 条 DP150 链、120 条 XLK 的二维交联膜。
+本轮仍坚持“远距离全图只用于规划预接触，正式成键瞬间新增边必须重新读取当前坐标并落在 10--20 A”这一
+边界。为避免实验脚本继续隐含 15 nm 假设，`run_staged_batch.py` 改为从每个输入 GRO 的 box line 读取
+真实 z 盒高；17.5 和 20.0 nm 因而使用相同执行器而不需要厚度专用分支。受控预接触新增显式端点模式，
+将端点位移拆成 x/y/z 三个 `direction-periodic` pull coordinate，并支持 ramp 或在完整 100 ps 内保持
+目标分量。实践表明，对最后一批相距数纳米的指定端点，单次 ramp 可能在轨迹结束时只瞬时到达目标，
+随后又回弹；以 10,000 kJ mol-1 nm-2 在目标位置 hold 一段后，才可稳定进入正式 10--20 A 窗口。
+
+两个厚度都出现了“当前阶段合法但无法扩展到最终 120 条”的组合死端。新增的
+`plan_final_extensible.py` 先在全距离候选图上联合求解剩余边，再检查 stage110/stage115 子集是否还能完成
+最终约束；该结果明确标记为 `guide_only` 和 `accepted=false`。预接触后 `materialize` 必须从最新 GRO
+刷新端点坐标，同时验证新增边距离和完整阶段拓扑合同，只有此时才可生成正式 accepted plan。17.5 nm
+从已验收的 110-link 状态回溯重选 stage115/120；20.0 nm 从 stage105 联合重选最后 15 条，依次完成
+110、115 和 120。最终两套都满足：每链 24 个端点、branch 3--8 各 40 个端点、40 类链对覆盖、每链
+至少 7 个伙伴、单链对最多 5 条、端点唯一且链图为单一连通分量。
+
+17.5 nm 的最终批次位于
+`experiments/dynamic_reachable_crosslinking_v1/17.5nm/batch_120_final/`，原力场 EM 终态为
+`package/cleanup_profiles/post_crosslink_product/workdir/final_lbfgs.gro`。随后 100 ps、300 K、固定盒高、
+`pbc=xy` 的无偏原力场验证位于 `17.5nm/final_stability_100ps/`，审计为 `accepted=true`；轨迹末端
+bond fail=0、angle fail=0、piercing=0、wall violation=0，网络 component_count=1，120 个 XLK 均有
+正确外部连接，`grompp` 和 `mdrun` 返回码均为 0。
+
+20.0 nm 的最终 120-link 模板重建先产生大量异常键及 3 个穿环。局部修复将其清零，但前两次原力场
+EM 后穿环重新出现，因此严格按统一状态机返回定向去穿环和多核 LAMMPS soft 修复；两轮仍不能得到稳定
+终态后，才进入后置 soft-NPT。只执行一个 10,000-step 分段便通过随后原力场 EM 和全部硬 QC，批次路径为
+`experiments/dynamic_reachable_crosslinking_v1/20.0nm/batch_120_final/`，原力场终态为
+`package/cleanup_profiles/post_crosslink_product/workdir/final_segmented_soft_npt_forcefield_em.gro`。最终
+100 ps 无偏验证也为 `accepted=true`，bond fail=0、angle fail=0、piercing=0、wall violation=0、
+component_count=1、XLK count=120，`grompp=0`、`mdrun=0`。
+
+这里必须区分“当前硬 QC 接受”和“材料占满名义盒高”。17.5 nm 无偏测试末端的非 counterion z 跨度
+约为 15.457 nm；20.0 nm 则从测试前的 19.510 nm 收缩到约 11.926 nm，15 个 z 分箱中有 10 个被占据。
+因此 20.0 nm 结果是一个拓扑、几何和短时稳定性均合格且盒高保持 20 nm 的模型，但不能据此宣称材料
+持续占满 20 nm。若科研问题把“实际材料厚度接近名义厚度”也作为验收条件，应另行增加 z 占据率或跨度
+硬门槛；不能把现有 `accepted=true` 扩大解释为厚度门槛也已通过。
