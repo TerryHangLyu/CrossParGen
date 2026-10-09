@@ -16050,3 +16050,41 @@ Git 忽略实验目录，没有修改正式 selector、生产 run-dir、LAMMPS/G
 相比之下，先尝试不可行的 K=1 再扩至 K=2 共耗 48.43 s。因此最终生产建议进一步简化：当前规模直接
 使用完整候选图的 feasibility MILP，不默认引入候选稀疏状态机；也不继续优化精确保留旧 pair counts
 这一非硬门槛偏好。候选缩减只作为未来远大于 45,000 edges 时的内部后备，而且不增加用户模式选项。
+
+## 2026-10-10: 20 nm adaptive endpoint-distance-window isolation
+
+The user requested a 20 nm system181 isolation test that retains the lower
+endpoint-distance limit at 10 A, starts with the production 50 A upper limit,
+and increases only that upper limit by 5 A whenever the selector cannot satisfy
+all hard gates. We agreed that selector feasibility alone is insufficient: the
+first feasible 120-link plan must continue through all-atom linker placement,
+the current geometry-repair state machine, original-force-field GROMACS EM,
+formal annealing, and thickness/uniformity QC. The experiment is deliberately
+kept outside production defaults and does not permit the topology-only fallback.
+Before inspecting the final result, the thickness interpretation was fixed at a
+strong robust-z-span target of 17.0 nm (85% of the 20 nm box), a minimum
+reasonable span of 16.0 nm (80%), at least 14/15 occupied z bins, and no more
+than one consecutive empty interior bin, in addition to all existing chemical,
+topological, wall, connectivity, geometry, and original-force-field EM gates.
+
+隔离扫描结果显示，10--50、10--55 和 10--60 A 窗口在全部现有拓扑硬约束下均为 MILP 不可行；
+10--65 A 是首个可行窗口，共有 38,522 条候选边，1.747 s 内得到 120 条边和 240 个唯一端点。
+最终方案的链对覆盖为 40、最小伙伴度为 7、单链对最多 5 条，所有 branch、序列间隔和最大未交联
+区段门槛均通过。所选距离为 10.423--64.886 A，其中 12 条超过 50 A。该方案随后完成全原子构建、
+常规局部修复和原力场 EM；两轮仍未完全通过后进入既有分段 soft-NPT，第一段 10,000 steps 即通过，
+之后的原力场 EM、bond、angle、piercing、wall 和单一连通网络门槛均通过。
+
+100 bar 正式退火运行到完整的 7379.2 ps checkpoint 时，用户根据中间表现要求优雅停止并从同一坐标、
+速度和盒子建立 200 bar 隔离分支。该点非 Cl 原子的 0.5%--99.5% z 跨度为 17.184 nm、15/15 分箱
+有占据，xy 面积为 25.753 nm2。200 bar 分支保留原温度程序的剩余部分、双墙、`pbc=xy`、
+semiisotropic 和 z 压缩率为零，只把 xy 参考压强从 100 改为 200 bar；从 7379.2 ps 继续到总时间
+11 ns 后执行原力场 post-EM，Fmax 为 451.511 kJ/mol/nm。
+
+200 bar 确实把 xy 面积压到 22.158 nm2，但 post-EM 后稳健 z 跨度反而降至 15.645 nm，只有
+14/15 分箱有占据。轨迹表明前约 500 ps 内跨度已降至约 15.67 nm，之后在高温保温和降温阶段始终
+维持约 15.6 nm。最终 bond fail=0、angle fail=0、piercing=0、缺参=0、planarity hard fail=0、
+共价网络分量=1、墙面违规=0，全部严格拓扑和空间均匀性检查也通过；但是它低于事先固定的 16.0 nm
+最小合理厚度，因此实验总判定为失败。结论是提高 xy 压强能够压缩面内面积，却不会自动迫使网络填满
+z，反而伴随 z 收缩；目前不能据此修改生产 selector 距离窗或生产压强默认值。完整数据和审计位于
+`experiments/layered_reachable_thickness_v1/20.0nm/adaptive_distance_window_v1/`，200 bar 轨迹为
+`pressure_200bar_from_7379p2ps/formal_annealing_200bar.xtc`。
