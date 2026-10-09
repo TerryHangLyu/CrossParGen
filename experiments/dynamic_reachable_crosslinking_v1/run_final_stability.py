@@ -14,6 +14,7 @@ from crosspargen.fixed_z_box import audit_gro_wall_clearance
 from crosspargen.membrane_geometry_qc import run_membrane_visual_geometry_qc
 from crosspargen.pe_aromatic_cleanup import _qc
 from crosspargen.topology import audit_network_connectivity
+from thickness_contract import audit_material_thickness
 
 
 MDP = """; Isolated final stability test for dynamic reachable crosslinking.
@@ -121,6 +122,9 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gmx", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--minimum-robust-z-span-fraction", type=float, default=0.0)
+    parser.add_argument("--minimum-occupied-z-bin-fraction", type=float, default=0.0)
+    parser.add_argument("--maximum-interior-empty-z-bin-run", type=int)
     args = parser.parse_args()
 
     source_gro = args.source_gro.resolve()
@@ -152,6 +156,7 @@ def main() -> int:
     wall: dict[str, Any] | None = None
     connectivity: dict[str, Any] | None = None
     occupancy_after: dict[str, Any] | None = None
+    thickness_after: dict[str, Any] | None = None
     if mdrun_rc == 0 and final_gro.is_file():
         qc = _qc(output_dir, final_gro.name, "stability", args.jobs)
         visual = run_membrane_visual_geometry_qc(
@@ -171,6 +176,12 @@ def main() -> int:
             expected_component_count=1,
         )
         occupancy_after = z_occupancy(final_gro)
+        thickness_after = audit_material_thickness(
+            final_gro,
+            minimum_robust_span_fraction=args.minimum_robust_z_span_fraction,
+            minimum_occupied_bin_fraction=args.minimum_occupied_z_bin_fraction,
+            maximum_interior_empty_run=args.maximum_interior_empty_z_bin_run,
+        )
     accepted = bool(
         grompp_rc == 0
         and mdrun_rc == 0
@@ -183,6 +194,8 @@ def main() -> int:
         and wall.get("accepted")
         and connectivity
         and connectivity.get("accepted")
+        and thickness_after
+        and thickness_after.get("accepted")
     )
     audit = {
         "created_at": utc_timestamp(),
@@ -203,6 +216,8 @@ def main() -> int:
         "final_gro_sha256": sha256(final_gro) if final_gro.is_file() else None,
         "z_occupancy_before": z_occupancy(source_gro),
         "z_occupancy_after": occupancy_after,
+        "material_thickness_before": audit_material_thickness(source_gro),
+        "material_thickness_after": thickness_after,
         "geometry_qc": qc,
         "membrane_geometry_qc": visual,
         "wall_clearance": wall,

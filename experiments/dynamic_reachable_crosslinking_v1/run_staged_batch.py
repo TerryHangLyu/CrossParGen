@@ -19,6 +19,7 @@ from crosspargen.dry2d_integrated import (
     run_pre_relaxation_qc,
 )
 import crosspargen.membrane_builder as membrane_builder
+from thickness_contract import audit_material_thickness, gro_box_nm
 
 
 CHAIN_COUNT = 10
@@ -212,6 +213,11 @@ def main() -> int:
     parser.add_argument("--lmp", type=Path, required=True)
     parser.add_argument("--mpiexec", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--reference-xy-nm", type=float, nargs=2)
+    parser.add_argument("--maximum-xy-expansion-ratio", type=float)
+    parser.add_argument("--minimum-robust-z-span-fraction", type=float, default=0.0)
+    parser.add_argument("--minimum-occupied-z-bin-fraction", type=float, default=0.0)
+    parser.add_argument("--maximum-interior-empty-z-bin-run", type=int)
     args = parser.parse_args()
 
     output_dir = args.output_dir.resolve()
@@ -354,6 +360,37 @@ def main() -> int:
             raise RuntimeError("counterion_final_validation_failed")
 
         final_structure = Path(str(cleanup["final_structure"])).resolve()
+        final_box = gro_box_nm(final_structure)
+        reference_xy = (
+            tuple(float(value) for value in args.reference_xy_nm)
+            if args.reference_xy_nm
+            else tuple(float(value) for value in gro_box_nm(source_gro)[:2])
+        )
+        xy_expansion = max(
+            final_box[0] / reference_xy[0], final_box[1] / reference_xy[1]
+        )
+        xy_accepted = bool(
+            args.maximum_xy_expansion_ratio is None
+            or xy_expansion <= args.maximum_xy_expansion_ratio
+        )
+        thickness = audit_material_thickness(
+            final_structure,
+            minimum_robust_span_fraction=args.minimum_robust_z_span_fraction,
+            minimum_occupied_bin_fraction=args.minimum_occupied_z_bin_fraction,
+            maximum_interior_empty_run=args.maximum_interior_empty_z_bin_run,
+        )
+        result["material_thickness_contract"] = thickness
+        result["xy_box_contract"] = {
+            "accepted": xy_accepted,
+            "reference_xy_nm": list(reference_xy),
+            "final_xy_nm": list(final_box[:2]),
+            "maximum_expansion_ratio": args.maximum_xy_expansion_ratio,
+            "effective_expansion_ratio": xy_expansion,
+        }
+        if not xy_accepted:
+            raise RuntimeError("xy_box_expansion_contract_failed")
+        if not thickness["accepted"]:
+            raise RuntimeError("material_thickness_contract_failed")
         next_source = output_dir / "next_selector_source.gro"
         result["selector_view"] = selector_view(final_structure, next_source)
         result["final_structure"] = str(final_structure)
