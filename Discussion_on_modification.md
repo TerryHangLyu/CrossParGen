@@ -16117,3 +16117,15 @@ energy-saturation 阶段，不增加新的 CrossParGen 模式或服务器架构�
 commit、包哈希、环境和批次状态；任一体系发生硬失败时整批立即停止，不会掩盖错误并继续消耗后续
 资源。再次用同一条 `nohup` 命令启动时，已存在的 run-dir 由 CrossParGen 原有审计和 checkpoint
 自动判定复用/续跑边界，不需要用户指定 `--skip-*` 或 `--resume-from`。
+
+### 2026-10-11 运行状态检查
+
+本机 nohup 批次于 00:18 启动。6.0 nm、6 chains、72 XLK 体系在 03:20 完成，
+`dry2d_completion_audit.json`、正式退火和最终 QC 均 accepted=true；最终原力场 EM 的
+Fmax=98.184967 kJ mol^-1 nm^-1，bond fail、angle fail 和 piercing 均为零，selector 只调用一次。
+
+随后批次进入 9.0 nm、9 chains、108 XLK 体系。其装箱、first-dry、交联选择、交联后 cleanup 和
+正式退火前 QC 均已完成；pre/post-crosslink cleanup 的 bond fail、angle fail 和 piercing 均为零。
+检查时正在运行正式 11 ns GROMACS 退火：前三段均 advanced=true、returncode=0，累计到 941.2 ps；
+第 4 段日志在 12 秒观察窗内持续增长，瞬时记录已到约 1065 ps，因此任务仍在正常推进而非停滞。
+当前日志未发现 traceback、RuntimeError、GROMACS fatal error、Lost atoms、NaN 或 MPI abort。
