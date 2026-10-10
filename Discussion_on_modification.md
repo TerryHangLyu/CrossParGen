@@ -16129,3 +16129,10 @@ Fmax=98.184967 kJ mol^-1 nm^-1，bond fail、angle fail 和 piercing 均为零�
 检查时正在运行正式 11 ns GROMACS 退火：前三段均 advanced=true、returncode=0，累计到 941.2 ps；
 第 4 段日志在 12 秒观察窗内持续增长，瞬时记录已到约 1065 ps，因此任务仍在正常推进而非停滞。
 当前日志未发现 traceback、RuntimeError、GROMACS fatal error、Lost atoms、NaN 或 MPI abort。
+
+第二次检查时，6.0 nm 体系仍保持完整通过。9.0 nm 体系的正式退火已用 37 个成功分段达到完整
+11000 ps，`formal_annealing_audit.json` 和 `post_annealing_dry_qc.json` 均 accepted=true；随后进入
+能量饱和搜索。第 3 周期结束时能量为 -481691.69 kJ/mol，当前最佳值为 -483129.94 kJ/mol，连续
+无显著改善次数为 1/2。检查时正在第 4 周期的降温阶段，最新分段日志在 10 秒内由 78,570 bytes
+增长到 95,445 bytes，模拟时间约 946 ps，证明任务持续运行。12--24 nm 的后续体系尚未启动，主日志
+中仍未发现 traceback、RuntimeError、fatal error、Lost atoms、NaN、segmentation fault 或 MPI abort。
