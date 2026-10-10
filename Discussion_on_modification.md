@@ -16103,3 +16103,17 @@ z，反而伴随 z 收缩；目前不能据此修改生产 selector 距离窗或
 OpenMP 线程、8 个 CPU LAMMPS ranks、完整 topology/cleanup/formal annealing 和 energy-saturation
 阶段。默认 selector 先使用 10--50 A 窗口，若拓扑硬约束不可行则由当前生产实现自动进入完整跨链图；
 所有化学、拓扑、几何、墙面和原力场 EM 硬门槛保持不变，空间均匀性继续完整记录为 report-only。
+
+## 2026-10-11：本机 nohup 顺序提交方案
+
+用户决定不再通过 Slurm 提交上述七套 system181 链数/盒高同比例系列，而是在本机使用 `nohup`。为避免
+七个后台进程争用同一块 GPU 和 CPU，新增 `scripts/run_system181_chain_scaled_dry2d_nohup.sh`，整批仅
+启动一个后台 worker，并按 6、9、12、15、18、21、24 nm 顺序执行。脚本固定使用经 SHA256 校验的
+`PYRIDINE_181_LIGPARGEN_RESP.cpgpkg`、`xpoly-gpu` 环境、8 个 GROMACS OpenMP 线程和 8 个
+LAMMPS CPU MPI ranks；每套仍由正式 `dry2d-build` 完成 topology、cleanup、formal annealing 和
+energy-saturation 阶段，不增加新的 CrossParGen 模式或服务器架构选项。
+
+每套体系使用独立的持久 run-dir 和追加式控制台日志。批次使用 `flock` 防止重复启动，记录 PID、Git
+commit、包哈希、环境和批次状态；任一体系发生硬失败时整批立即停止，不会掩盖错误并继续消耗后续
+资源。再次用同一条 `nohup` 命令启动时，已存在的 run-dir 由 CrossParGen 原有审计和 checkpoint
+自动判定复用/续跑边界，不需要用户指定 `--skip-*` 或 `--resume-from`。
