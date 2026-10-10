@@ -16088,3 +16088,18 @@ semiisotropic 和 z 压缩率为零，只把 xy 参考压强从 100 改为 200 b
 z，反而伴随 z 收缩；目前不能据此修改生产 selector 距离窗或生产压强默认值。完整数据和审计位于
 `experiments/layered_reachable_thickness_v1/20.0nm/adaptive_distance_window_v1/`，200 bar 轨迹为
 `pressure_200bar_from_7379p2ps/formal_annealing_200bar.xtc`。
+
+## 2026-10-11：盒高、主链数和交联剂数同比例增长的 dry2d 设计
+
+用户提出新的 system181 二维膜系列：盒高依次为 6、9、12、15、18、21 和 24 nm，主链数分别与盒高
+数值相同，DP 保持 150，每套交联剂数保持为主链数的 12 倍。因此七套参数为 `(6, 6, 72)`、
+`(9, 9, 108)`、`(12, 12, 144)`、`(15, 15, 180)`、`(18, 18, 216)`、`(21, 21, 252)` 和
+`(24, 24, 288)`，元组依次表示盒高 nm、链数和 XLK 数。该设计维持每条主链 12 个双官能交联剂，
+避免此前增加链数却固定交联剂绝对数量而改变交联比的问题。
+
+执行方案继续使用同一 `PYRIDINE_181_LIGPARGEN_RESP.cpgpkg` 和正式 `crosspargen dry2d-build` 入口。
+命令不显式传入 xy 盒长，让 CrossParGen 按每套当前链原子数、目标装箱密度和 z 盒高重新计算 xy；不
+继承化学包内历史 `box_nm`。每套使用独立 run-dir 和 system label，DP150、候选数 1、8 个 GROMACS
+OpenMP 线程、8 个 CPU LAMMPS ranks、完整 topology/cleanup/formal annealing 和 energy-saturation
+阶段。默认 selector 先使用 10--50 A 窗口，若拓扑硬约束不可行则由当前生产实现自动进入完整跨链图；
+所有化学、拓扑、几何、墙面和原力场 EM 硬门槛保持不变，空间均匀性继续完整记录为 report-only。
