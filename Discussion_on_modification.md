@@ -16144,3 +16144,14 @@ kJ mol^-1 nm^-1，四套的 bond fail、angle fail 和 piercing 均为零。批�
 first-dry 11 ns 退火。40 个分段均 advanced=true、returncode=0，checkpoint 已到 8006.2 ps；第 41
 段日志在 10 秒内由 33,672 bytes 增至 47,172 bytes，实时步数约 8,046,000。21 和 24 nm 尚未启动，
 批次主日志仍没有任何匹配的硬错误。
+
+第四次检查跨至 2026-10-12。6、9、12、15 nm 仍全部通过，18 nm 已完成 11 ns first-dry、selector
+和交联后 cleanup。该体系的 selector 只调用一次并 accepted=true；交联后常规局部修复与两轮原力场
+EM 后仍需恢复，因此状态机进入一轮 10,000-step 分段 soft-NPT。该轮 MPI affinity 审计成功，随后
+原力场 EM 和全部硬门槛通过，soft-NPT recovery 的 accepted=true、stop_reason 为
+`original_forcefield_em_and_all_hard_gates_passed`。post-crosslink final QC 的 bond fail、angle fail、
+piercing 均为零，Fmax=475.04675 kJ mol^-1 nm^-1；整体 cleanup 和 pre-EM checkpoint 均通过。
+
+18 nm 随后进入正式 11 ns 退火。前三段均 advanced=true、returncode=0，审计 checkpoint 为
+477.9 ps；正在执行的第 4 段实时日志已到约 629 ps，并在 10 秒内由 116,752 bytes 增长至
+126,877 bytes。21 和 24 nm 尚未启动，批次仍无硬错误。
