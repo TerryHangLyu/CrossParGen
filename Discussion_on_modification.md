@@ -16181,3 +16181,11 @@ advanced=true、returncode=0，checkpoint 时间为 9515.8 ps；正在运行的�
 `formal_annealing_audit.json`、`post_annealing_dry_qc.json`、energy-search 总审计、
 `dry2d_completion_audit.json` 或外层 `completed.txt`。因此准确状态是正式退火约完成 87% 且正常运行，
 不能提前列入已完成膜厚统计；后续还需退火后 QC 和能量饱和搜索。
+
+下一次检查时，18 nm 的正式退火已用 70 个成功分段达到完整 11000 ps，
+`formal_annealing_audit.json` 与 `post_annealing_dry_qc.json` 均 accepted=true。任务进入能量饱和搜索：
+第 3 周期结束能量为 -971826.75 kJ/mol，当前记录的最佳值约 -971783 kJ/mol，连续无显著改善次数
+达到 1/2；第 4 周期已完成升温和高温保持，降温阶段最后一段正常打印 `Finished mdrun on rank 0`。
+此时仍未生成 energy-search 总审计、`dry2d_completion_audit.json` 或外层 `completed.txt`，所以科学上的
+正式退火已经通过，但整套任务尚需完成第 4 周期 300 K 保持、能量评估和最终验收。21、24 nm 尚未
+开始，日志无硬错误。
