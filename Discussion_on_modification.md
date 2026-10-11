@@ -16136,3 +16136,11 @@ Fmax=98.184967 kJ mol^-1 nm^-1，bond fail、angle fail 和 piercing 均为零�
 无显著改善次数为 1/2。检查时正在第 4 周期的降温阶段，最新分段日志在 10 秒内由 78,570 bytes
 增长到 95,445 bytes，模拟时间约 946 ps，证明任务持续运行。12--24 nm 的后续体系尚未启动，主日志
 中仍未发现 traceback、RuntimeError、fatal error、Lost atoms、NaN、segmentation fault 或 MPI abort。
+
+第三次检查时，6、9、12 和 15 nm 四套体系均已完整结束，completion、formal annealing 和 final QC
+全部 accepted=true；其最终 Fmax 分别为 98.184967、75.962273、75.103142 和 84.830170
+kJ mol^-1 nm^-1，四套的 bond fail、angle fail 和 piercing 均为零。批次已进入 18 nm、18 chains、
+216 XLK；初始 18 链装箱完成，初始局部结构修复后的 bond fail=0、piercing=0，正在执行未交联膜
+first-dry 11 ns 退火。40 个分段均 advanced=true、returncode=0，checkpoint 已到 8006.2 ps；第 41
+段日志在 10 秒内由 33,672 bytes 增至 47,172 bytes，实时步数约 8,046,000。21 和 24 nm 尚未启动，
+批次主日志仍没有任何匹配的硬错误。
