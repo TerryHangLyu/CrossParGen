@@ -16189,3 +16189,10 @@ advanced=true、returncode=0，checkpoint 时间为 9515.8 ps；正在运行的�
 此时仍未生成 energy-search 总审计、`dry2d_completion_audit.json` 或外层 `completed.txt`，所以科学上的
 正式退火已经通过，但整套任务尚需完成第 4 周期 300 K 保持、能量评估和最终验收。21、24 nm 尚未
 开始，日志无硬错误。
+
+后续检查显示 18 nm 的第 4 个能量搜索周期完整结束，quenched energy 降至 -973077.56 kJ/mol，成为
+新的最佳值并被判定为 significant improvement，因此 no-improvement streak 从 1/2 重置为 0/2；这是
+程序继续第 5 周期而未立刻结束的正确原因。第 5 周期 2000 ps 升温已完成，检查时正在 1500 K 高温
+保持阶段，实时约 136/1000 ps；当前日志在 10 秒内由 98,280 bytes 增至 107,775 bytes。18 nm 的
+formal annealing 和 post-annealing QC 仍保持 accepted=true，但 energy search 和最终 completion 尚未
+完成。21、24 nm 尚未启动，整个批次无硬错误。
