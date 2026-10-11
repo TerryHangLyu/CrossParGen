@@ -16172,3 +16172,12 @@ piercing 均为零，Fmax=475.04675 kJ mol^-1 nm^-1；整体 cleanup 和 pre-EM 
 2.51%、1.60%，表明较高体系的相对厚度均匀性反而更好。结论是链数与盒高同比例增长确实产生了
 随名义高度近似线性增厚、无宏观真空且高度居中的膜；但论文分析应把实测稳健 z 跨度作为膜厚，不能
 把 `box_z` 直接当成物理膜厚。
+
+### 2026-10-12 18 nm 完成状态复核
+
+18 nm 体系尚未完成整套 dry2d 工作流。检查时正式 11 ns 退火已有 60 个审计完成分段，全部
+advanced=true、returncode=0，checkpoint 时间为 9515.8 ps；正在运行的第 61 段日志在 10 秒内由
+65,840 bytes 增至 77,378 bytes，实时步数约 9,599,000，即约 9599 ps。此时尚无
+`formal_annealing_audit.json`、`post_annealing_dry_qc.json`、energy-search 总审计、
+`dry2d_completion_audit.json` 或外层 `completed.txt`。因此准确状态是正式退火约完成 87% 且正常运行，
+不能提前列入已完成膜厚统计；后续还需退火后 QC 和能量饱和搜索。
