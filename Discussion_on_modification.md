@@ -16254,3 +16254,16 @@ GROMACS L-BFGS 已正常结束，日志记录 Fmax=83.742203 kJ mol^-1 nm^-1 且
 `cleanup_em_retry1_r1_pushring` 局部修复。SIGTERM 到达时正运行这一 post-EM 修复子步骤，其输出尚未
 形成 completed checkpoint。以后恢复时应从已验证 checkpoint 和未完成的 post-EM 修复边界继续，
 不应丢弃 6--18 nm 的五套完整结果或 21 nm 已完成的前置阶段。
+
+### 2026-10-13 chain-scaled 批次重启方法
+
+用户询问如何重启人工中止的批次。核查确认 `batch_status.txt` 保存了
+`state=failed_or_interrupted`、`exit_code=143`；旧 `.chain_scaled_dry2d.lock` 只是 flock 的锁文件载体，
+进程退出后锁已自动释放，无需删除。推荐从仓库根目录再次以 nohup 启动同一个
+`scripts/run_system181_chain_scaled_dry2d_nohup.sh`，并把 launcher 输出追加到原
+`chain_scaled_series.nohup.out`。脚本会覆盖 stale `batch.pid` 和状态文件。
+
+虽然脚本仍按 6、9、12、15、18、21、24 nm 顺序调用，但 `dry2d-build` 在
+`dry2d_completion_audit.json` 与当前请求一致且 terminal selection 已完成时会直接打印并复用 completed
+candidate。故 6--18 nm 不会重算昂贵阶段；21 nm 将由自动 resume planner 从已有 checkpoint 恢复，
+完成后再启动尚未生成 run-dir 的 24 nm。正常重启不应删除任何 lock、audit、checkpoint、GRO 或日志。
