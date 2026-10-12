@@ -16355,3 +16355,17 @@ A=55、A+B=73、current mode directly suitable=33、current+modest=73。但这�
 查询时间、PDF/SI 页面和 DOI 解析日志，因此尚未完全满足原提示词要求的逐项证据核验。任何体系进入
 正式 benchmark 前，仍须核对原文/SI，冻结 CRU/CU、反应位点、产物状态、离去原子、净电荷/
 counterion 与参数化需求，再判断是 current mode、modest extension 还是需要新 backend/template。
+
+### 2026-10-13 landscape 二轮证据核验提示词策略
+
+用户决定继续要求 ChatGPT 将现有 landscape 补充到原提示词规定的证据标准。建议不再要求一次性“重新
+总结96条”，而是把任务定义为对现有 JSON/XLSX/Markdown 的逐条 evidence remediation：每批只处理
+8--12 条，必须实际打开 DOI 落地页、期刊正文和可得 SI，记录证据层级、精确页码/图号/表号/段落、
+访问状态与不能核实的字段；不得以 DOI 存在、搜索摘要或综述转述冒充原始证据。
+
+每批应输出 verified records、field-level evidence matrix、change log、unresolved queue 和 updated counts，
+且只允许在有新证据时修改原值。`verified` 仅用于已查看原始来源并能定位证据的字段；只能访问摘要、
+综述或二手来源时分别标记，无法访问或化学产物不唯一时保留 `not_resolved`。CrossParGen
+compatibility 必须与文献事实分开评估：先冻结 chemistry contract，再依据当前代码和文档判断
+current/modest/new-backend/future-template。二轮工作优先核验 A 类和推荐 benchmark，完成一批后保存
+机器可读 JSON/CSV 及可继续的 checkpoint，再进入下一批。
