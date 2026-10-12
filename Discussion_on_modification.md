@@ -16203,3 +16203,14 @@ streak 达到 1/2。任务随后进入第 7 周期；检查时升温日志实时
 104,188 bytes 增至 114,313 bytes。若第 7 周期也无显著改善，patience 将达到 2/2 并正常停止；若
 再次改善，则继续但最多到第 10 周期。18 nm 尚无最终 completion，21、24 nm 尚未启动，日志仍无
 硬错误。
+
+下一次检查时，18 nm 的第 7 周期 quenched energy 为 -972472.56 kJ/mol，没有刷新第 5 周期的
+-973455.31 kJ/mol 最佳值，因此 no-improvement streak 达到 2/2 并正常结束能量搜索。外层
+`completed.txt` 与 `dry2d_completion_audit.json` 已生成，completion accepted=true、crosslinks=216；
+最终 QC accepted=true，bond fail、angle fail、piercing 均为零，Fmax=90.634666
+kJ mol^-1 nm^-1。18 nm 至此成为第 5 套完整完成体系。
+
+批次随后自动进入 21 nm、21 chains、252 XLK。21 链初始装箱完成，初始 soft cleanup 后 bond fail=0、
+piercing=0，正在执行 first-dry 11 ns 退火。24 个审计完成分段均 advanced=true、returncode=0，
+checkpoint 到 4147.1 ps；第 25 段实时日志约 4192 ps，并在 10 秒内由 40,780 bytes 增至 51,580
+bytes。24 nm 尚未启动，批次无硬错误。
