@@ -16240,3 +16240,17 @@ angle fail=0、piercing=0；最终 bond 最大绝对偏差为 0.178742 A。生�
 `-nb gpu -pme cpu -bonded cpu -gpu_id 0`。主 batch 和 CrossParGen 进程均存活，日志及审计中仍无
 硬错误。当前完整完成数仍为 5/7；21 nm 尚需通过本轮 GROMACS EM、最终 QC、正式 11 ns 退火和
 能量饱和搜索，24 nm 尚未启动。
+
+### 2026-10-12 人工中止 chain-scaled 批次
+
+按用户要求，向该批次的独立进程组 PGID 66411 发送 SIGTERM。等待 8 秒后进程组为空，并再次确认
+没有残留 CrossParGen、GROMACS、LAMMPS、21 nm 或 24 nm 子进程；24 nm 在中止前始终没有启动。
+本次只停止运行，没有删除或改写既有完成结果。
+
+21 nm 的中止边界可明确追溯：iteration 000 已事务式写入 `completed_audit.json` 和
+`latest_valid_checkpoint.json`，`pre_em_geometry_repair_audit.json` 仍为 accepted=true。随后原力场
+GROMACS L-BFGS 已正常结束，日志记录 Fmax=83.742203 kJ mol^-1 nm^-1 且 `Finished mdrun on rank 0`；
+但该 EM 输出的 fresh QC 检出 bond fail=7、angle fail=0、piercing=1，因此程序正确进入
+`cleanup_em_retry1_r1_pushring` 局部修复。SIGTERM 到达时正运行这一 post-EM 修复子步骤，其输出尚未
+形成 completed checkpoint。以后恢复时应从已验证 checkpoint 和未完成的 post-EM 修复边界继续，
+不应丢弃 6--18 nm 的五套完整结果或 21 nm 已完成的前置阶段。
