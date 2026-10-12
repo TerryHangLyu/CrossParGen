@@ -16490,3 +16490,22 @@ radical initiator、TAIC/TAC/TMPTMA/PETA/TMPTA coagent 可能参与并保留于�
 压缩成唯一 branch--linker--branch。还需记录 chain scission、grafting、branching、环化、挥发副产物
 和交联位点分布，并核实旧的 reactive/all-atom model 与力场说法。完成后预期 reviewed=70、
 pending=26、evidence cells=1400，并生成 Batch 8 checkpoint。
+
+### 2026-10-13 landscape v2 第七批产物复核
+
+第七批新增 B02、B03、B04、B05、B06、B07、B08、B09、B10、B11，累计 reviewed=70、pending=26、
+evidence cells=1400、change log=972、unresolved=871。最初读取时主累计 JSON 仍是第六批副本，而
+checkpoint、Markdown 和两个 XLSX 已是第七批；用户补下载后，主 JSON 更新为 batch=7，五份文件
+恢复一致。70 个 ID 唯一且各有 20 个字段，结构化数组无完全重复或自然键重复；Excel 的
+evidence/reviewed/change/source 与 unresolved/contracts 为 1400/70/972/72 和 871/70，且第六批
+四个历史数组前缀的 SHA256 均与 checkpoint 记录一致。
+
+本批 200 个证据字段由 abstract_only=61、not_resolved=90、inferred_from_source=30、
+verified_primary_text=6、verified_bibliographic_only=10、contradicted_by_source=3 构成；仍无完整逐原子
+chemistry contract，也无 CrossParGen 代码级适用性验证。关键纠错为：B02 原文使用
+1,3-bis(t-butyl-peroxy-isopropyl)benzene 而非旧记录的 DCP；B06 的可访问摘要只写 unspecified
+peroxide，不能确认 DCP；B11 是 Co-60 gamma irradiation under nitrogen，不含化学过氧化物；B08
+仅在摘要层面以 IR 支持 TMPTMA 并入 EVA 网络，不能据此假定唯一三臂桥。B03--B10 多数只获得摘要，
+并且 coagent graft、直接 C--C 交联、均聚、环化和 chain scission 的比例未解析，因此应继续保留为
+provisional B，而不能直接转成 CrossParGen product-state 模板。第八批 checkpoint 为 B12、B13、
+B14、B15、B18、C01、C02、C03、C04、C05。
