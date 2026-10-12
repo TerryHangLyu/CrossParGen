@@ -16421,3 +16421,17 @@ A23、A24、A26、A27、A28、A29，前三批结构化记录无需返工。
 A19、A20、A21、A22、A23、A24、A26、A27、A28、A29；不得重做、覆盖或关闭前三批记录，除非获得
 新的更高等级原始证据。完成后预期 reviewed=40、pending=56、evidence cells=800，并更新相同五份文件
 及 Batch 5 checkpoint。继续保持 chemistry contract、文献事实和 CrossParGen 代码适用性三者分离。
+
+### 2026-10-13 landscape v2 第四批产物复核
+
+第四批新增 A19、A20、A21、A22、A23、A24、A26、A27、A28、A29，累计 reviewed=40、
+pending=56、evidence cells=800、change log=375、unresolved=427。40 个 ID 唯一且各有 20 字段；所有
+结构化数组无完全重复。Excel 的 evidence/reviewed/change/source 与 unresolved/contracts 数据行为
+800/40/375/42 和 427/40，与 JSON、checkpoint 完全一致；Markdown 中 Batch 2--4 与 Batch 5
+checkpoint 均各出现一次。
+
+本批仍无完整逐原子 chemistry contract，也未读取 CrossParGen 代码。新增的重要边界为：A27 原文
+自身在 poly(propylene glycol) 与 polyethylene glycol/12 EO 间存在化学身份冲突，未解决前不应选为
+测试；A28 先形成 Ca-alginate 离子凝胶再进行 ECH 共价处理，是混合制备过程；A29 必须区分直接
+CS--EX 共价凝胶与另一个 acrylic acid/DEGDA IPN，不能合并成一个简单交联对。第五批 checkpoint
+为 A30、A33、A34、A35、A36、A37、A38、A39、A40、A41，前四批无需返工。
