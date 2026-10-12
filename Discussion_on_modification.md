@@ -16458,3 +16458,12 @@ N-alkylated crosslink site 不带电，磺化 PBI/KOH 的离子与 counterion �
 PBI--GPTMS 是多步 epoxide/siloxane 无机网络而非单一简单桥；A38 是复合体系而非明确的纯 BPPO--EDA
 二元网络；A39--A41 的 +2 仅在双端三级胺均完成季铵化时成立，单端和残余状态不能忽略。第六批
 checkpoint 为 A43、A45、A46、A48、A50、A51、A52、A53、A54、B01。
+
+### 2026-10-13 landscape v2 第六批续搜提示
+
+向用户提供 Batch 6 提示词，核验 A43、A45、A46、A48、A50、A51、A52、A53、A54、B01。该批横跨
+CMPSf--DABCO 季铵化、HTPB--TDI urethane、PDMS--TEOS siloxane condensation、acrylic--HMMM
+多通道固化、polyimide--diamine 竞争性的 ring opening/grafting/crosslinking/etching，以及 PE--DCP
+直接自由基 C--C 交联。要求分别核实是否存在独立保留的 linker、产物是否唯一、formal charge/
+counterion、挥发/离去产物和实验配方分布，禁止把 B01 或 HMMM 强行写成唯一离散双官能桥。完成后
+预期 reviewed=60、pending=36、evidence cells=1200，并生成 Batch 7 checkpoint。
