@@ -16214,3 +16214,17 @@ kJ mol^-1 nm^-1。18 nm 至此成为第 5 套完整完成体系。
 piercing=0，正在执行 first-dry 11 ns 退火。24 个审计完成分段均 advanced=true、returncode=0，
 checkpoint 到 4147.1 ps；第 25 段实时日志约 4192 ps，并在 10 秒内由 40,780 bytes 增至 51,580
 bytes。24 nm 尚未启动，批次无硬错误。
+
+### 2026-10-12 21 nm 交联后修复状态
+
+本次检查确认批次已有 5/7 套体系完整完成：6、9、12、15 和 18 nm 的
+`dry2d_completion_audit.json` 均为 accepted=true。21 nm 已用 65 个成功分段完成 first-dry 11 ns
+退火并达到 11000 ps，交联前 cleanup 通过；selector 随后得到完整的 252/252 对交联，使用 80 次
+trial 后满足 hard quota。交联后初始结构 QC 检出 bond fail=44、angle fail=1037 和 piercing=188，
+因此状态机正确进入第 0 轮定向穿环与局部结构修复，而没有把未修复结构送入正式退火。
+
+检查时主进程仍存活，`experimental_push_pierced_rings_outward.py` 已启动 8 个工作进程；8 个子进程
+均处于运行态并各自使用约 100% CPU。该脚本在一轮结束后才集中写出 GRO、JSON 和 stdout，所以
+15 秒内日志与零字节 stdout 未变化并非停滞证据。当前没有 traceback、RuntimeError、fatal error、
+Lost atoms、NaN、segmentation fault 或 MPI abort。24 nm 尚未启动，将在 21 nm 完整结束后由串行
+批处理脚本自动开始。
