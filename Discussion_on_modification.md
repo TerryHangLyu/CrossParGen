@@ -16369,3 +16369,18 @@ counterion 与参数化需求，再判断是 current mode、modest extension 还
 compatibility 必须与文献事实分开评估：先冻结 chemistry contract，再依据当前代码和文档判断
 current/modest/new-backend/future-template。二轮工作优先核验 A 类和推荐 benchmark，完成一批后保存
 机器可读 JSON/CSV 及可继续的 checkpoint，再进入下一批。
+
+### 2026-10-13 landscape v2 第一批产物与继续核验判断
+
+复核了新生成的 checkpoint、verified JSON、evidence matrix、unresolved queue 和 change log。五份产物
+相互一致，明确只完成 batch 1：审阅 A01、A03、A12、A25、A31、A32、A42、A44、A47、A49
+共 10 条，逐字段矩阵为 200 行、change log 为 47 条、unresolved queue 为 75 条；原始 96 条中仍有
+86 条未审阅。当前 10/10 仅由出版社或索引摘要支持 polymer--crosslinker pair，完整逐原子 chemistry
+contract 为 0/10，CrossParGen 代码适用性验证也为 0。状态总计以 inferred/not_resolved/abstract-only
+为主，只有 A32 的独立相关论文提供了 5 个 primary-scheme 字段证据。
+
+因此必须继续发送后续批次提示词，且不是只需再问一次。checkpoint 指定 batch 2 为 A55、B16、B17、
+C10、C12、A02、A04、A05、A06、A07；按每批约 10 条还需约 9 批才能完成 96 条的 breadth review。
+即便全部 breadth review 完成，付费墙或缺失 SI 导致的高优先级 unresolved chemistry 仍需用户提供合法
+取得的论文正文/SI 后再做 depth remediation；不能因重复联网检索而把无法访问的原文自动升级为
+verified。每批都应读取并原位更新这五份 v2 文件、递增 checkpoint，保留旧值和变更日志。
