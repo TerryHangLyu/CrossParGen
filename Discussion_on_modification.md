@@ -16443,3 +16443,18 @@ A39、A40、A41。该批以 PBI、BPPO、CMPSf 等离子交换/分离膜化学�
 acylation、GPTMS epoxide/siloxane 路径、benzyl-chloride amination 与 quaternization，逐项核实 formal
 charge、counterion、离去基团及多步/竞争反应，禁止沿用通用“+2 bridge”模板。完成后预期
 reviewed=50、pending=46、evidence cells=1000，并生成 Batch 6 checkpoint。
+
+### 2026-10-13 landscape v2 第五批产物复核
+
+第五批新增 A30、A33、A34、A35、A36、A37、A38、A39、A40、A41，累计 reviewed=50、
+pending=46、evidence cells=1000、change log=574、unresolved=572。50 个 ID 唯一且各有 20 字段，
+结构化数组无重复；Excel 的 evidence/reviewed/change/source 与 unresolved/contracts 为
+1000/50/574/52 和 572/50，与 JSON 和 checkpoint 一致，Markdown Batch 2--5 及 Batch 6 checkpoint
+均各出现一次。
+
+本批仍无完整逐原子 chemistry contract 或代码级适用性验证。关键纠错为：A36 的旧 DOI 实际属于
+无关的 bipolar-membrane water-dissociation 论文，不能作为 BPPO--TMHDA 的证据；A35 原文明确称
+N-alkylated crosslink site 不带电，磺化 PBI/KOH 的离子与 counterion 状态必须另行建模；A34 的
+PBI--GPTMS 是多步 epoxide/siloxane 无机网络而非单一简单桥；A38 是复合体系而非明确的纯 BPPO--EDA
+二元网络；A39--A41 的 +2 仅在双端三级胺均完成季铵化时成立，单端和残余状态不能忽略。第六批
+checkpoint 为 A43、A45、A46、A48、A50、A51、A52、A53、A54、B01。
