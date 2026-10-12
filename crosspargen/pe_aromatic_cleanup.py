@@ -343,12 +343,27 @@ def _legacy_cleanup_topology(workdir: Path):
     production = workdir / "topol.top"
     expanded = workdir / "topol_qc_expanded.top"
     backup = workdir / ".topol_gromacs_original.top"
-    if not production.exists() or not expanded.is_file():
+    if not expanded.is_file():
+        raise FileNotFoundError(
+            "Legacy cleanup requires topol_qc_expanded.top"
+        )
+    if backup.exists() or backup.is_symlink():
+        production_present = production.exists() or production.is_symlink()
+        interrupted_swap = bool(
+            production.is_symlink()
+            and Path(os.readlink(production)) == Path(expanded.name)
+        )
+        if production_present and not interrupted_swap:
+            raise FileExistsError(
+                f"Ambiguous stale topology backup blocks cleanup: {backup}"
+            )
+        if interrupted_swap:
+            production.unlink()
+        backup.rename(production)
+    if not production.exists() and not production.is_symlink():
         raise FileNotFoundError(
             "Legacy cleanup requires both topol.top and topol_qc_expanded.top"
         )
-    if backup.exists() or backup.is_symlink():
-        raise FileExistsError(f"Stale topology backup blocks cleanup: {backup}")
     production.rename(backup)
     production.symlink_to(expanded.name)
     try:

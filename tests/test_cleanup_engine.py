@@ -312,6 +312,54 @@ def test_legacy_cleanup_topology_is_temporary_and_restored(tmp_path: Path) -> No
     assert production.read_text(encoding="ascii") == "production\n"
 
 
+def test_legacy_cleanup_topology_recovers_interrupted_swap(tmp_path: Path) -> None:
+    production = tmp_path / "topol.top"
+    expanded = tmp_path / "topol_qc_expanded.top"
+    backup = tmp_path / ".topol_gromacs_original.top"
+    expanded.write_text("expanded\n", encoding="ascii")
+    backup.write_text("production\n", encoding="ascii")
+    production.symlink_to(expanded.name)
+
+    with _legacy_cleanup_topology(tmp_path):
+        assert production.is_symlink()
+        assert production.read_text(encoding="ascii") == "expanded\n"
+
+    assert not backup.exists()
+    assert not production.is_symlink()
+    assert production.read_text(encoding="ascii") == "production\n"
+
+
+def test_legacy_cleanup_topology_recovers_missing_production(tmp_path: Path) -> None:
+    production = tmp_path / "topol.top"
+    expanded = tmp_path / "topol_qc_expanded.top"
+    backup = tmp_path / ".topol_gromacs_original.top"
+    expanded.write_text("expanded\n", encoding="ascii")
+    backup.write_text("production\n", encoding="ascii")
+
+    with _legacy_cleanup_topology(tmp_path):
+        assert production.is_symlink()
+        assert production.read_text(encoding="ascii") == "expanded\n"
+
+    assert not backup.exists()
+    assert production.read_text(encoding="ascii") == "production\n"
+
+
+def test_legacy_cleanup_topology_rejects_ambiguous_backup(tmp_path: Path) -> None:
+    production = tmp_path / "topol.top"
+    expanded = tmp_path / "topol_qc_expanded.top"
+    backup = tmp_path / ".topol_gromacs_original.top"
+    production.write_text("current production\n", encoding="ascii")
+    expanded.write_text("expanded\n", encoding="ascii")
+    backup.write_text("unknown backup\n", encoding="ascii")
+
+    with pytest.raises(FileExistsError, match="Ambiguous stale topology backup"):
+        with _legacy_cleanup_topology(tmp_path):
+            pass
+
+    assert production.read_text(encoding="ascii") == "current production\n"
+    assert backup.read_text(encoding="ascii") == "unknown backup\n"
+
+
 def test_post_crosslink_profile_publishes_legacy_audit_locations(
     monkeypatch, tmp_path: Path
 ) -> None:

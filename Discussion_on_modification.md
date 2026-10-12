@@ -16294,3 +16294,17 @@ formal annealing、post-annealing QC 和 adaptive energy search，之后才会�
 中止时尚未退出的 topology 临时切换上下文；当前代码选择 fail closed，未覆盖该备份。因而这是
 cleanup topology 临时文件生命周期和断点恢复幂等性缺陷，不是膜化学、交联拓扑、LAMMPS 或
 GROMACS 数值失败。修复前不应反复提交同一脚本，也不应未经 provenance 核实就手工删除或覆盖备份。
+
+### 2026-10-13 interrupted topology swap 自动恢复
+
+为使用户能够直接重复完整命令续跑，`_legacy_cleanup_topology()` 现在只对两种可证明属于自身中断的
+状态执行恢复：一是 `.topol_gromacs_original.top` 存在且 `topol.top` 恰好是指向
+`topol_qc_expanded.top` 的符号链接；二是备份存在而 `topol.top` 缺失，对应 rename 后、建立链接前或
+finally 恢复过程中的中断。代码会先把备份恢复为生产 `topol.top`，再正常进入新的临时 topology
+上下文，并在退出时恢复生产 topology。
+
+若 backup 与一个普通生产 `topol.top` 同时存在，或当前链接并非 CrossParGen 创建的精确 expanded
+target，状态仍被视为歧义并硬失败，不覆盖任何文件。新增测试覆盖正常临时切换、链接中断恢复、缺失
+production 恢复和歧义拒绝；`tests/test_cleanup_engine.py` 与 `tests/test_dry2d_resume_plan.py` 合计
+30 passed，compileall 与 `git diff --check` 通过。当前环境是 editable installation，因此本机重启前
+不需要重新 pip install，也不需要手工删除、移动或改名 topology 文件。
