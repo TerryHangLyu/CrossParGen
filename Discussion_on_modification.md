@@ -16414,3 +16414,10 @@ Batch 3 与 Batch 4 checkpoint 均只出现一次。
 A10 实际是约 85% 水解 PVA，不能无条件按纯 PVA homopolymer；A16/A17 同时存在 crosslink 和 graft；
 A11 产物含 urethane/urea，不能假定唯一 bis-urethane。第四批 checkpoint 为 A19、A20、A21、A22、
 A23、A24、A26、A27、A28、A29，前三批结构化记录无需返工。
+
+### 2026-10-13 landscape v2 第四批续搜提示
+
+向用户提供了针对当前 checkpoint 的 Batch 4 续搜提示词。要求继承现有五份 v2 文件，处理
+A19、A20、A21、A22、A23、A24、A26、A27、A28、A29；不得重做、覆盖或关闭前三批记录，除非获得
+新的更高等级原始证据。完成后预期 reviewed=40、pending=56、evidence cells=800，并更新相同五份文件
+及 Batch 5 checkpoint。继续保持 chemistry contract、文献事实和 CrossParGen 代码适用性三者分离。
