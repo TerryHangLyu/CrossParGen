@@ -16467,3 +16467,17 @@ CMPSf--DABCO 季铵化、HTPB--TDI urethane、PDMS--TEOS siloxane condensation�
 直接自由基 C--C 交联。要求分别核实是否存在独立保留的 linker、产物是否唯一、formal charge/
 counterion、挥发/离去产物和实验配方分布，禁止把 B01 或 HMMM 强行写成唯一离散双官能桥。完成后
 预期 reviewed=60、pending=36、evidence cells=1200，并生成 Batch 7 checkpoint。
+
+### 2026-10-13 landscape v2 第六批产物复核
+
+第六批新增 A43、A45、A46、A48、A50、A51、A52、A53、A54、B01，累计 reviewed=60、pending=36、
+evidence cells=1200、change log=774、unresolved=725。60 个 ID 均唯一且各有 20 字段，结构化数组
+无重复；Excel 的 evidence/reviewed/change/source 与 unresolved/contracts 为 1200/60/774/62 和
+725/60，与 JSON/checkpoint 一致，Batch 6 正文与 Batch 7 checkpoint 均只出现一次。
+
+本批仍无完整逐原子 chemistry contract 或代码适用性验证。关键纠错包括：A50 的 PDA 在原文中是
+p-phenylenediamine，旧数据混入了 1,3-diaminopropane；A48 旧字段含无关的 glycidyl/polysaccharide
+模板；A46 Figure 2 是 FPS analogue，不能当作完整 PDMS--TEOS 产物集合；A50--A54 的 polyimide
+处理均可能有 grafting/crosslinking/etching 竞争，不能强制唯一桥；B01 的 DCP 是引发/固化体系而非
+保留 linker，旧 ReaxFF/全原子模拟说法也不受所引 1992 实验论文支持。第七批 checkpoint 为 B02、
+B03、B04、B05、B06、B07、B08、B09、B10、B11。
