@@ -16321,3 +16321,21 @@ pre-EM piercing QC，8 个 worker 均处于运行态并各自使用约 99% CPU�
 的预期状态；当前修复已先识别并恢复上次中断状态，再重新进入该上下文，正常退出时会把生产 topology
 恢复到 `topol.top`。最新文件持续更新至 01:57:31，当前 attempt 没有新的 traceback、RuntimeError、
 Lost atoms、NaN 或 MPI abort；24 nm 仍等待 21 nm 完成后启动。
+
+### 2026-10-13 xpoly 交联体系 landscape 与完整交接材料复核
+
+按用户要求阅读了同级目录中的 `xpoly_crosslink_landscape_data.json`、
+`xpoly_clear_CRU_crosslink_landscape_audit.xlsx` 和 `xpoly_codex_full_handoff_2026-10-13.md`。JSON 包含
+96 条、每条 30 字段的主记录，以及 10 批检索审计、9 条排除/未解决记录和 15 个候选展示体系；ID
+完整且唯一，类别为 A=55、B=18、C=16、D=4、E=3，适用等级为 current=33、modest=40、
+new-force-field=4、future-template=16、outside-scope=3。Excel 的 Master_Table、Search_Audit、
+Excluded_Unresolved 和 Benchmark_Ladder 与 JSON 逐单元格比较均为零差异。Counts 中 application、
+backbone 和 reaction 合计 89 是明确标注的 A+B+C 统计口径，并非遗漏 D/E。Markdown 中 96 个 ID
+均有独立的 30 字段详细段落，没有缺项。
+
+后续工作继承该交接的边界：这 96 条是候选/审计快照，不是 96 个已经从原文和 SI 独立完整验证的
+结构；64 条 reference title、4 条 DOI 仍含 `not_resolved`，多项化学结构为
+`inferred_from_source`，因此不能把 55/73 等计数写成完全验证的化学事实。xpoly 的既定定位仍是把
+OPLS-AA、RESP、GROMACS residue/topology、网络构建和 QC 组织为可复现工作流，不虚构相对
+HTPolyNet 的 fundamental gap，也不把 head-to-head benchmark 设为论文必做项。候选 benchmark
+ladder 只作为研究题材和覆盖清单；论文 Results 只能使用 CrossParGen/xpoly 实际完成且可复现的结果。
