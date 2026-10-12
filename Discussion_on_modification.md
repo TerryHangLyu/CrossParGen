@@ -16435,3 +16435,11 @@ checkpoint 均各出现一次。
 测试；A28 先形成 Ca-alginate 离子凝胶再进行 ECH 共价处理，是混合制备过程；A29 必须区分直接
 CS--EX 共价凝胶与另一个 acrylic acid/DEGDA IPN，不能合并成一个简单交联对。第五批 checkpoint
 为 A30、A33、A34、A35、A36、A37、A38、A39、A40、A41，前四批无需返工。
+
+### 2026-10-13 landscape v2 第五批续搜提示
+
+向用户提供 Batch 5 提示词，继承现有五份 v2 文件并核验 A30、A33、A34、A35、A36、A37、A38、
+A39、A40、A41。该批以 PBI、BPPO、CMPSf 等离子交换/分离膜化学为主，要求严格区分 N-alkylation、
+acylation、GPTMS epoxide/siloxane 路径、benzyl-chloride amination 与 quaternization，逐项核实 formal
+charge、counterion、离去基团及多步/竞争反应，禁止沿用通用“+2 bridge”模板。完成后预期
+reviewed=50、pending=46、evidence cells=1000，并生成 Batch 6 checkpoint。
