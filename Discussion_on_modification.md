@@ -16481,3 +16481,12 @@ p-phenylenediamine，旧数据混入了 1,3-diaminopropane；A48 旧字段含无
 处理均可能有 grafting/crosslinking/etching 竞争，不能强制唯一桥；B01 的 DCP 是引发/固化体系而非
 保留 linker，旧 ReaxFF/全原子模拟说法也不受所引 1992 实验论文支持。第七批 checkpoint 为 B02、
 B03、B04、B05、B06、B07、B08、B09、B10、B11。
+
+### 2026-10-13 landscape v2 第七批续搜提示
+
+向用户提供 Batch 7 提示词，核验 B02--B11 的聚烯烃/电缆固化体系。要求区分 peroxide 仅作为
+radical initiator、TAIC/TAC/TMPTMA/PETA/TMPTA coagent 可能参与并保留于分布式网络、VTMS graft
+后的 hydrolysis/silanol condensation，以及 electron-beam 与 peroxide 路径；不得把配方组分一律
+压缩成唯一 branch--linker--branch。还需记录 chain scission、grafting、branching、环化、挥发副产物
+和交联位点分布，并核实旧的 reactive/all-atom model 与力场说法。完成后预期 reviewed=70、
+pending=26、evidence cells=1400，并生成 Batch 8 checkpoint。
