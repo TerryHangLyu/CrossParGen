@@ -16399,3 +16399,18 @@ checkpoint 指定第三批为 A08、A09、A10、A11、A13、A14、A15、A16、A1
 `ChangeLog_47` 已与实际 400/20/119 行不符；Markdown changelog 的完整 Batch 2 区块被逐字符原样
 重复一次（每段 40,202 字符）。这些是表现层/元数据问题，JSON 证据数组、队列和 ID 本身没有重复，
 不应因此重做 batch 1 或 batch 2。
+
+### 2026-10-13 landscape v2 第三批产物复核
+
+第三批新增 A08、A09、A10、A11、A13、A14、A15、A16、A17、A18，累计 reviewed=30、
+pending=66、evidence cells=600、change log=210、unresolved=291。全部 30 个 ID 唯一且各有 20 个字段；
+evidence/change/unresolved/verified/source 数组均无完全重复项。JSON 根 metadata 已更新为 batch 3；Excel
+工作表已改成稳定名称 `Evidence_Matrix`、`Reviewed_Records`、`Change_Log`，相应数据行为
+600/30/210，queue 和 chemistry contract 为 291/30；Markdown 中重复的 Batch 2 已去除，Batch 2、
+Batch 3 与 Batch 4 checkpoint 均只出现一次。
+
+第三批仍无完整逐原子 chemistry contract，也未验证 CrossParGen 当前代码适用性。新增的重要证据边界
+包括：A14 原文显示其为 PEGDA 预交联 SAP 的 DEGDGE 表面改性，严格 A 资格被反驳但旧基线暂冻结；
+A10 实际是约 85% 水解 PVA，不能无条件按纯 PVA homopolymer；A16/A17 同时存在 crosslink 和 graft；
+A11 产物含 urethane/urea，不能假定唯一 bis-urethane。第四批 checkpoint 为 A19、A20、A21、A22、
+A23、A24、A26、A27、A28、A29，前三批结构化记录无需返工。
