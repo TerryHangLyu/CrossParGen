@@ -16384,3 +16384,18 @@ C10、C12、A02、A04、A05、A06、A07；按每批约 10 条还需约 9 批才�
 即便全部 breadth review 完成，付费墙或缺失 SI 导致的高优先级 unresolved chemistry 仍需用户提供合法
 取得的论文正文/SI 后再做 depth remediation；不能因重复联网检索而把无法访问的原文自动升级为
 verified。每批都应读取并原位更新这五份 v2 文件、递增 checkpoint，保留旧值和变更日志。
+
+### 2026-10-13 landscape v2 第二批产物复核
+
+第二批已按 checkpoint 追加 A55、B16、B17、C10、C12、A02、A04、A05、A06、A07，累计 reviewed
+20、pending 76；field evidence 400 条、change log 119 条、unresolved 172 条，结构化 JSON 中三类数组
+均无完全重复行，每个 reviewed ID 恰有 20 个字段。新增字段证据包含 37 项 primary text 和 5 项
+primary scheme，但本批逐原子 chemistry contract 仍为 0/10，CrossParGen 代码适用性仍未验证。
+checkpoint 指定第三批为 A08、A09、A10、A11、A13、A14、A15、A16、A17、A18；C12 的 C→B
+仅为等待 ACS Methods/SI 的临时建议，旧分类计数仍被冻结。
+
+发现三个生成物一致性瑕疵，下一批开始前应由生成方事务式修正而不改变结构化证据：verified JSON 根部
+`schema_version` 和 description 仍写 batch 1/first 10；Excel sheet 名 `Evidence_200`、`Reviewed_10`、
+`ChangeLog_47` 已与实际 400/20/119 行不符；Markdown changelog 的完整 Batch 2 区块被逐字符原样
+重复一次（每段 40,202 字符）。这些是表现层/元数据问题，JSON 证据数组、队列和 ID 本身没有重复，
+不应因此重做 batch 1 或 batch 2。
