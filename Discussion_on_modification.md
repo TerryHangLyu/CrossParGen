@@ -16267,3 +16267,17 @@ GROMACS L-BFGS 已正常结束，日志记录 Fmax=83.742203 kJ mol^-1 nm^-1 且
 `dry2d_completion_audit.json` 与当前请求一致且 terminal selection 已完成时会直接打印并复用 completed
 candidate。故 6--18 nm 不会重算昂贵阶段；21 nm 将由自动 resume planner 从已有 checkpoint 恢复，
 完成后再启动尚未生成 run-dir 的 24 nm。正常重启不应删除任何 lock、audit、checkpoint、GRO 或日志。
+
+### 2026-10-13 chain-scaled 批次重启验证
+
+用户按上述 nohup 命令重启成功。新 batch PID 为 1156614，`batch_status.txt` 为 state=running；化学包
+验证 accepted=true。6、9、12、15 和 18 nm 均明确打印 `reusing completed candidate` 并在约 8 秒内
+逐套 PASS，证明这五套 completed 结果只做了快速复用，没有重跑 LAMMPS、正式 GROMACS 退火或
+能量搜索。尤其 15 和 18 nm 均已完整制膜，重启不代表重新制膜。
+
+批次随后在 01:12:55 进入 21 nm。新生成的 resume plan accepted=true，恢复边界为
+`pre_em_geometry_repair`：uncrosslinked packing、pre-anneal cleanup、first-dry EM、first-dry 11 ns、
+first-dry post-EM、pre-crosslink cleanup、selector、全原子交联构建和 pdb2gmx topology gate 均为
+valid/reuse；counterion 为 migrated_valid/migrate_then_reuse，post-crosslink LAMMPS 由下游 checkpoint
+验证，pre-EM repair 为 resumable/resume_next_iteration。后续仅需继续未完成的 final GROMACS EM/QC、
+formal annealing、post-annealing QC 和 adaptive energy search，之后才会进入 24 nm。
