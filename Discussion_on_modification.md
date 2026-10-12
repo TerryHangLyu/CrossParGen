@@ -16339,3 +16339,19 @@ backbone 和 reaction 合计 89 是明确标注的 A+B+C 统计口径，并非�
 OPLS-AA、RESP、GROMACS residue/topology、网络构建和 QC 组织为可复现工作流，不虚构相对
 HTPolyNet 的 fundamental gap，也不把 head-to-head benchmark 设为论文必做项。候选 benchmark
 ladder 只作为研究题材和覆盖清单；论文 Results 只能使用 CrossParGen/xpoly 实际完成且可复现的结果。
+
+### 2026-10-13 landscape 检索的双重目的与证据边界
+
+用户补充了当时用于 ChatGPT 联网检索的完整提示词，并明确检索有两个相互关联但不能混淆的目的：
+第一，判断开发原 xpoly、现 CrossParGen 是否有足够广泛的实际应用需求；第二，建立 CrossParGen
+潜在可构建的交联高分子体系清单，并从中选择值得实施验证的代表体系。提示词为此规定了 A--E 分类、
+20 项以上的逐体系字段、跨十类应用领域的分批检索、连续两批新增少于 5 条的停止条件，以及 DOI、
+正文/SI、结构图和反应式层面的证据要求。
+
+现有 96 条结果可支持“应用空间广泛、继续开发有实际价值”的保守判断，也可作为测试候选池；其中
+A=55、A+B=73、current mode directly suitable=33、current+modest=73。但这些数量不能单独证明软件
+方法学 novelty，也不能把候选体系直接当作已经可运行的 CrossParGen 输入。特别是当前输出仍有
+64 条 title 和 4 条 DOI 为 `not_resolved`，search audit 只是 summary-level，未保存所有原始 result ID、
+查询时间、PDF/SI 页面和 DOI 解析日志，因此尚未完全满足原提示词要求的逐项证据核验。任何体系进入
+正式 benchmark 前，仍须核对原文/SI，冻结 CRU/CU、反应位点、产物状态、离去原子、净电荷/
+counterion 与参数化需求，再判断是 current mode、modest extension 还是需要新 backend/template。
