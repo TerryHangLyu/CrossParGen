@@ -16308,3 +16308,16 @@ target，状态仍被视为歧义并硬失败，不覆盖任何文件。新增�
 production 恢复和歧义拒绝；`tests/test_cleanup_engine.py` 与 `tests/test_dry2d_resume_plan.py` 合计
 30 passed，compileall 与 `git diff --check` 通过。当前环境是 editable installation，因此本机重启前
 不需要重新 pip install，也不需要手工删除、移动或改名 topology 文件。
+
+### 2026-10-13 topology 恢复修复后的实时验证
+
+修复后新批次 PID 1165145，`batch_status.txt` 为 state=running。6--18 nm 已完成体系继续按 terminal
+completion 快速复用；21 nm 在 01:54:32 开始新 attempt，已越过此前立即触发的 stale backup
+`FileExistsError`。检查时 CrossParGen 正从 `resumed_geometry_checkpoint.gro` 对 3150 个环执行 fresh
+pre-EM piercing QC，8 个 worker 均处于运行态并各自使用约 99% CPU，证明任务实际计算而非仅状态文件
+残留。
+
+活跃上下文中 `topol.top -> topol_qc_expanded.top` 与 `.topol_gromacs_original.top` 同时存在是临时交换
+的预期状态；当前修复已先识别并恢复上次中断状态，再重新进入该上下文，正常退出时会把生产 topology
+恢复到 `topol.top`。最新文件持续更新至 01:57:31，当前 attempt 没有新的 traceback、RuntimeError、
+Lost atoms、NaN 或 MPI abort；24 nm 仍等待 21 nm 完成后启动。
