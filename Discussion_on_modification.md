@@ -16228,3 +16228,15 @@ trial 后满足 hard quota。交联后初始结构 QC 检出 bond fail=44、angl
 15 秒内日志与零字节 stdout 未变化并非停滞证据。当前没有 traceback、RuntimeError、fatal error、
 Lost atoms、NaN、segmentation fault 或 MPI abort。24 nm 尚未启动，将在 21 nm 完整结束后由串行
 批处理脚本自动开始。
+
+后续检查时，21 nm 的交联后修复已取得明确进展。初始的 bond fail=44、angle fail=1037、
+piercing=188 经 box-relax、soft LAMMPS、guided bond recovery 和 angle restart 后降至 bond fail=0、
+angle fail=0、piercing=0；最终 bond 最大绝对偏差为 0.178742 A。生成的
+`cleanup_pre_em_box_restored.gro` 通过当前版本 fresh pre-EM 全套复核，
+`pre_em_geometry_repair_audit.json` 为 accepted=true、status=valid、source=current_cleanup_execution，
+盒高仍为 21.0 nm。
+
+任务随后已进入原力场 GROMACS L-BFGS，使用 1 thread-MPI rank、8 OpenMP threads，并启用
+`-nb gpu -pme cpu -bonded cpu -gpu_id 0`。主 batch 和 CrossParGen 进程均存活，日志及审计中仍无
+硬错误。当前完整完成数仍为 5/7；21 nm 尚需通过本轮 GROMACS EM、最终 QC、正式 11 ns 退火和
+能量饱和搜索，24 nm 尚未启动。
