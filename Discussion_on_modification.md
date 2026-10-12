@@ -16196,3 +16196,10 @@ advanced=true、returncode=0，checkpoint 时间为 9515.8 ps；正在运行的�
 保持阶段，实时约 136/1000 ps；当前日志在 10 秒内由 98,280 bytes 增至 107,775 bytes。18 nm 的
 formal annealing 和 post-annealing QC 仍保持 accepted=true，但 energy search 和最终 completion 尚未
 完成。21、24 nm 尚未启动，整个批次无硬错误。
+
+再次检查时，18 nm 的第 5 周期以 -973455.31 kJ/mol 再次刷新最佳能量，属于显著改善并再次将
+no-improvement streak 重置为 0/2。第 6 周期 quenched energy 为 -968202.12 kJ/mol，没有改善，
+streak 达到 1/2。任务随后进入第 7 周期；检查时升温日志实时到约 1500/2000 ps，且 10 秒内由
+104,188 bytes 增至 114,313 bytes。若第 7 周期也无显著改善，patience 将达到 2/2 并正常停止；若
+再次改善，则继续但最多到第 10 周期。18 nm 尚无最终 completion，21、24 nm 尚未启动，日志仍无
+硬错误。
