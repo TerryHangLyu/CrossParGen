@@ -16281,3 +16281,16 @@ first-dry post-EM、pre-crosslink cleanup、selector、全原子交联构建和 
 valid/reuse；counterion 为 migrated_valid/migrate_then_reuse，post-crosslink LAMMPS 由下游 checkpoint
 验证，pre-EM repair 为 resumable/resume_next_iteration。后续仅需继续未完成的 final GROMACS EM/QC、
 formal annealing、post-annealing QC 和 adaptive energy search，之后才会进入 24 nm。
+
+### 2026-10-13 chain-scaled 恢复失败复核
+
+进一步实时检查纠正了“仍在正常运行”的判断：新 batch PID 1156614 已在 01:17:07 退出，
+`batch_status.txt` 为 state=failed_or_interrupted、exit_code=1。6--18 nm 的五套 completed candidate
+确实均被快速复用；失败发生在 21 nm 已接受 resume plan 之后，24 nm 因串行批处理在 21 nm 处停止而
+没有启动。
+
+精确异常为 `_legacy_cleanup_topology()` 抛出 `FileExistsError: Stale topology backup blocks cleanup`，
+残留文件是 post-crosslink workdir 中的 `.topol_gromacs_original.top`。该文件来自上次人工 SIGTERM
+中止时尚未退出的 topology 临时切换上下文；当前代码选择 fail closed，未覆盖该备份。因而这是
+cleanup topology 临时文件生命周期和断点恢复幂等性缺陷，不是膜化学、交联拓扑、LAMMPS 或
+GROMACS 数值失败。修复前不应反复提交同一脚本，也不应未经 provenance 核实就手工删除或覆盖备份。
