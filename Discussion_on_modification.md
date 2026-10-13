@@ -16750,3 +16750,9 @@ THT，随后执行端羟基--IPDI 的 urethane cure。公开示例报告 50 DHT 
 CrossParGen 实现它的科学价值在于使用自身的化学输入、RESP/LigParGen 或经核验的参数后端、
 严格几何 QC 和便携包进行独立复现，并与论文/HTPolyNet 结果做 head-to-head 验证，而不应
 宣称首次构建 HTPB--IPDI 全原子网络。
+
+用户询问“T0 的案例”。核对最终报告后确认当前正式命名中没有 benchmark `T0`：
+证据层级为 L0--L5，而 benchmark 优先级为 Tier 1--Tier 3。L0 只表示“候选发现”，
+覆盖全部 96 条候选，不是一组已选 benchmark。如果用户指的是最高优先级 Tier 1，
+则共 5 项：A03 P4VP--1,4-dibromobutane、A44 HTPB--IPDI、A10 PVA--HDI、
+A32 PBI--dibromoxylene 和 A31 PEI--ethylene glycol diglycidyl ether。
