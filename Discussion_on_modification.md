@@ -17090,3 +17090,16 @@ nohup 后台运行，修复也已在真实 A03 路径中得到验证。
 B3LYP/6-311++G(d,p) 高基组 SCF，正在计算用于 RESP 拟合的静电势。该模型尚未生成最终
 `model_execution_audit.json`，所以目前是“前三个模型完成、第四个模型进入最终 RESP 量化
 阶段”，不能仅按 3/4 模型数把剩余计算量理解为固定 25%。
+
+用户随后询问力场包是否已经完成并进入后续制膜。05:42 CST 核查确认正式 A03 worker 已于
+05:38 正常结束：4 个 RESP 模型全部生成正常终止审计，auto-RESP pipeline 为
+`status=complete`、`success=true`，归档
+`A03_P4VP_DBB_LIGPARGEN_RESP.cpgpkg` 已生成并重新验证为 `accepted=true`，package ID 为
+`05ff2b1c3e1357eb9c6eee8ee12004bf58a36b1081d70ee222ace778402efb90`，共 512 个文件且 0
+warnings。
+
+但 dry2d 尚未启动：宿主机没有 A03 `dry2d-build` 进程，`dry2d_10nm` 运行目录及其审计也
+不存在。原因是原组合协调进程在旧 `NameError` 那一轮已经以退出码 2 结束；用户随后从普通
+终端重提的是 `submit_a03_p4vp_dibromobutane_nohup.sh`，该入口按设计只运行 force-field
+worker，不会在成功后调用 dry2d runner。当前状态因此是“力场包已完成并可直接消费，制膜尚未
+提交”，而不是 dry2d 已开始或 dry2d 失败。
