@@ -16725,3 +16725,20 @@ linker、唯一主要成键原子和明确的 +2/2Br- 计量，与现有吡啶�
 这里的“简单”是相对于其他候选的实现复杂度，不等于已经生产就绪；仍必须处理单端
 N-(4-bromobutyl) pendant state、不完全双端转化、Br- 后端和原始反应图核验。现有 selector、完整双端
 linker 放置、RESP/LigParGen 和几何 QC 架构原则上可复用。
+
+### 2026-10-13 A44 HTPB--IPDI benchmark 初查
+
+用户继续检查 benchmark ladder 的下一项 A44。对应论文为 Tow 和 Maginn，
+*Cross-Linking Methodology for Fully Atomistic Models of Hydroxyl-Terminated Polybutadiene and
+Determination of Mechanical Properties*，*Macromolecules* 54 (2021) 4488--4496，DOI
+`10.1021/acs.macromol.1c00228`。出版商摘要明确说明全原子 HTPB 预聚物熔体用 IPDI
+固化；免费 SI 列出 bonded/nonbonded 参数，并说明非标准 OPLS-AA angle/dihedral。
+
+进一步核验表明，该模型不应简化为单一二官能 HTPB 链与二官能 IPDI：作者先前的
+HTPB 模型用 1:1 的二官能和三官能链，再现商业 HTPB 约 2800 g/mol 和平均 OH
+functionality 约 2.5。公开方法说明 250 个端羟基按 O--O 最短距离成对，放置 125 个
+IPDI，并用专门的交联最小化处理重叠和立体化学。因此 A44 的局部反应是明确且中性的
+`polymer-O-C(=O)-NH-IPDI-NH-C(=O)-O-polymer`，但 CrossParGen 实现前需新增 terminal-reactive
+site、二/三官能混合链集合、HTPB 1,2/cis-1,4/trans-1,4 微结构和 IPDI 立体化学合同。
+它比 A03 难，但因已有全原子论文、SI 参数和可对照的 HTPolyNet 实现，仍是很强的第二
+benchmark。
