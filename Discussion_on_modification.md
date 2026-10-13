@@ -16611,3 +16611,30 @@ E01/E02 要解析 alginate--Ca2+ 与 chitosan--TPP 的质子化、离子计量�
 contract 完整或 CrossParGen 可实现；最终 checkpoint 必须保留全部 unresolved 和 evidence-grade
 统计，并报告 legacy 分类、证据支持分类及软件覆盖三套不同口径，禁止用旧 96 候选数作为已验证可构建
 体系数。最终综合结论应在 Batch 10 文件复核通过后另行生成。
+
+### 2026-10-13 landscape v2 最终 Batch 10 产物复核
+
+用户更新并再次提供五份累计文件后，最终批 D02、D03、D04、E01、E02、E03 已完成。checkpoint、
+主 JSON、两个 XLSX 和 changelog 相互一致：reviewed=96、pending=0、evidence=1920、change log=1378、
+unresolved=1063、closed unresolved=0，next batch/IDs 均为空。96 个 ID、1920 个逐字段证据单元、
+1378 条变更和 1063 条 unresolved 均无完全重复或自然键重复，每个 ID 恰有 20 个证据字段。
+
+最终证据等级为 abstract_only=444、not_resolved=520、inferred_from_source=494、
+verified_bibliographic_only=96、contradicted_by_source=31、verified_primary_scheme=16、
+verified_primary_text=213、inaccessible_primary_source=106；没有 verified_SI。主 JSON 的 98 个 source
+对象在 XLSX 中展开为 101 行，是因为 E01 含两个、E02 含一个 corroborating source，并非来源遗漏。
+checkpoint 中六个 Batch 9 前缀数组的紧凑规范化 SHA256 和六个最终全数组 SHA256 均重新计算匹配，
+说明最后一批没有改写先前证据历史。
+
+Batch 10 的 120 个字段为 verified_primary_text=47、not_resolved=16、
+verified_bibliographic_only=6、inferred_from_source=13、abstract_only=36、
+inaccessible_primary_source=2。D02 实为 DGEBA--D400/PACM 的 DREIDING/Polymatic 体系；D03 为
+E51--commercial modified 593、DREIDING+Qeq；D04 为 DGEBA--MXDA、OPLS-AA+1.14*CM1A-LBCC，
+均是无预存 clear-CRU 链的 D 类 thermoset reaction-template 案例，而不是当前 product-state 模式的
+直接覆盖。E01 alginate--Ca2+ 和 E02 chitosan--TPP 是水合、可逆离子配位网络；E03 是 PNIPAM 或
+PAAm 在合成时由 BAC/MBAA 成网并发生动态 disulfide--thiol exchange，均不属于唯一固定价键拓扑。
+
+最终复核通过只意味着 96 个候选记录已经完成逐字段证据审计。严格口径下，完整 atom-mapped chemistry
+contract 数仍为 0，CrossParGen 代码兼容验证数仍为 0，且 1063 个问题全部保持 open。因此下一步应是
+基于当前证据生成最终分层综合报告和 benchmark 优先级，而不是把 96 当作已经验证可构建的体系数，
+也不需要继续普通检索批次。
