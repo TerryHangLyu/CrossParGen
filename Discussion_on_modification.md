@@ -16759,3 +16759,12 @@ A32 PBI--dibromoxylene 和 A31 PEI--ethylene glycol diglycidyl ether。
 
 用户确认前述 `T0` 是口误，实际指 Tier 1。因此后续审查将沿 Tier 1 顺序继续：
 A03 和 A44 已完成第一轮输入合同初查，下一项为 A10 PVA--HDI，然后是 A32 和 A31。
+
+用户希望通过 nohup 提交 Tier 1 五个体系的 CrossParGen 力场包制备任务。核对当前
+`copolymer-input --auto-resp` 契约后确认，目前不应写出伪生产脚本：五个新体系的 L4
+atom-mapped chemistry contract 和 L5 CrossParGen 端到端验证仍都为 0。A03 尚缺 Br-
+生命周期和单端反应态；A44 需要 terminal-reactive 和二/三官能混合链；A10 尚需冻结 PVA
+水解/序列、双端 urethane 映射和电荷；A32 尚需 PBI 精确质子化/掂36杂态与 Br- 计量；
+A31 需要多胺价态和 epoxide 开环区域选择合同。nohup 只改变进程生命周期，不能补齐这些
+化学语义。正确顺序应是逐套完成 dossier/atom map/最小拓扑探针，第一套优先 A03；
+只在通过后才固化它的 nohup 生产脚本。
