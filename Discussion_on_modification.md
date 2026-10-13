@@ -17146,3 +17146,18 @@ A03 化学、交联计量或制膜参数。
 `xl_xy5_cv=0.433` 略高于 0.40、`thickness_cv=0.0405` 略高于 0.035。故准确结论是：七套
 空间分布总体良好，12--24 nm 严格通过；6 nm 较弱，9 nm 的未通过主要是固定阈值未按链数
 缩放，而不是明显空间不均匀。
+
+用户进一步询问 `chain_pair_coverage >= 40` 是否源于代码写死。代码核查确认存在一个阶段间
+不一致：`v5_balanced_selector` 虽然把默认目标写为链对覆盖 40、最小伙伴数 7，但会通过
+`effective_topology_targets()` 按体系规模截断到数学可达上限，即链对覆盖不超过
+`min(C(N,2), crosslinks)`，最小伙伴数不超过 `min(N-1, endpoints_per_chain)`。因此 6 链和
+9 链 selector 实际使用的覆盖目标分别是 15 和 36，并没有被不可达的 40 阻塞。
+
+真正写成绝对常量的是最终 uniformity strict QC：`STRICT_UNIFORMITY_LIMITS` 固定要求
+`chain_pair_coverage >= 40` 和 `min_partner_degree >= 7`，而 `strict_uniformity_checks()` 只接收
+预期交联数，不接收链数，也没有复用 selector 的有效目标计算。这会使 6 链体系的 15 个链对/
+5 个伙伴以及 9 链体系的 36 个链对即使达到数学最大值，也仍被最终 strict QC 判为失败。当前
+任务使用 `uniformity-report-only`，所以该错配只影响 strict 报告而没有否定已完成结构。后续
+合理修复应让 selector 与最终 QC 共用同一个有效目标 helper，并在审计中同时记录 requested、
+maximum 和 effective 门槛；空间均匀性阈值仍应独立保留。按此语义，9 nm 将通过全部严格项，
+6 nm 的拓扑项会通过，但仍会因 `xl_xy5_cv` 和 `thickness_cv` 两项真实空间指标略超限而失败。
