@@ -17197,3 +17197,32 @@ pre-crosslink cleanup 和 120 对 selector 均已成功并保留。失败发生�
 不是力场参数、LAMMPS、GROMACS，也不是刚修复的最终 chain-pair uniformity gate。后续修复后
 应从原 run-dir 自动复用已完成的 first-dry 与 pre-crosslink 结果，不需要重算 A03 RESP 力场
 或 11 ns 未交联膜退火。
+
+用户认为不应在交联剂初始放置阶段因为内部键被过度拉伸或压缩就立即拒绝，建议先做隔离实验，
+让既有结构修复流程判断能否恢复。为避免未经验证即改变生产路径，新建了
+`experiments/a03_stretched_linker_repair_isolated_v1/`。实验只替换局部放置 hook：固定两个
+交联剂端点，将所需位移沿交联剂轴向仿射分配到内部坐标；原 A03 run-dir、生产构建器、拓扑、
+反离子、墙面、连通性、几何 QC 和原力场 EM 门槛均未修改。输入复用已完成的 10 链、DP150、
+120 条交联剂 selector 和 pre-crosslink 膜，输出写入 Git 忽略的独立 `work/`。
+
+该测试成功放置全部 120 条短 C4 交联剂。原模板端点距为 3.202 A，目标端点距为
+6.967--30.797 A，中位数 10.664 A；仿射尺度中位数 3.331、最大 9.619，初始交联剂最大内部
+键长中位数 4.541 A、最大 12.954 A。初始完整 QC 有 1103 个 bond fail、1057 个 angle fail
+和 65 个 piercing，因此这是刻意构造的极端坏结构，并未通过任何前置验收。
+
+现有 post-crosslink 状态机随后通过定向穿环/局部几何操作、局部 bonded/image repair、8-rank
+LAMMPS soft 最小化和 xy box/relax、guided bond recovery、ring-anchor 修复、angle relief 后第二次
+8-rank soft 最小化，将第一轮中间结构的 1373 个 bond fail 降到 1，再降到 0，并清除全部
+piercing。该案例没有进入 segmented soft-NPT（审计为 null）。进入 GROMACS 前的 fresh QC 已为
+bond fail=0、angle fail=0、piercing=0、墙面违规=0，网络为单一连通分量。
+
+最终 GROMACS 原力场 L-BFGS 使用 `-ntmpi 1 -ntomp 8 -nb gpu -pme cpu -bonded cpu`，返回码
+为 0，Fmax=97.992279 kJ mol-1 nm-1。最终 bond fail=0、angle fail=0、piercing=0、bond/angle
+missing parameters=0、planarity hard failure=0；120 个 XLK 各有恰好两个外部共价键，240 个 Br-
+计量与电中性通过，共价网络和 Br- 墙面违规均为 0，最终盒为
+5.98054 x 5.98054 x 10.0 nm。隔离探针总审计 accepted=true。
+
+因此用户的判断在 A03 真实样例上得到强支持：初始 linker 内部伸缩不必本身成为绝对拒绝条件，
+现有 repair + soft + 原力场 EM 能从极端坏几何恢复。不过单个成功样例还不足以直接删除生产
+保护。若后续集成正式 fallback，应保持确定性和完整 provenance，只对明确支持的柔性交联剂启用，
+并保留现有拓扑、bond/angle、piercing、wall、连通性和原力场 EM 全部硬门槛。
