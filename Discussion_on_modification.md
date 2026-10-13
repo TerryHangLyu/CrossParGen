@@ -17065,3 +17065,8 @@ CrossParGen traceback；由于属于强制进程回收，EXIT trap 未能把状�
 因此这次工具会话内的启动不算正式重跑，也不能据此判断修复失败。应由用户普通交互终端再次
 运行 `bash scripts/benchmarks/submit_a03_p4vp_dibromobutane_nohup.sh`；submitter 会识别旧 PID
 已失效，worker 会重新获得已释放的输出锁，并覆盖状态后从原 package 目录安全重跑。
+
+用户询问 A03 是否已经通过 nohup 正式提交。再次核对确认当前没有有效任务：PID 文件和状态
+文件仍记录 1813656/`running`，但宿主机已不存在该 PID，日志时间也停在 04:18:35。这是
+Codex 受管会话回收子进程留下的 stale 状态，不代表后台 worker 存活；必须由普通终端重新
+执行 submitter 后，看到新 PID、持续更新的日志和新一轮审计，才算正式提交成功。
