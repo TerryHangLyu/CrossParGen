@@ -1,0 +1,187 @@
+{
+  "schema_version": "xpoly_benchmark_priority_v1",
+  "created_at": "2026-10-13",
+  "canonical_sources": [
+    "xpoly_landscape_verified_v2.json:field_level_evidence_matrix",
+    "docs/xpoly_landscape_independent_corrections_20261013.json"
+  ],
+  "global_status": {
+    "candidate_records": 96,
+    "doi_identity_verified": 96,
+    "dataset_pair_directly_named": 89,
+    "complete_atom_mapped_contracts": 0,
+    "crosspargen_code_validated_new_systems": 0
+  },
+  "tier_definitions": {
+    "tier_1": "First multi-chemistry product-state implementations",
+    "tier_2": "Mechanism, backbone, and element expansion",
+    "tier_3": "New network-generation modes and scope boundaries"
+  },
+  "benchmarks": [
+    {
+      "priority": 1,
+      "id": "A03",
+      "tier": 1,
+      "system": "P4VP + 1,4-dibromobutane",
+      "target_mode": "discrete_linker_product_state",
+      "purpose": "Reuse pyridine quaternization experience while testing permanent charge and bromide lifecycle.",
+      "blocking_gates": ["double-end atom map", "branch residue states", "formal charge delta", "bromide stoichiometry"]
+    },
+    {
+      "priority": 2,
+      "id": "A44",
+      "tier": 1,
+      "system": "HTPB + IPDI",
+      "target_mode": "discrete_linker_product_state",
+      "purpose": "Fully atomistic polyurethane precedent with publisher-SI OPLS-AA support.",
+      "blocking_gates": ["complete SI parameter extraction", "hydrogen transfer map", "terminal and branch states"]
+    },
+    {
+      "priority": 3,
+      "id": "A10",
+      "tier": 1,
+      "system": "PVA + HDI",
+      "target_mode": "discrete_linker_product_state",
+      "purpose": "Second urethane system to test whether one reaction abstraction transfers across backbones.",
+      "blocking_gates": ["PVA sequence and hydrolysis state", "double-end conversion", "force-field charges"]
+    },
+    {
+      "priority": 4,
+      "id": "A32",
+      "tier": 1,
+      "system": "PBI + dibromoxylene",
+      "target_mode": "charged_discrete_linker_product_state",
+      "purpose": "Ion-membrane benchmark for N-benzylation, charged branch states, and bromide accounting.",
+      "blocking_gates": ["exact cited-system product state", "bromide count", "protonation and dopant separation"]
+    },
+    {
+      "priority": 5,
+      "id": "A31",
+      "tier": 1,
+      "system": "PEI + ethylene glycol diglycidyl ether",
+      "target_mode": "multistate_discrete_linker_product_state",
+      "purpose": "General epoxide-opening benchmark with multiple amine states.",
+      "blocking_gates": ["amine state enumeration", "regioselectivity", "epoxide side reactions", "atom-mapped charge states"]
+    },
+    {
+      "priority": 6,
+      "id": "A01",
+      "tier": 2,
+      "system": "PS + p-bis(chloromethyl)benzene",
+      "target_mode": "site_isomer_discrete_linker",
+      "purpose": "Friedel-Crafts benchmark with aromatic site isomers and HCl release.",
+      "blocking_gates": ["ring-site rules", "HCl atom balance", "substitution distribution"]
+    },
+    {
+      "priority": 7,
+      "id": "A13",
+      "tier": 2,
+      "system": "PAA + 1,4-butanediol diglycidyl ether",
+      "target_mode": "charged_multistate_discrete_linker",
+      "purpose": "Carboxyl-epoxide chemistry with partial neutralization and sodium counterions.",
+      "blocking_gates": ["ester versus ether state", "sodium accounting", "hydrolysis and dangling-end policy"]
+    },
+    {
+      "priority": 8,
+      "id": "A19",
+      "tier": 2,
+      "system": "cellulose + 1,4-butanediol diglycidyl ether",
+      "target_mode": "stereochemical_multisite_discrete_linker",
+      "purpose": "Natural-polymer benchmark with multiple hydroxyl positions and stereochemistry.",
+      "blocking_gates": ["C2/C3/C6 site selection", "double-end and hydrolysis states", "carbohydrate parameters"]
+    },
+    {
+      "priority": 9,
+      "id": "A47",
+      "tier": 2,
+      "system": "vinyl-PDMS + tetrakis(dimethylsiloxy)silane",
+      "target_mode": "silicon_discrete_linker_product_state",
+      "purpose": "Hydrosilylation and Si/O force-field backend benchmark.",
+      "blocking_gates": ["explicit-hydrogen resolution", "Si/O force field", "residual Si-H and vinyl states"]
+    },
+    {
+      "priority": 10,
+      "id": "B16",
+      "tier": 2,
+      "system": "SBR + sulfur bridge",
+      "target_mode": "direct_cure_fixed_bridge",
+      "purpose": "Elastomer benchmark for fixed sulfur bridges and nonunique cure products.",
+      "blocking_gates": ["attachment-site contract", "initial S3-only scope", "future Sx distribution policy"]
+    },
+    {
+      "priority": 11,
+      "id": "C10",
+      "tier": 3,
+      "system": "NIPAM + BIS",
+      "target_mode": "copolymerization_template",
+      "purpose": "All-atom local four-arm junction reference for simultaneous polymerization mode.",
+      "blocking_gates": ["do not overclaim bulk network", "strand sequence generation", "loop and dangling-end model"]
+    },
+    {
+      "priority": 12,
+      "id": "C14",
+      "tier": 3,
+      "system": "VIM + bis-vinylimidazolium crosslinker",
+      "target_mode": "charged_copolymerization_template",
+      "purpose": "Dicationic multifunctional monomer and bromide-stoichiometry benchmark.",
+      "blocking_gates": ["polymerization atom map", "partial double-end conversion", "loop and dangling states"]
+    },
+    {
+      "priority": 13,
+      "id": "C13",
+      "tier": 3,
+      "system": "styrene/VBC/DVB hypercrosslinked polymer",
+      "target_mode": "multi_stage_polymerization_and_hypercrosslink",
+      "purpose": "Polymatic and porous-network validation benchmark.",
+      "blocking_gates": ["separate DVB copolymerization", "separate VBC Friedel-Crafts stage", "pore-property validation"]
+    },
+    {
+      "priority": 14,
+      "id": "D04",
+      "tier": 3,
+      "system": "DGEBA + MXDA",
+      "target_mode": "reaction_template_thermoset",
+      "purpose": "Direct comparison of REACTER atom maps and activated one-bond construction.",
+      "blocking_gates": ["separate future mode", "template charge conservation", "primary-to-tertiary amine states"]
+    },
+    {
+      "priority": 15,
+      "id": "E01",
+      "tier": 3,
+      "system": "alginate + hydrated Ca2+",
+      "target_mode": "dynamic_coordination_network",
+      "purpose": "Boundary benchmark proving ionic coordination is not represented as a permanent covalent bond.",
+      "blocking_gates": ["coordination-state model", "water and ion parameters", "dynamic rather than fixed topology"]
+    }
+  ],
+  "alternate_benchmarks": [
+    {
+      "id": "D02",
+      "system": "DGEBA + D400 or PACM",
+      "role": "Alternative open all-atom thermoset benchmark if D04 templates are inaccessible."
+    },
+    {
+      "id": "E02",
+      "system": "chitosan + TPP",
+      "role": "Ionic-gelation boundary after E01."
+    },
+    {
+      "id": "E03",
+      "system": "PNIPAM or PAAm + BAC/MBAA",
+      "role": "Dynamic-covalent boundary after fixed-topology modes are mature."
+    }
+  ],
+  "universal_acceptance_gates": [
+    "primary-source chemistry dossier",
+    "complete atom mapping and atom conservation",
+    "formal charge and counterion accounting",
+    "100 percent force-field parameter coverage",
+    "deterministic topology construction",
+    "bond angle piercing and connectivity QC",
+    "native-force-field energy minimization",
+    "at least one literature-comparable property",
+    "portable immutable cpgpkg",
+    "second-machine reproduction"
+  ]
+}
+

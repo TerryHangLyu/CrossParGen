@@ -16663,3 +16663,27 @@ cis-polyisoprene 模型很可能是 united atom，不应称 strict explicit-H al
 `docs/xpoly_landscape_independent_corrections_20261013.json`。最终口径为：96 个经书目核验并完成
 逐字段状态登记的候选记录，不是 96 个已验证可构建体系。开发通用交联高分子构建器仍有充分的文献
 空间和研究价值，但新增化学后端必须逐个补齐原子映射反应合同并通过端到端代码验证。
+
+### 2026-10-13 证据分层最终综合报告和 benchmark ladder
+
+在用户确认进入最终综合阶段后，新增
+`docs/xpoly_evidence_tiered_final_synthesis_20261013.md` 和机器可读的
+`docs/xpoly_benchmark_priority_20261013.json`。报告采用候选基线加五层证据模型：候选发现、书目身份、pair
+identity、局部反应证据、可执行 atom-mapped contract、CrossParGen 端到端验证；严格区分 96 个候选、
+89 个数据集标记为摘要直接命名的 pair、0 个完整 chemistry contract 和 0 个新增代码验证体系。
+
+最终报告同时保留三种分类口径。原 checkpoint 基线为 A=55、B=18、C=16、D/E=7；审计后的
+provisional labels 细分为普通 A=36、受限 A=18、引用不支持 A=1、普通 B=8、产物不唯一 B=10、
+受限 B=1、C=15、D=4、E=3；软件覆盖则全部是 not code verified。19 个应用标签和 31 个 backbone
+标签足以支持继续开发，但标签仍需规范化，不能据此夸大体系数量。
+
+推荐的 15 项 benchmark 分为三层。Tier 1 为 A03 P4VP--1,4-dibromobutane、A44 HTPB--IPDI、A10
+PVA--HDI、A32 PBI--DBX、A31 PEI--EGDE；Tier 2 扩展 Friedel--Crafts、天然多糖、Si/O 和 sulfur
+bridge；Tier 3 扩展 simultaneous copolymerization、hypercrosslink、thermoset reaction template 和
+dynamic coordination 边界。每项均记录 target mode 和 blocking gates，并统一要求 chemistry dossier、
+原子守恒、参数覆盖、几何/引擎 QC、实验性质验证和第二台机器可移植复现。
+
+最终研发建议是停止以新增候选数为主要指标，转而统计完成的 atom-mapped dossier、L4 可执行合同和
+L5 端到端验证。首个实现优先 A03，以复用现有吡啶季铵化基础；A44/A10 用于检验同一 urethane
+abstraction 能否跨主链复用。C、D、E 类应进入显式的新生成范式，不应用条件分支混入当前
+product-state builder。
