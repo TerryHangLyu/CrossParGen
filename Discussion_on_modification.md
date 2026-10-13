@@ -16991,3 +16991,25 @@ CRU 为 `[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2[nH]1`；将其中
 充足，但该模型不覆盖同一 CRU 两个环同时成为 M 态。新增 force-field worker、nohup 提交
 入口、证据边界文档和回归测试；首轮只生成 LigParGen-full/RESP 不可变 `.cpgpkg`，不自动
 制膜。只有 RESP、力场、拓扑探针和 package validation 全部通过后，才应增加 dry2d 阶段。
+
+用户要求重新审查 A03、A10、A32 三份 CrossParGen force-field bash。化学计量、目标规模、
+LigParGen-full/RESP 选项和本机环境路径均一致，但发现三类缺口。最重要的是 A32 原 branch
+SMILES 把 DBX 端口净替换在原图 N1-H 上；反应图实际要求 R 保持连接初次进攻的 N3，并在
+形成中性 M 态时由 N1-H 脱氢。修正后的 branch graph 为
+`[*:1]c1n([*:3])c2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2n1`，RDKit 和
+CrossParGen 前端均确认 N3 为三配位中性 N、N1 不再带 H、另一个 benzimidazole 仍保留一个
+N-H，完整桥电荷仍为 0。
+
+运行层原先也允许同一 benchmark 重复 nohup 提交、覆盖旧日志/PID，并且 worker 结束后没有
+独立 completed/failed 状态；导出 archive 后也未显式重读验证。新增共享的轻量 worker runtime：
+每套输出目录持有独占 `flock`，以原子 rename 写 running/completed/failed status，启动前验证
+Conda/LigParGen/QM Python/xTB/BOSS 路径，导出后强制执行 `package-validate`。三个 submitter
+增加串行化提交锁、活动 PID 检查并改为追加日志。锁只防止同一输出目录并发写坏，不擅自引入
+跨 benchmark 的全局 GPU 调度；A03 已有的“等待膜任务”协调器保持不改，避免修改正在运行的
+等待进程。
+
+由于 A32 的 N1/N3 原子映射已发生实质修正，继续使用旧
+`chemistry_work_m_state_v1` 会给曾运行过旧脚本的目录留下缓存混用风险；修正版改用全新的
+`chemistry_work_m_state_n3_v2`。旧目录仅保留为历史证据，不参与恢复或归档。共享 worker
+runtime 另增加真实子进程回归，验证成功运行原子写入 `state=completed`，以及第二个同名
+worker 在第一份锁仍被持有时以返回码 3 明确拒绝，而不是进入同一输出目录。

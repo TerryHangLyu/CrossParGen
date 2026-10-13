@@ -8,7 +8,11 @@ ENV_NAME="${CROSSPARGEN_ENV_NAME:-xpoly-gpu}"
 WORK_ROOT="${A03_WORK_ROOT:-${REPO_ROOT}/../xpoly_tier1_forcefield_packages/A03_P4VP_DBB}"
 PACKAGE_DIR="${WORK_ROOT}/chemistry_work_capaware_v1"
 PACKAGE_ARCHIVE="${WORK_ROOT}/A03_P4VP_DBB_LIGPARGEN_RESP.cpgpkg"
+RUNTIME_HELPER="${SCRIPT_DIR}/forcefield_worker_runtime.sh"
 
+source "${RUNTIME_HELPER}"
+benchmark_prepare_worker "${WORK_ROOT}" "a03_forcefield"
+benchmark_require_file "${CONDA_ROOT}/etc/profile.d/conda.sh" "Conda initialization"
 source "${CONDA_ROOT}/etc/profile.d/conda.sh"
 conda activate "${ENV_NAME}"
 
@@ -21,7 +25,10 @@ QM_PYTHON="${CROSSPARGEN_QM_PYTHON:-${CONDA_ROOT}/envs/xpoly-gpu/bin/xpoly-qm-py
 XTB_COMMAND="${CROSSPARGEN_XTB:-${CONDA_ROOT}/envs/xpoly-qm/bin/xtb}"
 RESP_NPROCS="${CROSSPARGEN_RESP_NPROCS:-8}"
 
-mkdir -p "${WORK_ROOT}"
+benchmark_require_executable "${LIGPARGEN_COMMAND}" "LigParGen"
+benchmark_require_executable "${QM_PYTHON}" "managed QM Python"
+benchmark_require_executable "${XTB_COMMAND}" "xTB"
+benchmark_require_directory "${BOSSdir}" "BOSS"
 
 python -m crosspargen.cli copolymer-input \
   --name A03_P4VP_DBB_COMPLETE_BRIDGE \
@@ -53,4 +60,6 @@ python -m crosspargen.cli copolymer-input \
   --portable-package-out "${PACKAGE_ARCHIVE}" \
   --out-dir "${PACKAGE_DIR}"
 
+python -m crosspargen.cli package-validate --chemistry-package "${PACKAGE_ARCHIVE}"
+benchmark_complete_worker "validated package=${PACKAGE_ARCHIVE}"
 printf 'A03 force-field package completed: %s\n' "${PACKAGE_ARCHIVE}"

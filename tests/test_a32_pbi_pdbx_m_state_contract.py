@@ -17,7 +17,7 @@ A32_SCRIPT = (
 )
 
 CRU = "[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2[nH]1"
-BRANCH = "[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2n1[*:3]"
+BRANCH = "[*:1]c1n([*:3])c2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2n1"
 LINKER = "[*:1]Cc1ccc(C[*:2])cc1"
 
 
@@ -71,6 +71,10 @@ def test_a32_neutral_m_state_complete_bridge_contract(tmp_path: Path) -> None:
     assert sum(
         atom.GetTotalNumHs() for atom in branch.GetAtoms() if atom.GetSymbol() == "N"
     ) == 1
+    branch_port = next(atom for atom in branch.GetAtoms() if atom.GetAtomMapNum() == 3)
+    branch_n = branch_port.GetNeighbors()[0]
+    assert branch_n.GetSymbol() == "N"
+    assert branch_n.GetDegree() == 3
 
     target = json.loads((package / "target_system.json").read_text(encoding="utf-8"))
     assert target["eligible_sites_total"] == 1500

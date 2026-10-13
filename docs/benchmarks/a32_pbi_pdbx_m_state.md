@@ -21,7 +21,7 @@ dialkylated sites.
 - ordinary m-PBI CRU:
   `[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2[nH]1`
 - neutral M-state branch CRU:
-  `[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2n1[*:3]`
+  `[*:1]c1n([*:3])c2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2n1`
 - retained p-DBX-derived bridge: `[*:1]Cc1ccc(C[*:2])cc1`
 - complete product charge: `0`
 - counterions: none
@@ -52,3 +52,12 @@ force-field and immutable-package workflow. The default output archive is:
 This first script does not construct a membrane. Membrane construction should
 only be added after the package passes all chemistry, RESP, force-field, and
 topology gates.
+
+The branch mapping preserves the atom identities in the supplied mechanism:
+the DBX endpoint bonds to the imine-like N3, while N1 loses its hydrogen during
+the transition to the neutral M state. It is not represented as direct
+substitution on the original N1-H atom.
+
+The corrected N3-mapped intermediates are isolated in
+`chemistry_work_m_state_n3_v2`. A `chemistry_work_m_state_v1` directory from an
+earlier script is stale evidence and must not be reused for this contract.
