@@ -16901,3 +16901,16 @@ FIRE 最小化消除重叠和高能键，再做 100 ns NPT 松弛。Supporting I
 OH 集合和交联度。实现层还需要完整映射 O--H 删除/N--H 形成与 O--C 成键、普通/反应后
 PVA residue、完整桥/单端 HDI 状态，并建立未经文献提供的全原子力场与 RESP 电荷。若直接
 采用 100% 水解的规则 PVA，可作为较简单的新 benchmark，但必须另行命名，不能冒充论文 A10。
+
+用户决定先采用全部为 vinyl alcohol CU 的规则 PVA，从而绕开原论文 85% 水解共聚序列未知
+的问题。真实 CrossParGen 前端探针验证以下 product-state 合同可接受：普通 CU
+`[*:1]CC(O)[*:2]`，反应后 CU `[*:1]CC(O[*:3])[*:2]`，完整 HDI 衍生桥
+`[*:1]C(=O)NCCCCCCNC(=O)[*:2]`。组合产物为中性的
+`PVA-O-C(=O)-NH-(CH2)6-NH-C(=O)-O-PVA`，不需要 counterion；自动方向性 RESP cap
+也成功覆盖 START、NORMAL、END 和 branch-crosslink product 四种状态。
+
+据此新增 `run_a10_pva_hdi_forcefield.sh` 和 `submit_a10_pva_hdi_nohup.sh`，首个软件合同采用
+10 chains、DP150 和 120 条完整桥，仅执行 LigParGen-full/RESP、严格拓扑探针和不可变
+`.cpgpkg` 导出，不自动制膜。该规模用于与现有 benchmark 对齐，不来自原实验。证据边界记录在
+`docs/benchmarks/a10_pva_hdi_simplified.md`：这是纯 PVA urethane chemistry backend probe，
+CU 立构化学暂未指定，也不包含单端 HDI 悬挂态；不得标称为原论文商业 PVA 的逐字复现。
