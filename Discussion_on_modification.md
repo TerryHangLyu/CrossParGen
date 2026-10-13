@@ -17077,3 +17077,16 @@ NameError 所在边界，记录 `ligpargen_full_parameterization accepted=true`�
 当前为 `running_resp`、`blocked_at=null`；4 个计划 RESP 模型中已有 3 个生成
 `model_execution_audit.json`，当前 GPU QM Python 进程使用约 3.9 GB 显存。因此本次是有效的
 nohup 后台运行，修复也已在真实 A03 路径中得到验证。
+
+用户询问 A03 RESP 模型规模及当前计算步骤。四个模型按原子数依次为 26、32、23 和 76；
+前三个 starting/ordinary/ending 模型已经完整通过 GPU4PySCF 几何优化、频率和 RESP，耗时
+分别约 116、189 和 930 秒。当前运行的是最后一个 `branch_state_003_resp`：完整交联产物模型
+为 C28H46N2、76 个原子、42 个最终保留原子、34 个 RESP 环境 cap 原子，总电荷 +2。它相对
+前三个显著更大，而且 RESP 静电势阶段采用带弥散函数的 B3LYP/6-311++G(d,p)，是本轮的主要
+计算瓶颈，但仍属于中等规模分子量化模型而非异常超大体系。
+
+运行文件进一步证明该模型已完成 GFN2-xTB 预优化、27 轮 B3LYP/6-31G(d,p) 几何优化，并于
+05:32 生成 Hessian 和频率文件；05:33 的 `worker.out` 已开始
+B3LYP/6-311++G(d,p) 高基组 SCF，正在计算用于 RESP 拟合的静电势。该模型尚未生成最终
+`model_execution_audit.json`，所以目前是“前三个模型完成、第四个模型进入最终 RESP 量化
+阶段”，不能仅按 3/4 模型数把剩余计算量理解为固定 25%。
