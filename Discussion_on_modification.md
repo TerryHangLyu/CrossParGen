@@ -16963,3 +16963,17 @@ dialkylated benzimidazole 建立不同 residue states；按实际占据状态计
 最小 benchmark，可只选一个明确终态并限制允许的位点组合，从而避免一次实现完整状态混合。
 机器可读的 PBI mapped SMILES 仍应由反应图重新绘制并通过 RDKit、聚合端口和原子映射探针，
 不能仅凭位图手工字符串直接进入生产 RESP。
+
+用户据此指出 A32 的核心难点是多交联态。进一步将图示化学抽象为每个 benzimidazole 环的
+三态状态机：`U` 为未反应 `N-H/imine-N`、连接端点数 0、净电荷 0；`M` 为第一次取代后的
+neutral mono-N-alkylated 环、连接端点数 1、净电荷 0，并在形成过程中释放 1 个 HBr；`D`
+为第二次烷基化后的 dialkylated benzimidazolium、连接端点数 2、净电荷 +1，并保留 1 个
+Br- counterion。图示一个 CRU 含两个这样的环，因此仅按环状态组合就有 `3 x 3 = 9` 类
+基础 CRU 状态，尚未计入各 DBX 端点与其他链位点的配对拓扑。
+
+这与普通“多个等价 branch site”不同：允许第二个连接端点的前提是第一个状态已经形成，
+原子删除/HBr 释放、RESP 电荷和 counterion 数量都依赖当前占据态。CrossParGen 若只构建
+一个预先指定终态，可以把状态空间冻结后沿用现有 product-state 模式；若要忠实生成 U/M/D
+混合网络，则需要显式 site-state transition、状态依赖电荷/副产物、每环容量和 DBX 端点配对
+合同。第一版 benchmark 因此宜优先选择状态 M 主导的中性完整桥网络，待其通过后再扩展到
+D 状态及实验比例驱动的混合网络。
