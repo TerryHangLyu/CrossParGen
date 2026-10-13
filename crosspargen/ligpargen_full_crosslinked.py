@@ -654,6 +654,7 @@ def _write_crosslinked_forcefield(
     backend_root: Path | None = None,
     parameter_source: str = "LigParGen/BOSS",
 ) -> dict[str, Any]:
+    normalized = read_json(package_dir / "normalized_chemical_input.json")
     ff_dir.mkdir(parents=True, exist_ok=True)
     nonbonded = ["[ atomtypes ]", "; name bond_type mass charge ptype sigma epsilon"]
     atp: list[str] = []

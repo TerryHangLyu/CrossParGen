@@ -7,6 +7,7 @@ from crosspargen.ligpargen_full_crosslinked import (
     _canonical_rtp_name_registry,
     _descriptor_map,
     _parameter_disagreements,
+    _write_crosslinked_forcefield,
 )
 
 
@@ -137,3 +138,59 @@ def test_branch_atoms_reuse_corresponding_normal_rtp_names(tmp_path: Path) -> No
 
     assert registry[("CU1_NORMAL", "CU1", "C2")] == "C16"
     assert registry[("CU1_BRANCH", "branching_residue", "C2")] == "C16"
+
+
+def test_crosslinked_forcefield_reads_bromide_contract_from_package(
+    monkeypatch, tmp_path: Path
+) -> None:
+    package = tmp_path / "package"
+    forcefield = package / "generated_forcefield" / "TEST.ff"
+    backend = package / "ligpargen_full"
+    backend.mkdir(parents=True)
+    (package / "normalized_chemical_input.json").write_text(
+        json.dumps(
+            {
+                "charge_constraints": {
+                    "counterion_species": "BR",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "crosspargen.ligpargen_full_crosslinked._write_port_and_specbond_audits",
+        lambda *_args, **_kwargs: {"accepted": True},
+    )
+
+    audit = _write_crosslinked_forcefield(
+        forcefield,
+        defaults={
+            "nbfunc": 1,
+            "combination_rule": 3,
+            "generate_pairs": "yes",
+            "fudge_lj": 0.5,
+            "fudge_qq": 0.5,
+        },
+        state_rows={
+            "CU0_NORMAL": [
+                {
+                    "atom_order": 1,
+                    "rtp_atom_name": "C1",
+                    "final_type": "LP_CU0_C1",
+                    "mass": 12.011,
+                    "charge": 0.0,
+                    "sigma_nm": 0.35,
+                    "epsilon_kj_mol": 0.276144,
+                }
+            ]
+        },
+        interactions=[],
+        package_dir=package,
+        backend_root=backend,
+    )
+
+    assert audit["counterion_forcefield"]["counterion_species"] == "BR"
+    assert (forcefield / "ions.itp").is_file()
+    assert "LP_BOSS51_BR" in (forcefield / "ffnonbonded.itp").read_text(
+        encoding="ascii"
+    )

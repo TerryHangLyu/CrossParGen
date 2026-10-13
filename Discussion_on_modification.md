@@ -17044,3 +17044,17 @@ completion audit，并完成 adaptive energy search 后以 PASS 退出。21 nm �
 膜批次完成后，延迟协调器按设计启动了 A03 force-field worker；该独立任务随后在 auto-RESP
 阶段以 `status=blocked`、退出码 2 结束。该失败不改变七套膜的完成与验收状态，后续应单独
 读取 `copolymer_auto_resp_pipeline_audit.json` 定位 A03 阻塞原因。
+
+A03 延迟任务的审计显示阻塞并非 QM、GPU、BOSS 或 LigParGen 外部程序失败。化学输入和完整
+CRU 邻域图均已 accepted，LigParGen 也已经生成各重叠片段；异常发生在最终交联力场发布函数
+`_write_crosslinked_forcefield()`：此前为支持通用 `BR`/`CL` counterion，从
+`normalized["charge_constraints"]` 选择离子种类，但 `normalized` 只在外层生成函数中定义，
+没有进入当前函数作用域，最终触发 `NameError: name 'normalized' is not defined`。这也是 A03
+在真正 QM/RESP 前约一分钟内退出的原因。
+
+修复方式是在最终写包函数入口从同一个 package 的已审计
+`normalized_chemical_input.json` 显式读取化学合同，而不是依赖外层局部变量或默认回退为
+chloride。新增真实写包回归：使用最小 crosslinked state 和 `counterion_species=BR` 调用该
+函数，要求返回 BR counterion audit、生成 `ions.itp`，并在 `ffnonbonded.itp` 中包含
+`LP_BOSS51_BR`。该修复不改变 A03 的 P4VP/1,4-dibromobutane 化学结构、方向性 RESP caps、
+完整产物 +2 电荷或每条完整桥两个 Br- 的计量合同。
