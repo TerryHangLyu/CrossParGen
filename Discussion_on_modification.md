@@ -16566,3 +16566,26 @@ dibromoalkane 季铵交联，核实单端/双端状态和 counterion；D01 是�
 epoxy--amine step-growth D 类案例，需重点核验 2025 开源协议、反应模板、GAFF 参数和实验验证，不能
 计入当前 product-state 模式覆盖数。完成后预期 reviewed=90、pending=6、evidence=1800，并生成最终
 Batch 10 checkpoint。
+
+### 2026-10-13 landscape v2 第九批产物复核
+
+第九批新增 C06、C07、C08、C09、C11、C13、C14、C15、C16、D01，累计 reviewed=90、pending=6、
+evidence=1800、change log=1265、unresolved=1032、sources=92。主 JSON、checkpoint 和两个 XLSX
+计数一致，90 个 ID 唯一且各有 20 字段，无完全重复或自然键重复。前八批六个数组的紧凑规范化
+JSON SHA256 全部匹配 checkpoint；本批改用 `separators=(',', ':')` 的哈希序列化方式，与早期批次
+默认含空格的方式不同，数据本身未发生历史改写，但最终归档时应统一并记录哈希规范。
+
+本批 200 个字段为 abstract_only=48、not_resolved=70、inferred_from_source=35、
+verified_bibliographic_only=10、verified_primary_text=32、contradicted_by_source=5；完整 chemistry contract
+和 CrossParGen 代码验证仍为零。关键结果：C09 所引工作是 Flory/Tobita--Hamielec 聚合动力学模型，
+不是全原子网络；C11 是 GROMOS96 united-atom + SPC/E、SARW 预设网络拓扑，不是显式氢全原子反应
+模拟；C13 摘要支持 Polymatic 原子级 HCP 模拟和孔结构/吸附比较，但 DVB 共聚与 VBC
+Friedel--Crafts 阶段、删除原子和力场仍未核实；C14 原文支持预先合成的 +2
+bis-vinylimidazolium/2Br- 交联单体再与 VIM 共聚，但双端转化及悬挂/环状态未知；C15/C16 的摘要
+同时列 1,4/1,6-dibromoalkane 和 VIM/4VP，不能证明每个具体组合或双端定量转化。
+
+D01 是本批最重要的引用纠错：该 DOI 实际研究 DGEBA--DETA（5:2），不是 PACM；使用基于
+COMPASS/PCFF 的 Class II 势，不是 GAFF；以 LAMMPS bond break/create、2--10 A 捕获半径和短 MD
+松弛构网，并验证密度、热导率和 Young modulus，但没有所声称的 Tg 验证。它仍属于无预存 clear-CRU
+链的 D 类 future reaction-template benchmark，不能增加当前 product-state 模式覆盖数。最后一批为
+D02、D03、D04、E01、E02、E03。
