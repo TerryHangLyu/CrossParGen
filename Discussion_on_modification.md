@@ -16823,3 +16823,12 @@ LigParGen overlapping-fragment 处理，`copolymer_input_package_summary.json` �
 进程。正式运行应由用户在普通终端执行
 `bash scripts/benchmarks/submit_a03_p4vp_dibromobutane_nohup.sh`；现有工作目录可供
 CrossParGen 按审计继续或确定性重建，不通过手工修改审计伪造完成。
+
+用户要求在继续计算前直接核对 A03 的 SMILES。当前合同使用普通 P4VP 重复单元
+`[*:1]C(c1ccncc1)C[*:2]`：两个主链端口之间是 `-CH(4-pyridyl)-CH2-`，芳环氮位于
+主链取代点对位。反应后 branch state 为
+`[*:1]C(c1cc[n+]([*:3])cc1)C[*:2]`，其中 `[*:3]` 是季铵化吡啶氮连接丁基桥的端口，
+不是额外保留的原子。双端脱去 Br 后的 linker 为 `[*:1]CCCC[*:2]`，表示保留的
+`-CH2-CH2-CH2-CH2-`。完整反应模型因此是两个 P4VP 吡啶 N 连接同一丁撑桥，产物净
+电荷 +2，并保留两个 Br- 反离子。该表示只覆盖完整双端桥；单端季铵化但另一端仍为
+`-CH2Br` 的 pendant 中间态不包含在首版 A03 benchmark 中。
