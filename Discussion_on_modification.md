@@ -16857,3 +16857,23 @@ sp3 C-C 第一配位层，人工 cap 只用于 QM 边界并必须从最终电荷
 `CC[*:1]`/`CC(C)[*:1]`，但 legacy whole-CRU builder 实际仍向 QM 模型装入固定 `CH3`。
 修复只保证“声明的 RESP cap == 实际 QM cap == 电荷投影中排除的 cap”，没有把 physical
 H caps 改成 RESP caps，也没有要求二者结构一致。
+
+用户希望现在即可 nohup 提交 A03，但必须等正在运行的 chain-scaled dry2d 批次完全结束
+后才开始，避免两个工作流争用 GPU。该依赖属于外层任务编排，不进入 CrossParGen 化学或
+模拟核心。新增 `run_a03_after_chain_scaled_membranes.sh`：它以 6、9、12、15、18、21、
+24 nm 七个案例各自的 `completed.txt` 加批次 `batch_status.txt` 中的 `state=completed`
+作为启动 A03 的双重条件。它不依赖已经陈旧或跨主机不可见的 PID；任何尚未完成案例出现
+`failed.txt`，或总批次明确 `failed_or_interrupted`，都会 fail closed，不会抢先启动 A03。
+独占 `flock` 防止重复等待/执行，状态原子写入 `a03_after_membrane.status`。
+
+新增 `submit_a03_after_chain_scaled_membranes_nohup.sh` 作为唯一 nohup 提交入口，记录 PID
+和合并日志。即时 A03 提交脚本仍保留，便于以后没有前置任务时使用；本次应使用延迟入口。
+这保持了职责边界：CrossParGen 不新增“等待其它任务”选项，任务顺序由 shell 脚本管理。
+
+用户进一步要求 A03 力场包成功后自动制备一套 10 nm 二维膜。延迟执行器现在串行执行两个
+阶段：先运行 A03 LigParGen-full/RESP `.cpgpkg` worker，成功后再运行新增的
+`run_a03_p4vp_dibromobutane_dry2d.sh`。后者先严格执行 `package-validate`，再构建
+10 chains、DP150、120 条完整丁撑桥、10 nm 盒高的 dry2d；采用包内记录的 BR 反离子合同，
+执行 topology、cleanup、正式退火和自适应能量搜索。膜输出独立放在
+`A03_P4VP_DBB/dry2d_10nm/`。两个阶段由 shell 的 `set -e` 串行门控，力场或包验证失败时
+绝不会启动制膜，从而与前置 chain-scaled 批次共同形成单 GPU 顺序流水线。

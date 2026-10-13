@@ -52,3 +52,20 @@ is historical evidence and is not reused or included in the package.
 
 Use `scripts/benchmarks/submit_a03_p4vp_dibromobutane_nohup.sh` to start only
 the force-field/package workflow. It does not launch membrane construction.
+
+For the current single-GPU campaign, use
+`scripts/benchmarks/submit_a03_after_chain_scaled_membranes_nohup.sh`. The
+deferred workflow waits until all seven chain-scaled membrane cases have
+completion markers and their batch status is `completed`, then runs these A03
+stages serially:
+
+1. build and validate `A03_P4VP_DBB_LIGPARGEN_RESP.cpgpkg`;
+2. build a 10 nm dry2d membrane with 10 chains, DP150, and 120 complete
+   crosslinkers (12 crosslinkers per chain);
+3. run topology construction, geometry cleanup, formal annealing, and adaptive
+   energy-saturation analysis.
+
+The dry2d output is written below
+`xpoly_tier1_forcefield_packages/A03_P4VP_DBB/dry2d_10nm/`. A failed membrane
+predecessor, force-field task, or package validation prevents later stages from
+starting.
