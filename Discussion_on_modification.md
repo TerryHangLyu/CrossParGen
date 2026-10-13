@@ -16756,3 +16756,6 @@ CrossParGen 实现它的科学价值在于使用自身的化学输入、RESP/Lig
 覆盖全部 96 条候选，不是一组已选 benchmark。如果用户指的是最高优先级 Tier 1，
 则共 5 项：A03 P4VP--1,4-dibromobutane、A44 HTPB--IPDI、A10 PVA--HDI、
 A32 PBI--dibromoxylene 和 A31 PEI--ethylene glycol diglycidyl ether。
+
+用户确认前述 `T0` 是口误，实际指 Tier 1。因此后续审查将沿 Tier 1 顺序继续：
+A03 和 A44 已完成第一轮输入合同初查，下一项为 A10 PVA--HDI，然后是 A32 和 A31。
