@@ -16977,3 +16977,17 @@ Br- counterion。图示一个 CRU 含两个这样的环，因此仅按环状态�
 混合网络，则需要显式 site-state transition、状态依赖电荷/副产物、每环容量和 DBX 端点配对
 合同。第一版 benchmark 因此宜优先选择状态 M 主导的中性完整桥网络，待其通过后再扩展到
 D 状态及实验比例驱动的混合网络。
+
+用户决定先实现 `M` 单次烷基化 benchmark。前端探针确认以下最小合同通过：m-PBI 普通
+CRU 为 `[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2[nH]1`；将其中一个
+`[nH]` 净替换为中性 N--DBX 连接端口后，branch residue 为
+`[*:1]c1nc2ccc(-c3ccc4[nH]c(-c5cccc([*:2])c5)nc4c3)cc2n1[*:3]`；p-DBX 桥为
+`[*:1]Cc1ccc(C[*:2])cc1`。CrossParGen 正确识别第三端口邻居为 N、完整双端产物电荷为
+0、counterion 为 none，并为 10 chains、DP150、120 bridges 给出 1500 个可用 CU 和 240
+个所需端点。
+
+当前 residue-replacement 模式每个 reacted CU 仅提供一个 branch port，因此第一版明确限制
+“一个图示 m-PBI CRU 最多一个 benzimidazole 环进入 M 态”。在当前 16% CU 占用率下容量
+充足，但该模型不覆盖同一 CRU 两个环同时成为 M 态。新增 force-field worker、nohup 提交
+入口、证据边界文档和回归测试；首轮只生成 LigParGen-full/RESP 不可变 `.cpgpkg`，不自动
+制膜。只有 RESP、力场、拓扑探针和 package validation 全部通过后，才应增加 dry2d 阶段。
