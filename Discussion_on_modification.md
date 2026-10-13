@@ -16719,3 +16719,9 @@ next=2、crosslinker=3；这只证明图语法正确，不证明 atom typing、R
 产物固定为 `CL`/chloride；如果直接执行候选命令，后续得到的是氯离子中和版本，不是文献中的 Br- 版本。
 正式 benchmark 前必须增加可选 `BR` counterion、参数覆盖、两步反应中的 one-ended pendant state 和
 完整双端桥原子映射，并从正文/反应图核实这些化学假设。
+
+用户观察 A03 相对简单。讨论确认它确实适合作为首个新化学 benchmark：预存 P4VP 链、单一双官能
+linker、唯一主要成键原子和明确的 +2/2Br- 计量，与现有吡啶季铵化 product-state 工作流距离较近。
+这里的“简单”是相对于其他候选的实现复杂度，不等于已经生产就绪；仍必须处理单端
+N-(4-bromobutyl) pendant state、不完全双端转化、Br- 后端和原始反应图核验。现有 selector、完整双端
+linker 放置、RESP/LigParGen 和几何 QC 架构原则上可复用。
