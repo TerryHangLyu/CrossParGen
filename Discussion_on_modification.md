@@ -16942,3 +16942,24 @@ P4VP--dibromobutane 共享“N-alkylation、永久正电 branch state、Br- 生�
 Br- 后端可复用。当前阻塞点是原始化学证据和精确状态定义不足，而不是必须开发新的链架构。
 在证据补齐前可以定义“固定 PBI CRU + para-DBX + 完整 +2 bridge + 2 Br-”的简化衍生
 benchmark，但必须明确标为 derived/simplified model，不能冒充 2015 A32 的逐字复现。
+
+用户随后提供了包含 PBI 重复结构、DBX 结构和 (1)--(4) 反应状态的原始反应图。该图足以
+消除“主链和交联剂无法提取”的疑问：主链是图示的 m-PBI 型芳香重复结构，每个图示 CRU
+含两个 benzimidazole 环；RX 明确为 alpha,alpha'-dibromo-p-xylene，即
+1,4-bis(bromomethyl)benzene，可靠 SMILES 为 `BrCc1ccc(CBr)cc1`。去除两个 Br 后供
+CrossParGen 使用的桥核心可写为 `[*:1]Cc1ccc(C[*:2])cc1`，两个端口均与 PBI N 成键。
+
+反应图同时表明此前把 A32 简化为唯一的“+2 bridge + 2 Br-”并不完整。状态 (1) 是含 N-H
+和 imine-like N 的中性 PBI；第一次 RX 烷基化得到带正电 N 和 X- 的状态 (2)；随后图示
+`-2 HX` 得到已经连接 R、但整体中性的 N-substituted 状态 (3)；进一步 RX 烷基化剩余 N
+才得到状态 (4) 的 dialkylated benzimidazolium。按图示 CRU，状态 (3) 有两个 R 连接端点、
+无净电荷/反离子，状态 (4) 有四个 R 连接端点、两个正电荷和两个 X-。这里的 R 代表 DBX
+桥的其余部分/网络连接，X 对本体系为 Br。
+
+因此图像已经把 A32 的输入提取问题变成可管理的软件合同问题：需要决定目标实验条件对应
+状态 (3)、状态 (4) 还是二者混合；为 pristine、neutral mono-N-alkylated 和 cationic
+dialkylated benzimidazole 建立不同 residue states；按实际占据状态计算 Br-，而不能简单按
+每条 DBX 固定添加两个 Br-；并处理同一图示 CRU 内最多四个 N 连接端点的组合状态。若先做
+最小 benchmark，可只选一个明确终态并限制允许的位点组合，从而避免一次实现完整状态混合。
+机器可读的 PBI mapped SMILES 仍应由反应图重新绘制并通过 RDKit、聚合端口和原子映射探针，
+不能仅凭位图手工字符串直接进入生产 RESP。
