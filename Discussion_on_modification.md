@@ -17023,3 +17023,13 @@ worker 在第一份锁仍被持有时以返回码 3 明确拒绝，而不是进�
 左右两个完整环境 cap。新增逐状态精确断言，防止以后把 m-PBI 的非对称 RESP cap 误化为
 通用甲基/H cap。该检查证明 cap 生成计划和 charge-exclusion 合同正确；最终数值 RESP 电荷
 是否全部收敛，仍须由正式力场 worker 的 RESP、拓扑探针和 package validation 给出结果。
+
+用户询问当前 chain-scaled 制膜批次进度。2026-10-13 15:48 CST 按运行目录审计核对：6、9、
+12、15、18 和 21 nm 六套体系均已有 `completed.txt`，且各自
+`dry2d_completion_audit.json` 的 `accepted=true`；21 nm 目录还保留一次旧失败产生的
+`failed.txt`，但时间更晚的完成标记和正式 completion audit 证明恢复运行已经成功。24 nm
+是唯一未完成体系，交联后修复已达到 bond fail=0、piercing=0，正在执行 11 ns formal
+annealing；第 69 段完成后为 8289.2/11000 ps（75.4%），第 70 段已启动，当前段未见 fatal
+error。按当时约每段 1.85 分钟、每段约 110--130 ps 的速度估算，剩余正式退火约 40--45
+分钟，随后仍需 post-EM、最终 QC 和可能的 adaptive energy search。A03 延迟 worker 继续每
+分钟记录 `batch_state=running pending=24.0nm_C24_XL288`，尚未与制膜任务争用计算资源。
