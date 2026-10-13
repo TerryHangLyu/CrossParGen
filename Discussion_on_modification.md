@@ -17131,3 +17131,18 @@ A03 化学、交联计量或制膜参数。
 `PYRIDINE_181_LIGPARGEN_FULL.ff/`。每个目录还包含 `posre.itp` 和
 `crosspargen_wall_atomtypes.itp`，topology bundle 审计确认相对 include closure 完整且可移植。
 因此转移到其他主机时应按整个 `best_observed_final_qc` 目录复制，而不是只拿 GRO 和顶层 TOP。
+
+用户询问七套 chain-scaled 膜的空间均匀性。逐一读取最终
+`best_observed_uniformity_qc_audit.json` 后，七套 QC 程序均正常返回、数值有限；聚合物面内
+密度 CV 为 0.013--0.044，膜厚 CV 为 0.0077--0.0405，面内长宽各向异性比为
+1.000--1.023，上下不平衡小于 0.0035，所有体系每链交联端点 CV 均为 0。这些指标支持膜主体
+在 xy、厚度和上下分布方面总体均匀，且随体系尺寸增加，聚合物密度和膜厚 CV 总体进一步
+降低。
+
+但不能把 `uniformity-report-only` 下的 overall acceptance 等同于七套全部严格通过。用当前
+统一 strict limits 重算，12、15、18、21 和 24 nm 全部检查通过；9 nm 仅未达到固定
+`chain_pair_coverage >= 40`，而 9 条链最多只有 C(9,2)=36 个不同链对，因此该项对小体系
+数学上不可达。6 nm 除相同的小体系拓扑门槛（最多 15 个链对、每链最多 5 个伙伴）外，
+`xl_xy5_cv=0.433` 略高于 0.40、`thickness_cv=0.0405` 略高于 0.035。故准确结论是：七套
+空间分布总体良好，12--24 nm 严格通过；6 nm 较弱，9 nm 的未通过主要是固定阈值未按链数
+缩放，而不是明显空间不均匀。
