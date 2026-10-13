@@ -16542,3 +16542,11 @@ with sulfur coagent，并非独立 sulfur-only cure；B15 来源研究低分子 
 身份及旧 all-atom model 说法均未由所引光谱论文确认。C01--C05 已正确改写为单体/双官能单体同步
 成网，反应位点是 vinyl C=C，无证据支持唯一桥或化学计量离去小分子；C04 实为 piCVD 共沉积膜，
 C05 还需区分 L-lysine 非共价模板及 pH 依赖的 PMAA 电荷状态。
+
+### 2026-10-13 Batch 8 根元数据同步提示
+
+用户询问下一轮提示词时再次检查五份文件，主 JSON SHA256 仍为
+`6b01ee71c171f8d8a6cc22237e284cfb943017e31e69b0c0252cf037bd96d694`，根级 `batch=7`、
+`next_batch_ids=B12--C05`、count protocol 70/26 和旧 Batch 7 checkpoint note 均未修复。因此先提供
+只更新 Batch 8 根元数据、保持六个累计数组内容和顺序不变并核验前后 SHA256 的纠正提示；在该文件
+同步并重新复核前不启动 Batch 9，以免重复处理第八批。
