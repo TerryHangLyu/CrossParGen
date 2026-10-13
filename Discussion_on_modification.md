@@ -17058,3 +17058,10 @@ chloride。新增真实写包回归：使用最小 crosslinked state 和 `counte
 函数，要求返回 BR counterion audit、生成 `ions.itp`，并在 `ffnonbonded.itp` 中包含
 `LP_BOSS51_BR`。该修复不改变 A03 的 P4VP/1,4-dibromobutane 化学结构、方向性 RESP caps、
 完整产物 +2 电荷或每条完整桥两个 Br- 的计量合同。
+
+修复提交后曾从 Codex 受管命令会话调用 A03 nohup submitter。worker 写入 running 状态并获得
+PID 1813656，但该子进程在受管命令会话回收后被外部清理，PID 随后不存在，且没有新的
+CrossParGen traceback；由于属于强制进程回收，EXIT trap 未能把状态从 running 改为 failed。
+因此这次工具会话内的启动不算正式重跑，也不能据此判断修复失败。应由用户普通交互终端再次
+运行 `bash scripts/benchmarks/submit_a03_p4vp_dibromobutane_nohup.sh`；submitter 会识别旧 PID
+已失效，worker 会重新获得已释放的输出锁，并覆盖状态后从原 package 目录安全重跑。
