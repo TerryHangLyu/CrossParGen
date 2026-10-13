@@ -118,6 +118,8 @@ def test_a03_dry2d_contract_is_full_10_nm_production_workflow() -> None:
         "--cus-per-chain 150",
         "--crosslinks 120",
         "--box-height-nm 10.0",
+        "--lammps-cpu-ranks 8",
+        "--lammps-acceleration cpu",
         "--execute-topology",
         "--execute-cleanup",
         "--execute-formal-annealing",

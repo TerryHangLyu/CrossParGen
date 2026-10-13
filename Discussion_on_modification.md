@@ -17103,3 +17103,18 @@ warnings。
 终端重提的是 `submit_a03_p4vp_dibromobutane_nohup.sh`，该入口按设计只运行 force-field
 worker，不会在成功后调用 dry2d runner。当前状态因此是“力场包已完成并可直接消费，制膜尚未
 提交”，而不是 dry2d 已开始或 dry2d 失败。
+
+用户按建议从普通终端提交 A03 dry2d 后，任务在约 17 秒内以退出码 2 结束。package validation
+本身仍为 `accepted=true`；dry2d 也已正确解析 10 chains、DP150、120 crosslinks、240 Br- 和
+10 nm 盒高。真正 blocker 是运行时 LAMMPS 加速合同：脚本请求 `auto`，当前没有显式
+`CUDA_VISIBLE_DEVICES`，GPU 路径不能通过静态架构验证；`auto` 因而选择 CPU，但唯一解析到的
+LAMMPS 可执行文件链接了 CUDA，CrossParGen 按 fail-closed 规则拒绝把这种隐式回退误当作
+CPU-only 运行，错误码为
+`lammps_auto_cpu_selection_requires_explicit_cpu_mode_or_cpu_only_executable`。流程在装箱前即
+退出，没有浪费 LAMMPS/GROMACS 计算。
+
+对同一受管理 `xpoly-lammps/bin/lmp` 执行显式 CPU 探针，确认 `soft_style=true`、help probe
+返回 0、8-rank CPU plan `accepted=true`；CPU stage 会局部隐藏 CUDA 并沿用已有 rank affinity
+保护。因此最小修复只把 A03 dry2d runner 改为 `--lammps-acceleration cpu`，并增加测试锁定
+8 CPU ranks 和显式 CPU 模式。没有放宽 CrossParGen 的 GPU/CPU 兼容性硬门槛，也没有改变
+A03 化学、交联计量或制膜参数。

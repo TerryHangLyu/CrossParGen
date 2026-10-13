@@ -43,7 +43,7 @@ crosspargen dry2d-build \
   --lammps-cpu-ranks 8 \
   --lammps-gpu-ranks 1 \
   --lammps-kokkos-threads 1 \
-  --lammps-acceleration auto \
+  --lammps-acceleration cpu \
   --annealing-pressure-bar 100 \
   --execute-topology \
   --execute-cleanup \
