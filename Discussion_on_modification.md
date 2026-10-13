@@ -17033,3 +17033,14 @@ annealing；第 69 段完成后为 8289.2/11000 ps（75.4%），第 70 段已启
 error。按当时约每段 1.85 分钟、每段约 110--130 ps 的速度估算，剩余正式退火约 40--45
 分钟，随后仍需 post-EM、最终 QC 和可能的 adaptive energy search。A03 延迟 worker 继续每
 分钟记录 `batch_state=running pending=24.0nm_C24_XL288`，尚未与制膜任务争用计算资源。
+
+2026-10-14 用户再次确认制膜批次是否完成。运行目录复核表明 6、9、12、15、18、21 和
+24 nm 七套体系均已有 `completed.txt`，对应 `dry2d_completion_audit.json` 全部为
+`accepted=true`；批次 `batch_status.txt` 为 `state=completed`、`exit_code=0`，最终于
+2026-10-14 00:37:15 CST 完成。24 nm 已生成 formal post-EM、post-annealing dry QC 和最终
+completion audit，并完成 adaptive energy search 后以 PASS 退出。21 nm 仍有旧失败轮次遗留
+的 `failed.txt`，但后续正式 completion audit 和更晚的 completed marker 为有效终态。
+
+膜批次完成后，延迟协调器按设计启动了 A03 force-field worker；该独立任务随后在 auto-RESP
+阶段以 `status=blocked`、退出码 2 结束。该失败不改变七套膜的完成与验收状态，后续应单独
+读取 `copolymer_auto_resp_pipeline_audit.json` 定位 A03 阻塞原因。
