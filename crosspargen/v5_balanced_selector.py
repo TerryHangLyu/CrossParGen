@@ -17,6 +17,11 @@ from typing import Any, Iterator
 
 from .audit import utc_timestamp, write_csv_rows, write_json
 from .selector_runtime import PINNED_V5_SHA256
+from .topology_uniformity import (
+    DEFAULT_MIN_PAIR_COVERAGE,
+    DEFAULT_MIN_PARTNER_DEGREE,
+    effective_topology_diversity_targets,
+)
 
 
 @dataclass(frozen=True)
@@ -58,8 +63,8 @@ class V5SelectorConfig:
     min_z_per_bin: int = 0
     max_sequence_per_chain_bin: int = 7
     hard_min_center: bool = False
-    min_pair_coverage: int = 40
-    min_partner_degree: int = 7
+    min_pair_coverage: int = DEFAULT_MIN_PAIR_COVERAGE
+    min_partner_degree: int = DEFAULT_MIN_PARTNER_DEGREE
     pair_coverage_weight: float = 2.0
     branch_quota_tolerance: int = 1
     max_unlinked_sequence_run: int = 12
@@ -104,30 +109,13 @@ def effective_topology_targets(
     *,
     chain_count: int,
 ) -> dict[str, int]:
-    """Cap topology-diversity gates at values reachable by this system size."""
-    if chain_count < 2:
-        raise ValueError("Balanced interchain selection requires at least two chains")
-
-    maximum_pair_coverage = min(
-        chain_count * (chain_count - 1) // 2,
-        config.crosslinks,
+    """Compatibility wrapper for the shared topology-diversity contract."""
+    return effective_topology_diversity_targets(
+        chain_count=chain_count,
+        crosslinks=config.crosslinks,
+        requested_min_pair_coverage=config.min_pair_coverage,
+        requested_min_partner_degree=config.min_partner_degree,
     )
-    endpoints_per_chain = 2 * config.crosslinks // chain_count
-    maximum_partner_degree = min(chain_count - 1, endpoints_per_chain)
-    return {
-        "requested_min_pair_coverage": config.min_pair_coverage,
-        "maximum_pair_coverage": maximum_pair_coverage,
-        "effective_min_pair_coverage": min(
-            config.min_pair_coverage,
-            maximum_pair_coverage,
-        ),
-        "requested_min_partner_degree": config.min_partner_degree,
-        "maximum_partner_degree": maximum_partner_degree,
-        "effective_min_partner_degree": min(
-            config.min_partner_degree,
-            maximum_partner_degree,
-        ),
-    }
 
 
 def effective_candidate_distance_bounds(

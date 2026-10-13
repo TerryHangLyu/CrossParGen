@@ -8,7 +8,14 @@ from crosspargen.dry2d_integrated import (
 )
 
 
-def _write_candidate(package_dir: Path, inplane_ratio: float) -> None:
+def _write_candidate(
+    package_dir: Path,
+    inplane_ratio: float,
+    *,
+    crosslinks: int = 120,
+    chain_pair_coverage: int = 40,
+    min_partner_degree: int = 7,
+) -> None:
     formal_dir = package_dir / "formal_annealing"
     formal_dir.mkdir(parents=True, exist_ok=True)
     (formal_dir / "formal_post_em_xy_wrapped.gro").write_text(
@@ -37,10 +44,10 @@ def _write_candidate(package_dir: Path, inplane_ratio: float) -> None:
     ]
     row = {
         "label": "candidate00",
-        "n_crosslinkers": 120,
+        "n_crosslinkers": crosslinks,
         "chain_endpoint_cv": 0,
-        "chain_pair_coverage": 40,
-        "min_partner_degree": 7,
+        "chain_pair_coverage": chain_pair_coverage,
+        "min_partner_degree": min_partner_degree,
         "chain_pair_max": 5,
         "xl_xy5_cv": 0.4,
         "xl_z10_cv": 0.4,
@@ -66,6 +73,7 @@ def test_inplane_ratio_hard_gate_is_inclusive_at_1_05(tmp_path: Path) -> None:
         tmp_path,
         system="test",
         crosslinks=120,
+        chains=10,
         min_successful_candidates=1,
     )
     assert selection["accepted"] is True
@@ -76,6 +84,7 @@ def test_inplane_ratio_hard_gate_is_inclusive_at_1_05(tmp_path: Path) -> None:
         tmp_path,
         system="test",
         crosslinks=120,
+        chains=10,
         min_successful_candidates=1,
     )
     assert selection["accepted"] is False
@@ -89,6 +98,7 @@ def test_uniformity_report_only_keeps_metrics_without_rejecting_candidate(
         tmp_path,
         system="report-only-test",
         crosslinks=120,
+        chains=10,
         min_successful_candidates=1,
         uniformity_report_only=True,
     )
@@ -138,6 +148,7 @@ def test_final_selection_can_package_best_observed_energy_structure(
         tmp_path,
         system="test",
         crosslinks=120,
+        chains=10,
         min_successful_candidates=1,
         scores_path_override=adaptive_scores,
         post_qc_override=post_qc,
@@ -158,3 +169,62 @@ def test_final_selection_can_package_best_observed_energy_structure(
     )
     assert (target / "support.itp").is_file()
     assert complete["topology_bundle_publication"]["portable_without_resolver_roots"]
+
+
+def test_final_uniformity_topology_gates_scale_to_reachable_chain_count(
+    tmp_path: Path,
+) -> None:
+    cases = (
+        ("six", 6, 72, 15, 5),
+        ("nine", 9, 108, 36, 7),
+        ("ten", 10, 120, 40, 7),
+    )
+    for label, chains, crosslinks, pair_coverage, partner_degree in cases:
+        package_dir = tmp_path / label
+        _write_candidate(
+            package_dir,
+            1.0,
+            crosslinks=crosslinks,
+            chain_pair_coverage=pair_coverage,
+            min_partner_degree=partner_degree,
+        )
+        selection, _complete = run_final_candidate_selection(
+            package_dir,
+            system=label,
+            crosslinks=crosslinks,
+            chains=chains,
+            min_successful_candidates=1,
+        )
+
+        assert selection["accepted"] is True
+        targets = selection["hard_gates"]["topology_diversity_targets"]
+        assert targets["requested_min_pair_coverage"] == 40
+        assert targets["effective_min_pair_coverage"] == pair_coverage
+        assert targets["requested_min_partner_degree"] == 7
+        assert selection["hard_gates"]["chain_pair_coverage_min"] == float(
+            pair_coverage
+        )
+        assert selection["hard_gates"]["min_partner_degree_min"] == float(
+            partner_degree
+        )
+
+
+def test_final_uniformity_does_not_lower_reachable_ten_chain_targets(
+    tmp_path: Path,
+) -> None:
+    _write_candidate(
+        tmp_path,
+        1.0,
+        chain_pair_coverage=39,
+        min_partner_degree=7,
+    )
+    selection, _complete = run_final_candidate_selection(
+        tmp_path,
+        system="ten-chain-below-target",
+        crosslinks=120,
+        chains=10,
+        min_successful_candidates=1,
+    )
+
+    assert selection["accepted"] is False
+    assert selection["hard_gates"]["chain_pair_coverage_min"] == 40.0

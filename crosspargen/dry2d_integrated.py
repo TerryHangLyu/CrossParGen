@@ -95,7 +95,9 @@ from .dry2d_stage_resume import (
 )
 from .dry_membrane_uniformity_qc import (
     STRICT_UNIFORMITY_LIMITS,
+    UNIFORMITY_GATE_POLICY_VERSION,
     UNIFORMITY_QC_IMPLEMENTATION_VERSION,
+    effective_strict_uniformity_limits,
     strict_uniformity_checks,
     validate_uniformity_qc_provenance,
 )
@@ -6763,6 +6765,7 @@ def run_final_candidate_selection(
     *,
     system: str,
     crosslinks: int,
+    chains: int,
     min_successful_candidates: int = 3,
     scores_path_override: Path | None = None,
     post_qc_override: dict[str, Any] | None = None,
@@ -6792,9 +6795,15 @@ def run_final_candidate_selection(
 
     gate_rows: list[dict[str, Any]] = []
     accepted_rows: list[dict[str, Any]] = []
+    gate_contract = effective_strict_uniformity_limits(
+        expected_crosslinks=crosslinks,
+        num_chains=chains,
+    )
     for row in rows:
         checks = strict_uniformity_checks(
-            row, expected_crosslinks=crosslinks
+            row,
+            expected_crosslinks=crosslinks,
+            num_chains=chains,
         )
         strict_uniformity_accepted = all(checks.values())
         accepted = bool(post_qc.get("accepted")) and bool(
@@ -6814,6 +6823,12 @@ def run_final_candidate_selection(
                     else "strict_uniformity_hard_gates"
                 ),
                 "strict_uniformity_accepted": strict_uniformity_accepted,
+                "effective_chain_pair_coverage_min": gate_contract[
+                    "effective_limits"
+                ]["chain_pair_coverage_min"],
+                "effective_min_partner_degree_min": gate_contract[
+                    "effective_limits"
+                ]["min_partner_degree_min"],
                 **{key: row.get(key, "") for key in sorted(row)},
                 **{f"gate_{key}": value for key, value in checks.items()},
             }
@@ -6842,12 +6857,18 @@ def run_final_candidate_selection(
         "system": system,
         "selection_source": selection_source,
         "uniformity_report_only": uniformity_report_only,
+        "uniformity_gate_policy_version": UNIFORMITY_GATE_POLICY_VERSION,
         "crosslinks_expected": crosslinks,
+        "chains": chains,
         "min_successful_candidates": min_successful_candidates,
         "hard_gate_pass_count": len(accepted_rows),
         "hard_gates": {
             "exact_crosslink_count": crosslinks,
-            **STRICT_UNIFORMITY_LIMITS,
+            **gate_contract["effective_limits"],
+            "requested_limits": gate_contract["requested_limits"],
+            "topology_diversity_targets": gate_contract[
+                "topology_diversity_targets"
+            ],
             "enforcement": (
                 "report_only_except_exact_crosslink_count_and_post_qc"
                 if uniformity_report_only
@@ -7120,6 +7141,9 @@ def _reuse_completed_candidate(
             "uniformity_report_only", False
         )
     )
+    existing_gate_policy = existing.get("candidate_final_selection", {}).get(
+        "uniformity_gate_policy_version"
+    )
     candidate_package = completion_path.parent
     selected_topology = candidate_package / "make_membrane_crosslinked" / "topol.top"
     selected_bundle = (
@@ -7134,7 +7158,15 @@ def _reuse_completed_candidate(
             for row in selected_bundle.get("includes", [])
         )
     )
-    if existing_report_only != uniformity_report_only or not selected_bundle_portable:
+    strict_gate_policy_stale = bool(
+        not uniformity_report_only
+        and existing_gate_policy != UNIFORMITY_GATE_POLICY_VERSION
+    )
+    if (
+        existing_report_only != uniformity_report_only
+        or strict_gate_policy_stale
+        or not selected_bundle_portable
+    ):
         previous_selection = existing.get("candidate_final_selection", {})
         scores_value = previous_selection.get("candidate_scores")
         scores_path = Path(str(scores_value)) if scores_value else None
@@ -7142,6 +7174,7 @@ def _reuse_completed_candidate(
             candidate_package,
             system=system,
             crosslinks=crosslinks,
+            chains=chains,
             min_successful_candidates=1,
             scores_path_override=scores_path,
             post_qc_override=effective_qc,
@@ -8753,6 +8786,7 @@ def run_one_system(
             package_dir,
             system=system,
             crosslinks=crosslinks,
+            chains=chains,
             min_successful_candidates=min_successful_candidates,
             scores_path_override=scores_path_override,
             post_qc_override=effective_post_qc,
@@ -9072,10 +9106,20 @@ def run_generic_candidate_set(
                     "uniformity_report_only", False
                 )
             )
+            existing_gate_policy = existing.get("candidate_final_selection", {}).get(
+                "uniformity_gate_policy_version"
+            )
+            strict_gate_policy_stale = bool(
+                not uniformity_report_only
+                and existing_gate_policy != UNIFORMITY_GATE_POLICY_VERSION
+            )
             if (
                 same_request
                 and terminal
-                and existing_report_only != uniformity_report_only
+                and (
+                    existing_report_only != uniformity_report_only
+                    or strict_gate_policy_stale
+                )
             ):
                 previous_selection = existing.get("candidate_final_selection", {})
                 scores_value = previous_selection.get("candidate_scores")

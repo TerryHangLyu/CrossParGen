@@ -17161,3 +17161,24 @@ A03 化学、交联计量或制膜参数。
 合理修复应让 selector 与最终 QC 共用同一个有效目标 helper，并在审计中同时记录 requested、
 maximum 和 effective 门槛；空间均匀性阈值仍应独立保留。按此语义，9 nm 将通过全部严格项，
 6 nm 的拓扑项会通过，但仍会因 `xl_xy5_cv` 和 `thickness_cv` 两项真实空间指标略超限而失败。
+
+用户同意修复该阶段错配。实现决定是保留 40/7 作为 requested 默认生产目标，提取轻量级公共
+`effective_topology_diversity_targets()`，由 selector 与最终 uniformity strict QC 共同调用。
+最终选择现在必须显式接收链数，并把 requested、maximum、effective 三组拓扑门槛写入审计；
+候选 CSV 也记录本次实际使用的有效覆盖数和伙伴数门槛。空间均匀性、精确交联数及其他硬门槛
+保持原值。回归范围覆盖 6 链/72 交联、9 链/108 交联和 10 链/120 交联，并额外确认 10 链体系
+不会因规模适配而把原有 40 链对覆盖门槛降低。
+
+修复完成后，针对 final candidate gate、pinned v5 selector、first/formal annealing、uniformity
+QC 和 resume planner 的测试为 65 passed；完整测试为 670 passed、8 skipped，compileall 和
+`git diff --check` 通过。对七套真实最终 TSV 做只读重分类后，9、12、15、18、21、24 nm 均
+通过当前 strict uniformity gates；6 nm 的拓扑覆盖项已按数学上限通过，仅保留
+`xy_crosslink_uniformity` 和 `thickness_cv` 两项真实空间指标失败。
+
+应用户要求，另将 chain-scaled 6--24 nm 七套已完成膜的可移植计算输入打包为
+`PYRIDINE_181_chain_scaled_dry2d_6_to_24nm.zip`。ZIP 内每个厚度均有独立目录，包含最终
+xy-wrapped GRO、顶层 topology、`posre.itp`、运行期墙 atomtype overlay、完整
+`PYRIDINE_181_LIGPARGEN_FULL.ff` 和最终 uniformity 审计。归档共 63 个文件，约 20 MB，
+`unzip -t` 无错误，SHA256 为
+`df6daa24075b38ad87a7a2ed225317a1b71086f27be2c1fc73e4ddf29a690c8d`；该结果归档不纳入
+CrossParGen Git 仓库。

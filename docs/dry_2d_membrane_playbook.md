@@ -519,3 +519,12 @@ checkout, user-home path, or file-system search participates in runtime
 selection. With `--uniformity-report-only`, threshold failures remain reported
 results, while missing inputs, non-finite metrics, execution failures, and
 invalid provenance remain hard errors.
+
+## Size-aware topology-uniformity gates
+
+The selector and final strict uniformity QC use the same topology-diversity
+contract. The requested defaults remain 40 covered chain pairs and a minimum
+partner degree of 7, but each is capped at the maximum reachable value for the
+requested chain count and crosslink count. Audits record the requested,
+maximum, and effective targets. Spatial uniformity limits are not relaxed by
+this scaling.

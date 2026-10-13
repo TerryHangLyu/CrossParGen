@@ -15,15 +15,21 @@ from typing import Any, Pattern
 import numpy as np
 
 from .audit import utc_timestamp, write_json
+from .topology_uniformity import (
+    DEFAULT_MIN_PAIR_COVERAGE,
+    DEFAULT_MIN_PARTNER_DEGREE,
+    effective_topology_diversity_targets,
+)
 
 
 UNIFORMITY_QC_IMPLEMENTATION_VERSION = "crosspargen_dry_membrane_uniformity_qc_v2"
+UNIFORMITY_GATE_POLICY_VERSION = "size_aware_topology_targets_v1"
 INPLANE_RATIO_MAX = 1.05
 UNIFORMITY_GRID_PHASE_SAMPLES = 8
 STRICT_UNIFORMITY_LIMITS = {
     "chain_endpoint_cv_max": 1.0e-12,
-    "chain_pair_coverage_min": 40.0,
-    "min_partner_degree_min": 7.0,
+    "chain_pair_coverage_min": float(DEFAULT_MIN_PAIR_COVERAGE),
+    "min_partner_degree_min": float(DEFAULT_MIN_PARTNER_DEGREE),
     "chain_pair_max_max": 5.0,
     "xl_xy5_cv_max": 0.40,
     "xl_z10_cv_max": 0.40,
@@ -628,7 +634,7 @@ def topology_metrics(path: Path | None) -> dict[str, float]:
 
 
 def strict_uniformity_checks(
-    metrics: dict[str, Any], *, expected_crosslinks: int
+    metrics: dict[str, Any], *, expected_crosslinks: int, num_chains: int
 ) -> dict[str, bool]:
     def numeric(key: str) -> float:
         try:
@@ -636,7 +642,10 @@ def strict_uniformity_checks(
         except (TypeError, ValueError):
             return float("inf")
 
-    limits = STRICT_UNIFORMITY_LIMITS
+    limits = effective_strict_uniformity_limits(
+        expected_crosslinks=expected_crosslinks,
+        num_chains=num_chains,
+    )["effective_limits"]
     return {
         "exact_crosslink_count": numeric("n_crosslinkers")
         == float(expected_crosslinks),
@@ -656,6 +665,33 @@ def strict_uniformity_checks(
         <= limits["thickness_cv_max"],
         "inplane_ratio": numeric("inplane_ratio")
         <= limits["inplane_ratio_max"],
+    }
+
+
+def effective_strict_uniformity_limits(
+    *, expected_crosslinks: int, num_chains: int
+) -> dict[str, Any]:
+    topology_targets = effective_topology_diversity_targets(
+        chain_count=num_chains,
+        crosslinks=expected_crosslinks,
+        requested_min_pair_coverage=int(
+            STRICT_UNIFORMITY_LIMITS["chain_pair_coverage_min"]
+        ),
+        requested_min_partner_degree=int(
+            STRICT_UNIFORMITY_LIMITS["min_partner_degree_min"]
+        ),
+    )
+    effective_limits = dict(STRICT_UNIFORMITY_LIMITS)
+    effective_limits["chain_pair_coverage_min"] = float(
+        topology_targets["effective_min_pair_coverage"]
+    )
+    effective_limits["min_partner_degree_min"] = float(
+        topology_targets["effective_min_partner_degree"]
+    )
+    return {
+        "requested_limits": dict(STRICT_UNIFORMITY_LIMITS),
+        "effective_limits": effective_limits,
+        "topology_diversity_targets": topology_targets,
     }
 
 

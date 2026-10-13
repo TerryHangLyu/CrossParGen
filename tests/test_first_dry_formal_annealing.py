@@ -505,7 +505,13 @@ def test_generic_candidate_set_reuses_terminal_candidate_audit(
         "lammps_wall_model_version": dry2d.DRY2D_LAMMPS_WALL_MODEL_VERSION,
         "accepted": False,
         "first_dry_relaxation": {"accepted": True},
-        "candidate_final_selection": {"executed": True, "accepted": False},
+        "candidate_final_selection": {
+            "executed": True,
+            "accepted": False,
+            "uniformity_gate_policy_version": (
+                dry2d.UNIFORMITY_GATE_POLICY_VERSION
+            ),
+        },
         "dry_stage_complete": {"accepted": False},
         "post_annealing_dry_qc": {"accepted": True},
         "remaining_required_gates": ["uniformity"],
