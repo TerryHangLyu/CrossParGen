@@ -16914,3 +16914,31 @@ PVA residue、完整桥/单端 HDI 状态，并建立未经文献提供的全原
 `.cpgpkg` 导出，不自动制膜。该规模用于与现有 benchmark 对齐，不来自原实验。证据边界记录在
 `docs/benchmarks/a10_pva_hdi_simplified.md`：这是纯 PVA urethane chemistry backend probe，
 CU 立构化学暂未指定，也不包含单端 HDI 悬挂态；不得标称为原论文商业 PVA 的逐字复现。
+
+### 2026-10-13 A32 PBI--dibromoxylene benchmark 难点澄清
+
+Tier 1 第四项是 A32 polybenzimidazole (PBI)--dibromoxylene (DBX)。2015 年 Journal of
+Membrane Science 原始论文（DOI `10.1016/j.memsci.2015.06.056`）可直接确认 PBI 膜使用
+DBX 交联、反应属于 alkylation，并研究 DBX 浓度/过量、温度、时间和溶剂等参数；当前已审
+证据尚未直接解决该论文所用 PBI 精确 CRU 异构体、DBX 的精确 xylene 异构体、完整原子映射
+和反应后电荷/Br- 计量。
+
+一篇独立的 2017 年相关论文（DOI `10.1021/acsami.7b01879`）的反应图明确画出
+alpha,alpha'-dibromo-p-xylene 对 PBI benzimidazole N 的 N-benzylation，并显示带正电的
+N-alkylated imidazolium site 和 Br- counterion。它支持候选完整桥
+`PBI-N(+)-CH2-p-C6H4-CH2-N(+)-PBI` 及完全双端反应时的两个 Br-，但这是相关体系的独立
+旁证，不能在未检查 2015 原文反应图/SI 前静默移植为 A32 的已证事实。
+
+A32 对 CrossParGen 的主要困难集中在 product-state contract，而非网络构建框架：必须先
+冻结具体 PBI CRU/异构体；区分 benzimidazole 的 pyrrolic N-H 与 pyridine-like N 以及互变
+异构/质子化状态；确认真正被烷基化的 N 和删除/保留原子；确认 DBX 异构体；区分双端完整桥、
+单端悬挂 benzyl bromide 和未反应 linker；确定每种状态的净电荷及 Br- 数目；并把 OSN
+交联状态与其他 PBI 文献中的酸掺杂/质子化状态严格分开。原论文还未提供可直接复用的全原子
+网络力场，故需要对普通、反应后支化 residue 和完整 linker product 独立建立 RESP/力场并做
+严格拓扑探针。
+
+从软件架构看，A32 比 A44 HTPB--IPDI 更接近 CrossParGen 当前模式，也与已经实现的 A03
+P4VP--dibromobutane 共享“N-alkylation、永久正电 branch state、Br- 生命周期”能力；现有
+Br- 后端可复用。当前阻塞点是原始化学证据和精确状态定义不足，而不是必须开发新的链架构。
+在证据补齐前可以定义“固定 PBI CRU + para-DBX + 完整 +2 bridge + 2 Br-”的简化衍生
+benchmark，但必须明确标为 derived/simplified model，不能冒充 2015 A32 的逐字复现。
