@@ -1,0 +1,83 @@
+{
+  "schema_version": "xpoly_independent_corrections_v1",
+  "created_at": "2026-10-13",
+  "source_dataset": "xpoly_landscape_verified_v2.json",
+  "scope": "Independent high-impact correction overlay; original generated artifacts remain unchanged.",
+  "canonical_reading_rules": {
+    "field_values": "Prefer field_level_evidence_matrix over reviewed_records.proposed_record when they disagree.",
+    "pair_count": "Count a row only as a candidate pair unless the source explicitly identifies that polymer-crosslinker combination.",
+    "chemistry_contract": "Do not mark complete without reactant/product structures, atom mapping, deleted or released atoms, charge balance, and local state definitions.",
+    "software_compatibility": "Do not claim CrossParGen compatibility before a code-level end-to-end validation."
+  },
+  "global_findings": {
+    "bibliographic_records_checked": 96,
+    "doi_resolved": 96,
+    "material_title_mismatches": 0,
+    "material_year_mismatches": 0,
+    "field_evidence_units": 1920,
+    "primary_text_or_scheme_units": 229,
+    "complete_atom_mapped_chemistry_contracts": 0,
+    "crosspargen_code_validated_new_systems": 0
+  },
+  "stale_proposed_record_applicability_ids": [
+    "A01",
+    "A03",
+    "A12",
+    "A25",
+    "A31",
+    "A32",
+    "A42",
+    "A44",
+    "A47",
+    "A49"
+  ],
+  "record_corrections": [
+    {
+      "id": "A44",
+      "field": "force_field",
+      "replacement": "OPLS-AA",
+      "status": "verified_from_publisher_supporting_information",
+      "reason": "The publisher supporting information explicitly supplies OPLS-AA parameters for the fully atomistic HTPB-IPDI model.",
+      "source": "https://pubs.acs.org/doi/abs/10.1021/acs.macromol.1c00228"
+    },
+    {
+      "id": "A47",
+      "field": "model_resolution",
+      "replacement": "atomistic_network_explicit_hydrogen_status_not_resolved",
+      "status": "needs_methods_verification",
+      "reason": "The network model is real, but public implementation descriptions indicate CH3 united sites may be used; explicit-H all-atom resolution is not established.",
+      "source": "https://pubs.acs.org/doi/10.1021/ma035760j"
+    },
+    {
+      "id": "B17",
+      "field": "published_all_atom_model",
+      "replacement": "published_atomistic_united_atom_likely_not_strict_explicit_h",
+      "status": "scope_correction",
+      "reason": "The cited sulfur-crosslinked cis-polyisoprene work is atomistic, but the associated model groups CH, CH2, and CH3 as united sites.",
+      "source": "https://journals.aps.org/prb/abstract/10.1103/PhysRevB.96.054110"
+    },
+    {
+      "id": "C10",
+      "field": "published_all_atom_model",
+      "replacement": "all_atom_local_network_subunit_not_bulk_network",
+      "status": "scope_correction",
+      "reason": "The simulated object is one BIS junction connected to four restrained 12-mer PNIPAM chains, not an infinite or bulk gel network.",
+      "source": "https://pubs.rsc.org/en/content/articlehtml/2019/cp/c8cp07601d"
+    },
+    {
+      "id": "C15/C16",
+      "field": "pair_identity_and_product_contract",
+      "replacement": "not_resolved",
+      "status": "abstract_combinatorics_insufficient",
+      "reason": "An abstract listing multiple polymers and dibromoalkanes does not establish every individual formulation, double-end conversion, or counterion stoichiometry."
+    },
+    {
+      "id": "A49/A50/A51",
+      "field": "pair_count",
+      "replacement": "A50_excluded_until_supported",
+      "status": "source_conflict",
+      "reason": "The cited source does not support the A50 p-phenylenediamine pair; a shared DOI does not validate every split row."
+    }
+  ]
+}
+

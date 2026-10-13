@@ -16638,3 +16638,28 @@ PAAm 在合成时由 BAC/MBAA 成网并发生动态 disulfide--thiol exchange，
 contract 数仍为 0，CrossParGen 代码兼容验证数仍为 0，且 1063 个问题全部保持 open。因此下一步应是
 基于当前证据生成最终分层综合报告和 benchmark 优先级，而不是把 96 当作已经验证可构建的体系数，
 也不需要继续普通检索批次。
+
+### 2026-10-13 xpoly landscape 独立对抗性复核
+
+用户要求不再只接受 ChatGPT 生成的累计结论，而由 Codex 独立复核其准确性。本轮保持五份原始产物
+不变，对 96 个 DOI 重新做注册元数据核验，并重点复查 pair identity、全原子建模范围、类别边界和
+CrossParGen 软件适用性。96/96 DOI 均可解析，题名和年份未发现实质冲突，说明书目层总体可靠；但
+1920 个字段中只有 229 个（11.9%）达到 primary text/scheme，完整 atom-mapped chemistry contract 和
+CrossParGen 代码验证仍均为 0。
+
+复核发现主 JSON 内部存在必须修正的规范冲突：`reviewed_records.proposed_record` 仍把 A01、A03、
+A12、A25、A31、A32、A42、A44 标为 `current mode directly suitable`，并对 A47/A49 保留旧适用性
+标签；同一文件的逐字段 evidence matrix 已统一改为
+`software_compatibility_not_code_verified/not_resolved`。后续统计必须以后者为准，不能再把旧提议标签
+汇总为已支持体系。
+
+对代表性原文的复核进一步收紧了建模表述：A44 HTPB-IPDI 确有 fully atomistic + OPLS-AA SI 支持；
+C10 是一个 BIS 连接四条 12-mer PNIPAM 的局部受约束网络子单元，不是完整 bulk gel；B17 的
+cis-polyisoprene 模型很可能是 united atom，不应称 strict explicit-H all atom；A47 的 PDMS 动态建网
+真实存在，但 explicit-H 分辨率仍需方法部分确认。A05/A06/A07 和 A42/A43 的多 pair 拆分由摘要明确
+支持；A50 不受同 DOI 来源支持；C15/C16 不能凭组合式摘要证明每个具体配方和双端反应合同。
+
+新增 `docs/xpoly_landscape_independent_reaudit_20261013.md` 和机器可读修正覆盖层
+`docs/xpoly_landscape_independent_corrections_20261013.json`。最终口径为：96 个经书目核验并完成
+逐字段状态登记的候选记录，不是 96 个已验证可构建体系。开发通用交联高分子构建器仍有充分的文献
+空间和研究价值，但新增化学后端必须逐个补齐原子映射反应合同并通过端到端代码验证。
