@@ -17118,3 +17118,16 @@ CPU-only 运行，错误码为
 保护。因此最小修复只把 A03 dry2d runner 改为 `--lammps-acceleration cpu`，并增加测试锁定
 8 CPU ranks 和显式 CPU 模式。没有放宽 CrossParGen 的 GPU/CPU 兼容性硬门槛，也没有改变
 A03 化学、交联计量或制膜参数。
+
+用户询问此前不同厚度膜的存放位置。当前 `Sensitivity_Analysis_of_Thickness` 下存在两组实验：
+较早的固定 10 链、盒高 5.0--20.0 nm 系列直接位于各厚度目录；最近完成的是
+`chain_scaled_6_to_24` 系列，盒高/链数/交联剂数分别为 6/6/72、9/9/108、12/12/144、
+15/15/180、18/18/216、21/21/252 和 24/24/288。七份 `dry2d_completion_audit.json`
+均为 `accepted=true`。
+
+最近系列每套正式交付目录统一为
+`<case>/run/package/annealing_energy_search/best_observed_final_qc/`；正式结构为
+`best_observed_minimum_xy_wrapped.gro`，主拓扑为 `topol.top`，分子力场目录为
+`PYRIDINE_181_LIGPARGEN_FULL.ff/`。每个目录还包含 `posre.itp` 和
+`crosspargen_wall_atomtypes.itp`，topology bundle 审计确认相对 include closure 完整且可移植。
+因此转移到其他主机时应按整个 `best_observed_final_qc` 目录复制，而不是只拿 GRO 和顶层 TOP。
