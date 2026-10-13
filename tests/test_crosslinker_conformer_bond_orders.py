@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
@@ -399,3 +400,167 @@ def test_full_envelope_target_fallback_preserves_feasible_first_choice(
     assert fallback["selected_candidate_rank"] == 0
     assert target_audit["candidate_rank"] == 0
     assert clearance == 10.0
+
+
+def _single_target_candidate(distance_A: float) -> list[dict[str, object]]:
+    return [
+        {
+            "score": (0, 0.0, -10.0, 0),
+            "candidate_order": 0,
+            "target_a": np.array([0.0, 0.0, 5.0]),
+            "target_b": np.array([distance_A, 0.0, 5.0]),
+            "clearance": 10.0,
+            "audit": {"wall_out_of_bounds_endpoint_count": 0},
+        }
+    ]
+
+
+def test_dry2d_repairable_affine_fallback_accepts_flexible_acyclic_linker(
+    monkeypatch,
+) -> None:
+    natural_fit_calls = 0
+
+    def reject_natural_fit(*_args, **_kwargs):
+        nonlocal natural_fit_calls
+        natural_fit_calls += 1
+        raise ValueError("synthetic natural embedding failure")
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", reject_natural_fit
+    )
+    names = ("C1", "C2", "C3", "C4")
+    template = {
+        name: np.array([float(index), 0.0, 0.0])
+        for index, name in enumerate(names)
+    }
+    bonds = [
+        ("C1", "C2", 1.0),
+        ("C2", "C3", 1.0),
+        ("C3", "C4", 1.0),
+    ]
+
+    fitted, audit, _target, _clearance = _fit_crosslinker_with_target_fallback(
+        target_candidates=_single_target_candidate(12.0),
+        linker_template=template,
+        linker_bonds=bonds,
+        linker_elements={name: "C" for name in names},
+        linker_formal_charges={name: 0 for name in names},
+        endpoint_names=("C1", "C4"),
+        existing_points_A=np.empty((0, 3)),
+        box_z_A=100.0,
+        allow_repairable_affine_fallback=True,
+    )
+
+    assert np.allclose(fitted["C1"], [0.0, 0.0, 5.0])
+    assert np.allclose(fitted["C4"], [12.0, 0.0, 5.0])
+    assert audit["method"] == (
+        "endpoint_anchored_affine_axial_stretch_deferred_to_cleanup"
+    )
+    assert audit["maximum_internal_bond_A"] == 4.0
+    fallback = audit["full_envelope_target_fallback"]
+    assert fallback["repairable_affine_fallback_used"] is True
+    assert fallback["repairable_affine_eligibility"]["accepted"] is True
+    assert natural_fit_calls == 0
+    assert fallback["attempts"][0]["failure"] == (
+        "target_exceeds_flexible_linker_contour_bound"
+    )
+
+
+def test_repairable_affine_fallback_rejects_cyclic_linker(monkeypatch) -> None:
+    def reject_natural_fit(*_args, **_kwargs):
+        raise ValueError("synthetic natural embedding failure")
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", reject_natural_fit
+    )
+    template = {
+        "C1": np.array([0.0, 0.0, 0.0]),
+        "C2": np.array([1.0, 0.0, 0.0]),
+        "C3": np.array([0.5, 0.8, 0.0]),
+    }
+    bonds = [
+        ("C1", "C2", 1.0),
+        ("C2", "C3", 1.0),
+        ("C3", "C1", 1.0),
+    ]
+
+    with pytest.raises(ValueError, match="heavy_atom_graph_contains_cycle"):
+        _fit_crosslinker_with_target_fallback(
+            target_candidates=_single_target_candidate(12.0),
+            linker_template=template,
+            linker_bonds=bonds,
+            linker_elements={name: "C" for name in template},
+            linker_formal_charges={name: 0 for name in template},
+            endpoint_names=("C1", "C2"),
+            existing_points_A=np.empty((0, 3)),
+            box_z_A=100.0,
+            allow_repairable_affine_fallback=True,
+        )
+
+
+def test_repairable_affine_fallback_rejects_heavy_atom_multiple_bond(
+    monkeypatch,
+) -> None:
+    def reject_natural_fit(*_args, **_kwargs):
+        raise ValueError("synthetic natural embedding failure")
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", reject_natural_fit
+    )
+    names = ("C1", "C2", "C3", "C4")
+    template = {
+        name: np.array([float(index), 0.0, 0.0])
+        for index, name in enumerate(names)
+    }
+
+    with pytest.raises(
+        ValueError, match="heavy_atom_graph_contains_non_single_bond"
+    ):
+        _fit_crosslinker_with_target_fallback(
+            target_candidates=_single_target_candidate(12.0),
+            linker_template=template,
+            linker_bonds=[
+                ("C1", "C2", 2.0),
+                ("C2", "C3", 1.0),
+                ("C3", "C4", 1.0),
+            ],
+            linker_elements={name: "C" for name in names},
+            linker_formal_charges={name: 0 for name in names},
+            endpoint_names=("C1", "C4"),
+            existing_points_A=np.empty((0, 3)),
+            box_z_A=100.0,
+            allow_repairable_affine_fallback=True,
+        )
+
+
+def test_repairable_affine_fallback_is_opt_in_for_non_dry2d_paths(
+    monkeypatch,
+) -> None:
+    def reject_natural_fit(*_args, **_kwargs):
+        raise ValueError("synthetic natural embedding failure")
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", reject_natural_fit
+    )
+    names = ("C1", "C2", "C3", "C4")
+    template = {
+        name: np.array([float(index), 0.0, 0.0])
+        for index, name in enumerate(names)
+    }
+
+    with pytest.raises(ValueError, match="No crosslinker endpoint target"):
+        _fit_crosslinker_with_target_fallback(
+            target_candidates=_single_target_candidate(12.0),
+            linker_template=template,
+            linker_bonds=[
+                ("C1", "C2", 1.0),
+                ("C2", "C3", 1.0),
+                ("C3", "C4", 1.0),
+            ],
+            linker_elements={name: "C" for name in names},
+            linker_formal_charges={name: 0 for name in names},
+            endpoint_names=("C1", "C4"),
+            existing_points_A=np.empty((0, 3)),
+            box_z_A=None,
+            allow_repairable_affine_fallback=False,
+        )

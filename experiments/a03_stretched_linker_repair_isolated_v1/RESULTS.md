@@ -69,3 +69,8 @@ endpoint-constrained conformation first. It does not by itself justify removing
 all production safeguards: the fallback must remain deterministic, audited,
 restricted to supported flexible linkers, and followed by the unchanged hard
 topology, geometry, wall, connectivity, and force-field EM gates.
+
+The validated behavior was subsequently integrated into `dry2d-build` as a
+guarded automatic fallback for connected, acyclic, single-bond flexible
+linkers. The production implementation retains natural RDKit/UFF fitting as
+the first choice and leaves all downstream hard gates unchanged.

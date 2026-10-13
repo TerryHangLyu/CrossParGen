@@ -70,6 +70,9 @@ def _dry2d_selector_runtime_settings(
 CROSSLINKER_TARGET_FALLBACK_POLICY_VERSION = (
     "crosslinker_full_envelope_target_fallback_v1"
 )
+CROSSLINKER_REPAIRABLE_AFFINE_FALLBACK_POLICY_VERSION = (
+    "dry2d_repairable_flexible_linker_affine_fallback_v1"
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -2246,6 +2249,171 @@ def _orient_crosslinker_about_endpoint_axis(
     return oriented, metrics
 
 
+def _repairable_affine_fallback_eligibility(
+    linker_template: dict[str, np.ndarray],
+    linker_bonds: list[tuple[str, str, float | str]],
+    linker_elements: dict[str, str],
+    endpoint_names: tuple[str, str],
+) -> dict[str, Any]:
+    """Return whether a linker is safe enough for the dry2d affine fallback."""
+
+    heavy_atoms = {
+        name for name, element in linker_elements.items() if element.upper() != "H"
+    }
+    heavy_edges: list[tuple[str, str, float | str]] = [
+        (atom_a, atom_b, _canonical_graph_bond_order(order))
+        for atom_a, atom_b, order in linker_bonds
+        if atom_a in heavy_atoms and atom_b in heavy_atoms
+    ]
+    reasons: list[str] = []
+    if any(endpoint not in heavy_atoms for endpoint in endpoint_names):
+        reasons.append("endpoint_is_not_a_heavy_atom")
+    if any(order != 1.0 for _atom_a, _atom_b, order in heavy_edges):
+        reasons.append("heavy_atom_graph_contains_non_single_bond")
+
+    adjacency: dict[str, set[str]] = {name: set() for name in heavy_atoms}
+    for atom_a, atom_b, _order in heavy_edges:
+        adjacency[atom_a].add(atom_b)
+        adjacency[atom_b].add(atom_a)
+    visited: set[str] = set()
+    if endpoint_names[0] in adjacency:
+        queue = collections.deque([endpoint_names[0]])
+        visited.add(endpoint_names[0])
+        while queue:
+            current = queue.popleft()
+            for neighbor in adjacency[current]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    queue.append(neighbor)
+    if visited != heavy_atoms:
+        reasons.append("heavy_atom_graph_is_disconnected")
+    if heavy_atoms and len(heavy_edges) != len(heavy_atoms) - 1:
+        reasons.append("heavy_atom_graph_contains_cycle")
+
+    path_bond_count: int | None = None
+    path_atoms: list[str] = []
+    contour_length_A: float | None = None
+    if not reasons and endpoint_names[1] in visited:
+        distances = {endpoint_names[0]: 0}
+        parents: dict[str, str] = {}
+        queue = collections.deque([endpoint_names[0]])
+        while queue:
+            current = queue.popleft()
+            if current == endpoint_names[1]:
+                break
+            for neighbor in adjacency[current]:
+                if neighbor not in distances:
+                    distances[neighbor] = distances[current] + 1
+                    parents[neighbor] = current
+                    queue.append(neighbor)
+        path_bond_count = distances.get(endpoint_names[1])
+        if path_bond_count is None:
+            reasons.append("linker_endpoints_are_disconnected")
+        elif path_bond_count < 3:
+            reasons.append("endpoint_path_has_fewer_than_three_heavy_atom_bonds")
+        else:
+            current = endpoint_names[1]
+            path_atoms = [current]
+            while current != endpoint_names[0]:
+                current = parents[current]
+                path_atoms.append(current)
+            path_atoms.reverse()
+            contour_length_A = sum(
+                float(
+                    np.linalg.norm(
+                        np.asarray(linker_template[right], dtype=float)
+                        - np.asarray(linker_template[left], dtype=float)
+                    )
+                )
+                for left, right in zip(path_atoms, path_atoms[1:])
+            )
+
+    return {
+        "accepted": not reasons,
+        "policy_version": CROSSLINKER_REPAIRABLE_AFFINE_FALLBACK_POLICY_VERSION,
+        "reasons": reasons,
+        "heavy_atom_count": len(heavy_atoms),
+        "heavy_atom_bond_count": len(heavy_edges),
+        "endpoint_path_heavy_atom_bond_count": path_bond_count,
+        "endpoint_path_atoms": path_atoms,
+        "template_endpoint_path_contour_length_A": contour_length_A,
+        "natural_fit_contour_skip_factor": 1.25,
+        "requirements": {
+            "heavy_atom_graph_connected": True,
+            "heavy_atom_graph_acyclic": True,
+            "heavy_atom_bonds_single_only": True,
+            "minimum_endpoint_path_heavy_atom_bonds": 3,
+        },
+    }
+
+
+def _place_repairable_affine_crosslinker(
+    template: dict[str, np.ndarray],
+    bonds: list[tuple[str, str, float | str]],
+    endpoint_names: tuple[str, str],
+    target_a: np.ndarray,
+    target_b: np.ndarray,
+    *,
+    eligibility: dict[str, Any],
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Anchor endpoints and defer deterministic axial strain to cleanup."""
+
+    endpoint_a, endpoint_b = endpoint_names
+    source_a = np.asarray(template[endpoint_a], dtype=float)
+    source_b = np.asarray(template[endpoint_b], dtype=float)
+    source_vector = source_b - source_a
+    target_vector = np.asarray(target_b, dtype=float) - np.asarray(target_a, dtype=float)
+    source_length = float(np.linalg.norm(source_vector))
+    target_length = float(np.linalg.norm(target_vector))
+    if source_length <= 1.0e-12 or target_length <= 1.0e-12:
+        raise ValueError("Crosslinker source or target endpoints are degenerate")
+
+    source_unit = source_vector / source_length
+    rotation = _rotation_from_vectors(source_vector, target_vector)
+    fitted: dict[str, np.ndarray] = {}
+    for name, coordinate in template.items():
+        relative = np.asarray(coordinate, dtype=float) - source_a
+        axial_length = float(np.dot(relative, source_unit))
+        axial_fraction = axial_length / source_length
+        perpendicular = relative - axial_length * source_unit
+        fitted[name] = (
+            np.asarray(target_a, dtype=float)
+            + axial_fraction * target_vector
+            + rotation @ perpendicular
+        )
+    fitted[endpoint_a] = np.asarray(target_a, dtype=float).copy()
+    fitted[endpoint_b] = np.asarray(target_b, dtype=float).copy()
+
+    lengths_by_order: dict[str, list[float]] = collections.defaultdict(list)
+    for atom_a, atom_b, order in bonds:
+        lengths_by_order[str(_canonical_graph_bond_order(order))].append(
+            float(np.linalg.norm(fitted[atom_b] - fitted[atom_a]))
+        )
+    maximum_internal_bond_A = max(
+        (length for lengths in lengths_by_order.values() for length in lengths),
+        default=0.0,
+    )
+    return fitted, {
+        "method": "endpoint_anchored_affine_axial_stretch_deferred_to_cleanup",
+        "policy_version": CROSSLINKER_REPAIRABLE_AFFINE_FALLBACK_POLICY_VERSION,
+        "eligibility": eligibility,
+        "source_endpoint_distance_A": source_length,
+        "target_endpoint_distance_A": target_length,
+        "endpoint_distance_scale": target_length / source_length,
+        "maximum_internal_bond_A": maximum_internal_bond_A,
+        "maximum_internal_bond_by_order_A": {
+            order: max(lengths) for order, lengths in sorted(lengths_by_order.items())
+        },
+        "bond_order_counts": {
+            order: len(lengths) for order, lengths in sorted(lengths_by_order.items())
+        },
+        "pre_cleanup_internal_bond_hard_limit_A": None,
+        "pre_cleanup_internal_bond_hard_limit_enforced": False,
+        "bonded_cleanup_required": True,
+        "acceptance_deferred_to_cleanup_hard_gates": True,
+    }
+
+
 def _fit_crosslinker_with_target_fallback(
     *,
     target_candidates: list[dict[str, Any]],
@@ -2257,6 +2425,7 @@ def _fit_crosslinker_with_target_fallback(
     existing_points_A: np.ndarray,
     box_z_A: float | None,
     internal_bond_hard_limit_A: float | None = 4.0,
+    allow_repairable_affine_fallback: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any], dict[str, Any], float]:
     """Fit the preferred endpoint targets, then try alternatives if wall-infeasible."""
 
@@ -2264,6 +2433,16 @@ def _fit_crosslinker_with_target_fallback(
         raise ValueError("No crosslinker endpoint target candidates were generated")
 
     attempts: list[dict[str, Any]] = []
+    affine_eligibility = (
+        _repairable_affine_fallback_eligibility(
+            linker_template,
+            linker_bonds,
+            linker_elements,
+            endpoint_names,
+        )
+        if allow_repairable_affine_fallback
+        else None
+    )
     best_fallback: tuple[tuple[Any, ...], dict[str, Any]] | None = None
     selected: dict[str, Any] | None = None
     for rank, candidate in enumerate(target_candidates):
@@ -2282,6 +2461,28 @@ def _fit_crosslinker_with_target_fallback(
                     "candidate_order": int(candidate["candidate_order"]),
                     "fit_succeeded": False,
                     "failure": "degenerate_target_endpoints",
+                    "endpoint_target_selection": target_audit,
+                }
+            )
+            continue
+        contour_length_A = (
+            affine_eligibility.get("template_endpoint_path_contour_length_A")
+            if affine_eligibility and affine_eligibility.get("accepted")
+            else None
+        )
+        if (
+            contour_length_A is not None
+            and target_length > 1.25 * float(contour_length_A)
+        ):
+            attempts.append(
+                {
+                    "candidate_rank": rank,
+                    "candidate_order": int(candidate["candidate_order"]),
+                    "fit_succeeded": False,
+                    "failure": "target_exceeds_flexible_linker_contour_bound",
+                    "target_endpoint_distance_A": target_length,
+                    "natural_fit_contour_bound_A": 1.25
+                    * float(contour_length_A),
                     "endpoint_target_selection": target_audit,
                 }
             )
@@ -2362,11 +2563,94 @@ def _fit_crosslinker_with_target_fallback(
 
     if selected is None and best_fallback is not None:
         selected = best_fallback[1]
+    affine_attempts: list[dict[str, Any]] = []
+    if selected is None and allow_repairable_affine_fallback:
+        assert affine_eligibility is not None
+        if affine_eligibility["accepted"]:
+            affine_best: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+            for rank, candidate in enumerate(target_candidates):
+                target_a = np.asarray(candidate["target_a"], dtype=float)
+                target_b = np.asarray(candidate["target_b"], dtype=float)
+                target_audit = {
+                    **candidate["audit"],
+                    "candidate_rank": rank,
+                    "candidate_count": len(target_candidates),
+                }
+                try:
+                    fitted, fit_audit = _place_repairable_affine_crosslinker(
+                        linker_template,
+                        linker_bonds,
+                        endpoint_names,
+                        target_a,
+                        target_b,
+                        eligibility=affine_eligibility,
+                    )
+                    fitted, orientation = _orient_crosslinker_about_endpoint_axis(
+                        fitted,
+                        endpoint_names,
+                        box_z_A=box_z_A,
+                        existing_points_A=existing_points_A,
+                    )
+                except (RuntimeError, ValueError) as exc:
+                    affine_attempts.append(
+                        {
+                            "candidate_rank": rank,
+                            "candidate_order": int(candidate["candidate_order"]),
+                            "fit_succeeded": False,
+                            "failure": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+                    continue
+                fit_audit["endpoint_axis_orientation"] = orientation
+                fit_audit["endpoint_target_selection"] = target_audit
+                affine_attempts.append(
+                    {
+                        "candidate_rank": rank,
+                        "candidate_order": int(candidate["candidate_order"]),
+                        "fit_succeeded": True,
+                        "z_bounds_satisfied": bool(orientation["z_bounds_satisfied"]),
+                        "z_out_of_bounds_atom_count": int(
+                            orientation["z_out_of_bounds_atom_count"]
+                        ),
+                    }
+                )
+                minimum_clearance = orientation["minimum_nonendpoint_clearance_A"]
+                affine_score = (
+                    0 if orientation["z_bounds_satisfied"] else 1,
+                    int(orientation["z_out_of_bounds_atom_count"]),
+                    round(float(orientation["maximum_z_overflow_A"]), 12),
+                    int(orientation["severe_overlap_count_below_0_8_A"]),
+                    -float(minimum_clearance)
+                    if minimum_clearance is not None
+                    else math.inf,
+                    tuple(candidate["score"]),
+                )
+                result = {
+                    "fitted": fitted,
+                    "fit_audit": fit_audit,
+                    "target_audit": target_audit,
+                    "clearance": float(candidate["clearance"]),
+                    "candidate_rank": rank,
+                    "candidate_order": int(candidate["candidate_order"]),
+                }
+                if affine_best is None or affine_score < affine_best[0]:
+                    affine_best = (affine_score, result)
+                if orientation["z_bounds_satisfied"]:
+                    selected = result
+                    break
+            if selected is None and affine_best is not None:
+                selected = affine_best[1]
     if selected is None:
         failures = [row.get("failure", "unknown") for row in attempts]
+        eligibility_text = (
+            f"; repairable_affine_eligibility={affine_eligibility}"
+            if affine_eligibility is not None
+            else ""
+        )
         raise ValueError(
             "No crosslinker endpoint target candidate could be fitted: "
             + "; ".join(failures)
+            + eligibility_text
         )
 
     selected["fit_audit"]["full_envelope_target_fallback"] = {
@@ -2382,6 +2666,13 @@ def _fit_crosslinker_with_target_fallback(
             ]
         ),
         "attempts": attempts,
+        "repairable_affine_fallback_allowed": allow_repairable_affine_fallback,
+        "repairable_affine_fallback_used": bool(
+            selected["fit_audit"].get("policy_version")
+            == CROSSLINKER_REPAIRABLE_AFFINE_FALLBACK_POLICY_VERSION
+        ),
+        "repairable_affine_eligibility": affine_eligibility,
+        "repairable_affine_attempts": affine_attempts,
     }
     return (
         selected["fitted"],
@@ -3237,6 +3528,9 @@ def build_all_atom_membrane(
             internal_bond_hard_limit_A=(
                 experimental_crosslinker_internal_bond_hard_limit_A
             ),
+            allow_repairable_affine_fallback=(
+                geometry_mode == "dry_2d_membrane"
+            ),
         )
         linker_fit_audits.append({"link_id": link_id, **fitted_linker_audit})
         atom_start = serial
@@ -3400,7 +3694,9 @@ def build_all_atom_membrane(
         "special_bond_endpoint_count": len(insertion_rows),
         "crosslinker_endpoint_contract": endpoint_contract,
         "linker_initial_placement": {
-            "policy": "endpoint_anchored_resp_template_uff_relaxation",
+            "policy": (
+                "endpoint_anchored_resp_template_uff_then_repairable_affine_fallback"
+            ),
             "template": linker_template_audit,
             "template_endpoint_distance_A": source_length,
             "arch_height_A": 0.0,
@@ -3410,11 +3706,28 @@ def build_all_atom_membrane(
             "experimental_internal_bond_hard_limit_disabled": (
                 experimental_crosslinker_internal_bond_hard_limit_A is None
             ),
+            "repairable_affine_fallback_policy_version": (
+                CROSSLINKER_REPAIRABLE_AFFINE_FALLBACK_POLICY_VERSION
+            ),
+            "repairable_affine_fallback_enabled": (
+                geometry_mode == "dry_2d_membrane"
+            ),
+            "repairable_affine_fallback_used_count": sum(
+                bool(
+                    row.get("full_envelope_target_fallback", {}).get(
+                        "repairable_affine_fallback_used"
+                    )
+                )
+                for row in linker_fit_audits
+            ),
             "fits": linker_fit_audits,
             "reason": (
                 "Fix the RESP-template endpoint atoms at the selected sites and "
-                "relax the flexible linker with UFF. Repairable 2.0-4.0 A residual "
-                "bond strain is explicitly deferred to bonded cleanup."
+                "first relax the flexible linker with UFF. If every natural fit "
+                "fails in dry2d, an eligible acyclic single-bond linker may use "
+                "deterministic endpoint-anchored affine placement; all resulting "
+                "strain remains subject to unchanged cleanup and force-field EM "
+                "hard gates."
             ),
         },
         "polymer_coordinate_source": relaxed_polymer_coordinate_source,

@@ -528,3 +528,27 @@ partner degree of 7, but each is capped at the maximum reachable value for the
 requested chain count and crosslink count. Audits record the requested,
 maximum, and effective targets. Spatial uniformity limits are not relaxed by
 this scaling.
+
+## Repairable flexible-linker placement fallback
+
+All-atom dry2d construction first attempts the normal RESP-template/RDKit UFF
+endpoint-constrained fit for every target orientation. If an endpoint target is
+longer than 1.25 times the template endpoint-path contour length, that natural
+fit is skipped because it cannot satisfy the geometric bound. If no natural fit
+succeeds, CrossParGen may use deterministic endpoint-anchored affine placement
+only when the linker heavy-atom graph is connected, acyclic, contains only
+single bonds, and has at least three heavy-atom bonds between its endpoints.
+
+The fallback is automatic and does not add a CLI mode. It is enabled for
+`dry2d-build` and remains disabled for `bulk3d-build`. Cyclic, aromatic,
+multiple-bond, disconnected, and very short linker paths still fail closed.
+The raw-build audit records eligibility, contour bound, initial strain,
+candidate attempts, policy version, and fallback usage for every linker.
+
+Affine placement is not acceptance. It only allows a strained initial geometry
+to enter the existing local-repair and soft-potential state machine. The
+unchanged topology, parameter completeness, bond, angle, piercing, wall,
+counterion, connectivity, and GROMACS force-field EM hard gates determine
+whether the product is usable. The A03 P4VP--1,4-dibromobutane isolation test
+recovered 120 linkers from a maximum initial internal bond of 12.954 A and
+finished with zero bond/angle/piercing failures and accepted force-field EM.

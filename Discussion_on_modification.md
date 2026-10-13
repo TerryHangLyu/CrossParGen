@@ -17233,3 +17233,19 @@ missing parameters=0、planarity hard failure=0；120 个 XLK 各有恰好两个
 局部修复与 soft 势流程恢复，并最终通过原力场 GROMACS EM 和全部硬 QC。因此该判断具有真实
 计算证据；其安全边界仍是最终 bond、angle、piercing、wall、连通性、参数完整性和原力场 EM
 必须全部通过，不能用“后续可能修好”替代最终验收。
+
+用户据此要求将相应行为整合入正式 `crosspargen dry2d-build`。实现仍保持自然构象优先：每个
+候选首先使用现有 RESP template + RDKit ETKDG/UFF 端点约束拟合。若目标端点距已超过模板
+端点路径轮廓长度的 1.25 倍，则跳过几何上注定失败的 RDKit 重试；全部自然候选失败后，只有
+重原子图连通、无环、全部为单键且端点路径至少包含三根重原子键的柔性交联剂，才自动启用
+端点固定的轴向仿射 fallback。环状、芳香、含重原子多键、断连或过短交联剂继续 fail closed。
+
+该行为不增加 CLI 选项，只在 `dry2d-build` 自动启用；`bulk3d-build` 保持原策略。raw build
+审计逐条记录 eligibility、模板轮廓上限、初始最大内部键长、候选尝试、fallback policy version
+和是否使用。fallback 仅允许坏初始几何进入修复状态机，不改变 topology、参数完整性、bond、
+angle、piercing、wall、counterion、单一连通性或 GROMACS 原力场 EM 的任何硬门槛。
+
+使用真实 A03 已完成的 pre-crosslink 膜和 120 对 selector 做生产路径级只读输入探针时，没有
+替换正式拟合函数；`build_all_atom_membrane()` 在约 16 秒内自动对 120/120 条交联剂启用新
+fallback，raw build `success=true`、120 条 XLK 均生成且 z 包络全部通过。这与此前完整隔离
+cleanup + GROMACS EM 的 accepted 结果共同证明了入口和后续验收链路均可工作。

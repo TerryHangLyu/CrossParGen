@@ -14,3 +14,5 @@ Generated files belong under `work/`, which is ignored by Git.
 
 The completed 120-link A03 probe is summarized in `RESULTS.md`. The isolated
 probe passed all final hard gates without invoking segmented soft-NPT recovery.
+That result subsequently justified the guarded automatic fallback now used by
+`dry2d-build`; this probe remains the isolated evidence artifact for the change.
