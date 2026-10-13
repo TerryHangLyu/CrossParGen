@@ -17013,3 +17013,13 @@ Conda/LigParGen/QM Python/xTB/BOSS 路径，导出后强制执行 `package-valid
 `chemistry_work_m_state_n3_v2`。旧目录仅保留为历史证据，不参与恢复或归档。共享 worker
 runtime 另增加真实子进程回归，验证成功运行原子写入 `state=completed`，以及第二个同名
 worker 在第一份锁仍被持有时以返回码 3 明确拒绝，而不是进入同一输出目录。
+
+用户继续确认三份脚本中的 cap 是否已经处理。这里需要区分链端化学 cap 与 RESP 环境 cap：
+三套 benchmark 的 `starting_cap` 和 `ending_cap` 都是链端 H；`--auto-resp-cap` 则根据 CRU
+两侧非对称连接环境，为 starting、ordinary、ending 和 branch-crosslink-product 分别生成
+有方向的邻接 CRU 片段，RESP cap 原子不计入最终 residue 电荷约束。A03 与 A10 原有测试已
+逐状态锁定这些值。A32 重新核对后得到：左侧环境为 `c1ccc([*:1])cc1`，右侧环境为
+`c1ccc2[nH]c([*:1])nc2c1`；starting 左侧和 ending 右侧分别使用 H，branch product 保留
+左右两个完整环境 cap。新增逐状态精确断言，防止以后把 m-PBI 的非对称 RESP cap 误化为
+通用甲基/H cap。该检查证明 cap 生成计划和 charge-exclusion 合同正确；最终数值 RESP 电荷
+是否全部收敛，仍须由正式力场 worker 的 RESP、拓扑探针和 package validation 给出结果。

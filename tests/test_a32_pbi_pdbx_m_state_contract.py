@@ -91,6 +91,21 @@ def test_a32_neutral_m_state_complete_bridge_contract(tmp_path: Path) -> None:
         "ending",
         "branch_crosslink_product",
     }
+    by_state = {row["state_type"]: row for row in resp_plan["models"]}
+    assert by_state["starting"]["left_resp_cap"] == "H"
+    assert by_state["starting"]["right_resp_cap"] == "c1ccc2[nH]c([*:1])nc2c1"
+    assert by_state["ordinary"]["left_resp_cap"] == "c1ccc([*:1])cc1"
+    assert by_state["ordinary"]["right_resp_cap"] == "c1ccc2[nH]c([*:1])nc2c1"
+    assert by_state["ending"]["left_resp_cap"] == "c1ccc([*:1])cc1"
+    assert by_state["ending"]["right_resp_cap"] == "H"
+    assert (
+        by_state["branch_crosslink_product"]["left_resp_cap"]
+        == "c1ccc([*:1])cc1"
+    )
+    assert (
+        by_state["branch_crosslink_product"]["right_resp_cap"]
+        == "c1ccc2[nH]c([*:1])nc2c1"
+    )
     assert all(row["target_retained_charge"] == 0 for row in resp_plan["models"])
     assert all(row["resp_cap_atom_count"] > 0 for row in resp_plan["models"])
 
@@ -103,6 +118,9 @@ def test_a32_forcefield_script_uses_verified_m_state_contract() -> None:
         f"--branching-residue '{BRANCH}'",
         f"--crosslinker '{LINKER}'",
         "--crosslinker-charge 0",
+        "--starting-cap H",
+        "--ending-cap H",
+        "--auto-resp-cap",
         "--chains 10",
         "--cus-per-chain 150",
         "--crosslinks 120",
