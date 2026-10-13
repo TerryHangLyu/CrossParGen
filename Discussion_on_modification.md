@@ -17226,3 +17226,10 @@ missing parameters=0、planarity hard failure=0；120 个 XLK 各有恰好两个
 现有 repair + soft + 原力场 EM 能从极端坏几何恢复。不过单个成功样例还不足以直接删除生产
 保护。若后续集成正式 fallback，应保持确定性和完整 provenance，只对明确支持的柔性交联剂启用，
 并保留现有拓扑、bond/angle、piercing、wall、连通性和原力场 EM 全部硬门槛。
+
+用户指出其先前判断是可信的。对此进一步明确：本次证据支持的不是“所有不合理初始键都可以
+忽略”，而是“初始交联剂内部伸缩不应在进入修复状态机前被无条件判死刑”。A03 隔离输入的
+最大内部键长达到 12.954 A，且初始存在上千个 bond/angle failure 和 65 个 piercing，仍被既有
+局部修复与 soft 势流程恢复，并最终通过原力场 GROMACS EM 和全部硬 QC。因此该判断具有真实
+计算证据；其安全边界仍是最终 bond、angle、piercing、wall、连通性、参数完整性和原力场 EM
+必须全部通过，不能用“后续可能修好”替代最终验收。
