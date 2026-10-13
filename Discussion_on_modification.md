@@ -16814,3 +16814,12 @@ geometry checkpoint 正确接受且错误物种被拒绝。最终完整测试为
 `compileall`、`git diff --check` 和两个 benchmark shell 脚本的 `bash -n` 均通过。正式 QM
 任务仍须以实际产出的 coverage、GROMACS probe 和 `.cpgpkg` 审计作为 L5 判据，不能把
 “输入合同通过”误报为 L5 已完成。
+
+提交 `d158859` 后尝试由 Codex 命令执行器代为启动 A03 长任务。任务已实际进入
+LigParGen overlapping-fragment 处理，`copolymer_input_package_summary.json` 为
+`passed=true`，并生成多组 BOSS/LigParGen 中间文件；但命令执行器会在调用结束后回收其
+后台进程组，即使使用 `nohup` 或独立 session 也不能替代用户登录 shell 托管长任务。
+因此当前不能宣称 `.cpgpkg` 已完成：归档文件尚不存在，也没有遗留 QM/LigParGen
+进程。正式运行应由用户在普通终端执行
+`bash scripts/benchmarks/submit_a03_p4vp_dibromobutane_nohup.sh`；现有工作目录可供
+CrossParGen 按审计继续或确定性重建，不通过手工修改审计伪造完成。
