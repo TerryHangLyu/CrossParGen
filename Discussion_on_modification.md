@@ -16700,3 +16700,22 @@ bond fail=0、missing parameters=0、piercing=0。当前处于未交联膜 `firs
 selector、正式成键、交联后修复或正式交联膜退火。检查期间 checkpoint 从 3313.4 ps 增长到
 3355.3 ps，目标 11000 ps，约完成 30.5%，证明任务仍在推进。进程表未显示宿主任务是因为当前 Codex
 命令运行于独立 PID namespace；运行状态应以持续更新的 checkpoint 和 GROMACS 日志为准。
+
+### 2026-10-13 A03 P4VP--1,4-dibromobutane 输入合同初查
+
+用户要求查看 Tier 1 A03 的 DOI、结构和候选 CrossParGen 输入。出版商记录为 Nishide、Deguchi 和
+Tsuchida，*Complex Formation of Crosslinked Poly(4-vinylpyridine) Resins with Copper(II)*，BCSJ 49
+(1976) 3498--3501，DOI `10.1246/bcsj.49.3498`。摘要明确写明 P4VP 用 1,4-dibromobutane 交联，但论文
+重点是所得树脂对 Cu(II) 的络合；当前未取得全文反应图，因此摘要不能单独完成原子映射合同。
+
+候选分子表示为 4-vinylpyridine `C=Cc1ccncc1`、1,4-dibromobutane `BrCCCCBr`。按双 SN2 季铵化
+推导，CrossParGen 两端普通 CU 可写为 `[*:1]C(c1ccncc1)C[*:2]`，N-alkylated branch candidate 为
+`[*:1]C(c1cc[n+]([*:3])cc1)C[*:2]`，保留 butylene linker 为 `[*:1]CCCC[*:2]`，完整两端桥的
+retained product charge 为 +2。RDKit 解析和 CrossParGen port-role 推断均通过，后者得到 previous=1、
+next=2、crosslinker=3；这只证明图语法正确，不证明 atom typing、RESP、bonded coverage 或生产建模已经
+通过。
+
+精确 A03 还缺少 bromide counterion 生命周期。当前 `target_system.py` 和 dry2d insertion 路径将带电
+产物固定为 `CL`/chloride；如果直接执行候选命令，后续得到的是氯离子中和版本，不是文献中的 Br- 版本。
+正式 benchmark 前必须增加可选 `BR` counterion、参数覆盖、两步反应中的 one-ended pendant state 和
+完整双端桥原子映射，并从正文/反应图核实这些化学假设。
