@@ -16850,3 +16850,10 @@ sp3 C-C 第一配位层，人工 cap 只用于 QM 边界并必须从最终电荷
 为防止旧试运行留下的 fixed-CH3 `resp_models/` 被混入新 portable package，A03 运行脚本
 将当前工作目录改为 `chemistry_work_capaware_v1`。旧 `chemistry_work` 保留为历史证据，
 不删除、不续用，也不会进入新 `.cpgpkg`。
+
+用户强调 starting/ending physical cap 与 RESP cap 本来就会不同。确认本轮发现的问题并非
+要求两类 cap 相同：physical caps 描述真实长链两端并保留在 START/END residue；RESP caps
+只是截断 QM 模型的人工邻接环境，拟合后删除。真正的缺陷是自动推断与审计已经选择
+`CC[*:1]`/`CC(C)[*:1]`，但 legacy whole-CRU builder 实际仍向 QM 模型装入固定 `CH3`。
+修复只保证“声明的 RESP cap == 实际 QM cap == 电荷投影中排除的 cap”，没有把 physical
+H caps 改成 RESP caps，也没有要求二者结构一致。
