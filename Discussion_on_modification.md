@@ -16687,3 +16687,16 @@ dynamic coordination 边界。每项均记录 target mode 和 blocking gates，�
 L5 端到端验证。首个实现优先 A03，以复用现有吡啶季铵化基础；A44/A10 用于检验同一 urethane
 abstraction 能否跨主链复用。C、D、E 类应进入显式的新生成范式，不应用条件分支混入当前
 product-state builder。
+
+### 2026-10-13 chain-scaled 厚度系列运行状态复查
+
+用户询问当前制膜任务进度。复查
+`Sensitivity_Analysis_of_Thickness/chain_scaled_6_to_24` 后确认，6、9、12、15、18 和 21 nm 六套均有
+最新 `completed.txt`，对应 `dry2d_completion_audit.json accepted=true`。21 nm 目录中仍有第一次尝试
+留下的旧 `failed.txt`，但 2026-10-13 08:24 的成功标记和 accepted completion audit 已取代该旧失败状态。
+
+24 nm（24 chains、288 crosslinkers）正在运行，已完成 24 条链装箱和 initial soft cleanup；cleanup 后
+bond fail=0、missing parameters=0、piercing=0。当前处于未交联膜 `first_dry_annealing_11ns`，尚未进入
+selector、正式成键、交联后修复或正式交联膜退火。检查期间 checkpoint 从 3313.4 ps 增长到
+3355.3 ps，目标 11000 ps，约完成 30.5%，证明任务仍在推进。进程表未显示宿主任务是因为当前 Codex
+命令运行于独立 PID namespace；运行状态应以持续更新的 checkpoint 和 GROMACS 日志为准。
