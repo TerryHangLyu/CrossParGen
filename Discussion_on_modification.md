@@ -17264,3 +17264,11 @@ cleanup + GROMACS EM 的 accepted 结果共同证明了入口和后续验收链�
 及 bond、angle、piercing、wall、counterion、连通性和参数完整性硬门槛验收。当前不据此立即
 修改代码，后续应通过不同柔性、环状和多键 linker 的隔离实验决定哪些现有 eligibility 条件可
 降级为路由条件，哪些必须保留为真正的 fail-closed 条件。
+
+用户明确认可并将以下分层流程确认为后续 CrossParGen 设计原则：selector 先选择满足化学与网络
+拓扑要求的位点对；placement 再根据交联剂类型选择初始化方法；初始坐标允许出现严重但有限且
+可审计的几何失真；随后进入结构修复状态机；使用原力场 GROMACS EM 检验物理可恢复性；最后
+仅由完整硬 QC 决定接受或失败。该原则要求将“位点对是否值得尝试”“采用何种初始化路线”与
+“最终结构是否科学有效”分开，避免让某个构象生成器或初始 bond/angle 阈值过早否决一个实际
+可以恢复的网络方案，同时不放宽最终 topology、参数、bond、angle、piercing、wall、counterion、
+连通性和原力场稳定性要求。本轮只确立架构共识，不立即修改生产算法。
