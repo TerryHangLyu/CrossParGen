@@ -25,5 +25,30 @@ mass `79.904 u`, charge `-1`, sigma `4.28 A` (`0.428 nm`), and epsilon
 normalized chemistry, target fingerprint, generated `ions.itp`, insertion
 audit, and resume validation.
 
+## Chain and RESP caps
+
+The retained physical chain termini are hydrogen capped:
+
+- starting/left chain port: `H`
+- ending/right chain port: `H`
+
+These terminal hydrogens are part of the START/END residue states. They are
+different from the artificial fragments used only to reproduce neighboring
+polymer environments during RESP fitting. With `--auto-resp-cap`, A03 resolves
+the directional RESP caps to:
+
+- left boundary: `CC[*:1]`
+- right boundary: `CC(C)[*:1]`
+
+The start model uses `H` plus the right artificial cap, the end model uses the
+left artificial cap plus `H`, and internal/branch models use both directional
+artificial caps. Every artificial-cap atom is recorded under
+`excluded_resp_cap_atom_ids` and removed from the retained charge projection.
+Automatic caps force the cap-aware CU-state RESP builder; the legacy whole-CRU
+builder with fixed methyl truncations is not a valid implementation of this
+contract. The benchmark script therefore writes current chemistry intermediates
+to `chemistry_work_capaware_v1`; an older `chemistry_work` directory, if present,
+is historical evidence and is not reused or included in the package.
+
 Use `scripts/benchmarks/submit_a03_p4vp_dibromobutane_nohup.sh` to start only
 the force-field/package workflow. It does not launch membrane construction.

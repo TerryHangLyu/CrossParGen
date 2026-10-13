@@ -16832,3 +16832,21 @@ CrossParGen 按审计继续或确定性重建，不通过手工修改审计伪�
 `-CH2-CH2-CH2-CH2-`。完整反应模型因此是两个 P4VP 吡啶 N 连接同一丁撑桥，产物净
 电荷 +2，并保留两个 Br- 反离子。该表示只覆盖完整双端桥；单端季铵化但另一端仍为
 `-CH2Br` 的 pendant 中间态不包含在首版 A03 benchmark 中。
+
+继续核对各种 cap 时发现一项实现不一致。A03 的物理链端设置为 starting `H`、ending
+`H`，即两个未连接主链端口各以真实氢饱和；它们属于最终 START/END residue。自动推断的
+RESP 人工边界则为 left `CC[*:1]`、right `CC(C)[*:1]`，分别重现相邻 CU 在两个方向的
+sp3 C-C 第一配位层，人工 cap 只用于 QM 边界并必须从最终电荷投影删除。
+
+原代码虽然在 `automatic_resp_cap_assignment_audit.json` 中正确记录了上述方向性 cap，
+但单 branching-index 的 crosslinked system 仍进入 legacy whole-CRU RESP builder；实际
+生成模型继续使用固定 `CH3`，形成“审计正确、QM 输入错误”的 provenance 缺口。本轮将
+`--auto-resp-cap` 明确绑定 cap-aware CU-state RESP builder。新增 A03 回归直接验证：START
+为 `H/right-cap`，NORMAL 为 `left/right-cap`，END 为 `left-cap/H`，branch-linker product
+两侧均用方向性 cap，并且每个模型的人工 cap 原子都出现在
+`excluded_resp_cap_atom_ids`。因此此前被中断的 A03 临时目录不能作为正式结果，须由修复
+版本在干净工作目录中重新生成。
+
+为防止旧试运行留下的 fixed-CH3 `resp_models/` 被混入新 portable package，A03 运行脚本
+将当前工作目录改为 `chemistry_work_capaware_v1`。旧 `chemistry_work` 保留为历史证据，
+不删除、不续用，也不会进入新 `.cpgpkg`。

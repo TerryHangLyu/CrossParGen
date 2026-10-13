@@ -3656,7 +3656,15 @@ def write_copolymer_input_package(
         },
     )
 
-    cu_state_mode = not crosslinked_mode or len(branching_indices) > 1 or len(components) > 4
+    # Directional automatic caps are represented explicitly only by the
+    # CU-state model builder.  The legacy whole-CRU builder uses fixed methyl
+    # truncations and must not be selected after auditing different caps.
+    cu_state_mode = (
+        bool(auto_resp_cap)
+        or not crosslinked_mode
+        or len(branching_indices) > 1
+        or len(components) > 4
+    )
     if not cu_state_mode:
         ordinary_instances, ordinary_connections, ordinary_projections = _ordinary_instances(
             name, components

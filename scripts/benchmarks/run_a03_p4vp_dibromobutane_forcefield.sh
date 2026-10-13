@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CONDA_ROOT="${CONDA_ROOT:-/home/terry/Desktop/Software/miniconda3}"
 ENV_NAME="${CROSSPARGEN_ENV_NAME:-xpoly-gpu}"
 WORK_ROOT="${A03_WORK_ROOT:-${REPO_ROOT}/../xpoly_tier1_forcefield_packages/A03_P4VP_DBB}"
-PACKAGE_DIR="${WORK_ROOT}/chemistry_work"
+PACKAGE_DIR="${WORK_ROOT}/chemistry_work_capaware_v1"
 PACKAGE_ARCHIVE="${WORK_ROOT}/A03_P4VP_DBB_LIGPARGEN_RESP.cpgpkg"
 
 source "${CONDA_ROOT}/etc/profile.d/conda.sh"

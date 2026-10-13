@@ -25,6 +25,8 @@ def test_a03_complete_bridge_contract_records_bromide_counterions(
         crosslinks=120,
         box_height_nm=10.0,
         force_field_backend="ligpargen-full",
+        resp_cap=None,
+        auto_resp_cap=True,
     )
 
     normalized = json.loads(
@@ -53,3 +55,27 @@ def test_a03_complete_bridge_contract_records_bromide_counterions(
     assert target["expected_counterions"] == 240
     assert "--counterion" in target["original_cli_tokens"]
     assert "BR" in target["original_cli_tokens"]
+
+    resp_plan = json.loads(
+        (package / "cu_state_resp_model_plan.json").read_text(encoding="utf-8")
+    )
+    assert not (package / "resp_model_plan.json").exists()
+    assert resp_plan["granularity"] == "CU_state"
+    by_state = {row["state_type"]: row for row in resp_plan["models"]}
+    assert by_state["starting"]["left_resp_cap"] == "H"
+    assert by_state["starting"]["right_resp_cap"] == "CC(C)[*:1]"
+    assert by_state["ordinary"]["left_resp_cap"] == "CC[*:1]"
+    assert by_state["ordinary"]["right_resp_cap"] == "CC(C)[*:1]"
+    assert by_state["ending"]["left_resp_cap"] == "CC[*:1]"
+    assert by_state["ending"]["right_resp_cap"] == "H"
+    assert by_state["branch_crosslink_product"]["left_resp_cap"] == "CC[*:1]"
+    assert by_state["branch_crosslink_product"]["right_resp_cap"] == "CC(C)[*:1]"
+    assert all(row["resp_cap_atom_count"] > 0 for row in resp_plan["models"])
+
+    constraints = json.loads(
+        (package / "resp_charge_constraints.json").read_text(encoding="utf-8")
+    )
+    assert all(
+        row["excluded_resp_cap_atom_ids"]
+        for row in constraints["constraints"]
+    )
