@@ -81,6 +81,7 @@ def test_nondefault_target_scale_is_written_and_verified(tmp_path: Path) -> None
     assert target.eligible_sites_total == 40
     assert target.expected_endpoints_per_chain == 2
     assert target.expected_counterions == 8
+    assert target.counterion_species == "CL"
     assert target.box_height_nm == 12.0
 
     payload = write_target_system(
@@ -103,6 +104,33 @@ def test_nondefault_target_scale_is_written_and_verified(tmp_path: Path) -> None
         expected_fingerprint=target.fingerprint,
     )
     assert audit["accepted"] is True
+
+
+def test_bromide_counterion_is_carried_into_target_fingerprint(
+    tmp_path: Path,
+) -> None:
+    chloride_package = _write_chemistry_package(tmp_path / "chloride")
+    bromide_package = _write_chemistry_package(tmp_path / "bromide")
+    bromide_payload = json.loads(
+        (bromide_package / "normalized_chemical_input.json").read_text()
+    )
+    bromide_payload["charge_constraints"]["counterion_species"] = "BR"
+    bromide_payload["charge_constraints"]["counterion_charge_e"] = -1
+    (bromide_package / "normalized_chemical_input.json").write_text(
+        json.dumps(bromide_payload), encoding="utf-8"
+    )
+
+    chloride = build_target_system(
+        chloride_package, chains=4, cus_per_chain=20, crosslinks=4
+    )
+    bromide = build_target_system(
+        bromide_package, chains=4, cus_per_chain=20, crosslinks=4
+    )
+
+    assert chloride.counterion_species == "CL"
+    assert bromide.counterion_species == "BR"
+    assert bromide.expected_counterions == 8
+    assert bromide.fingerprint != chloride.fingerprint
 
 
 def test_periodic_3d_target_records_full_box_contract(tmp_path: Path) -> None:

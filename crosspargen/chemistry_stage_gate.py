@@ -254,7 +254,10 @@ def write_chemistry_stage_gate(
         special_bonds_checked=specbond.get("checked"),
         special_bonds_missing=specbond.get("missing"),
         total_charge_e=topology.get("total_charge_e"),
-        expected_counterions_cl=topology.get("expected_counterions_cl"),
+        expected_counterions=topology.get(
+            "expected_counterions", topology.get("expected_counterions_cl")
+        ),
+        counterion_species=topology.get("counterion_species", "CL"),
         added_angle_count=effective.get("added_angle_count"),
         added_periodic_proper_count=effective.get("added_periodic_proper_count"),
     )

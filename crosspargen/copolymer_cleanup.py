@@ -527,6 +527,19 @@ def _expected_counterion_count(package_dir: Path, profile: str) -> int | None:
     return int(value) if value is not None else None
 
 
+def _expected_counterion_species(package_dir: Path, profile: str) -> str | None:
+    if profile != "post_crosslink_product":
+        return "none"
+    run_package = package_dir.parents[1]
+    matches = sorted(run_package.glob("system*_counterion_insertion_audit.json"))
+    if len(matches) != 1:
+        return None
+    audit = _read_json(matches[0])
+    if not audit.get("passed"):
+        return None
+    return str(audit.get("counterion") or "CL").upper()
+
+
 def _counterion_provenance(
     package_dir: Path,
     profile: str,
@@ -588,7 +601,9 @@ def _fresh_pre_em_validation(
     target_box_height_nm: float | None,
     profile: str,
     expected_counterion_count: int | None = None,
+    expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
+    expected_counterion_species = expected_counterion_species.strip().upper()
     gro_path = workdir / gro_name
     topology = workdir / "topol.top"
     geometry = _qc(workdir, gro_name, "cleanup_resumed_pre_em_qc", jobs)
@@ -597,6 +612,7 @@ def _fresh_pre_em_validation(
             gro_path,
             required_clearance_nm=DRY2D_WALL_SINGULARITY_GUARD_NM,
             target_height_nm=target_box_height_nm,
+            counterion_resnames=(expected_counterion_species,),
         )
         if pbc_dimensions == "xy"
         else {"accepted": True, "policy": "not_applicable_periodic_3d_bulk"}
@@ -606,8 +622,12 @@ def _fresh_pre_em_validation(
         if expected_counterion_count is not None
         else _expected_counterion_count(package_dir, profile)
     )
-    actual_gro_counterions = _count_gro_resname(gro_path, "CL")
-    actual_top_counterions = _count_topology_molecule(topology, "CL")
+    actual_gro_counterions = _count_gro_resname(
+        gro_path, expected_counterion_species
+    )
+    actual_top_counterions = _count_topology_molecule(
+        topology, expected_counterion_species
+    )
     counterions = {
         "expected_count": expected_counterions,
         "gro_count": actual_gro_counterions,
@@ -625,11 +645,13 @@ def _fresh_pre_em_validation(
             )
         ),
     }
+    if expected_counterion_species != "CL":
+        counterions["species"] = expected_counterion_species
     connectivity = (
         audit_network_connectivity(
             topology,
             gro_path,
-            excluded_resnames=("CL",),
+            excluded_resnames=(expected_counterion_species,),
             crosslinker_resname="XLK",
             expected_crosslinker_external_bonds=2,
             expected_component_count=1,
@@ -1050,6 +1072,7 @@ def run_copolymer_cleanup(
     target_box_height_nm: float | None = None,
     resume_stage_actions: dict[str, str] | None = None,
     expected_counterion_count: int | None = None,
+    expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     packing = json.loads((package_dir / "packing_audit.json").read_text(encoding="utf-8"))
@@ -1076,6 +1099,8 @@ def run_copolymer_cleanup(
         "post_crosslink_lammps_cleanup"
     )
     audit_counterion_count = _expected_counterion_count(package_dir, profile)
+    expected_counterion_species = expected_counterion_species.strip().upper()
+    audit_counterion_species = _expected_counterion_species(package_dir, profile)
     if (
         expected_counterion_count is not None
         and audit_counterion_count is not None
@@ -1084,6 +1109,16 @@ def run_copolymer_cleanup(
         raise RuntimeError(
             "counterion_target_contract_mismatch: insertion audit records "
             f"{audit_counterion_count}, target requires {expected_counterion_count}"
+        )
+    if (
+        profile == "post_crosslink_product"
+        and audit_counterion_species is not None
+        and audit_counterion_species != expected_counterion_species
+    ):
+        raise RuntimeError(
+            "counterion_target_contract_mismatch: insertion audit records "
+            f"{audit_counterion_species}, target requires "
+            f"{expected_counterion_species}"
         )
     effective_counterion_count = (
         int(expected_counterion_count)
@@ -1097,6 +1132,7 @@ def run_copolymer_cleanup(
             DRY2D_LAMMPS_WALL_MODEL_VERSION if pbc_dimensions == "xy" else None
         ),
         "counterion_count": effective_counterion_count,
+        "counterion_species": expected_counterion_species,
         "counterion_source_gro_sha256": _sha256(workdir / "conf.gro"),
         "topology_lammps_semantic_sha256": _lammps_topology_semantic_sha256(
             workdir / "topol.top"
@@ -1124,6 +1160,7 @@ def run_copolymer_cleanup(
                     else None
                 ),
                 counterion_count=current_checkpoint_context["counterion_count"],
+                counterion_species=expected_counterion_species,
             ),
         }
         for row in all_completed_checkpoints
@@ -1360,6 +1397,7 @@ def run_copolymer_cleanup(
             target_box_height_nm=target_box_height_nm,
             profile=profile,
             expected_counterion_count=effective_counterion_count,
+            expected_counterion_species=expected_counterion_species,
         )
         pre_em_gro = resume_candidate_name
         pre_em_qc = candidate_validation["geometry"]
@@ -1480,6 +1518,7 @@ def run_copolymer_cleanup(
         target_box_height_nm=target_box_height_nm,
         profile=profile,
         expected_counterion_count=effective_counterion_count,
+        expected_counterion_species=expected_counterion_species,
     )
     pre_em_qc = full_pre_em_validation["geometry"]
     physical_context = current_checkpoint_context
@@ -1758,6 +1797,7 @@ def run_copolymer_cleanup(
             target_box_height_nm=target_box_height_nm,
             profile=profile,
             expected_counterion_count=effective_counterion_count,
+            expected_counterion_species=expected_counterion_species,
         )
         retry_checkpoint = write_geometry_checkpoint(
             geometry_root,

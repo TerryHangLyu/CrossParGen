@@ -247,7 +247,7 @@ def chain_metrics(
     residue_ordinal = -1
     previous_residue: tuple[str, str] | None = None
     for atom, xyz in zip(atoms, coords):
-        if atom["resname"] in {"SOL", "CL", crosslinker_resname}:
+        if atom["resname"] in {"SOL", "CL", "BR", crosslinker_resname}:
             continue
         residue = (atom["resid"], atom["resname"])
         if residue != previous_residue:
@@ -444,7 +444,8 @@ def summary_metrics(
 ) -> dict[str, float | int | str]:
     atoms, coords, box = read_gro(path)
     polymer_mask = np.asarray(
-        [atom["resname"] not in {"SOL", "CL"} for atom in atoms], dtype=bool
+        [atom["resname"] not in {"SOL", "CL", "BR"} for atom in atoms],
+        dtype=bool,
     )
     polymer = coords[polymer_mask]
     if len(polymer) == 0:

@@ -789,7 +789,9 @@ def build_dry2d_resume_plan(
     execute_formal_annealing: bool,
     anneal_until_energy_saturated: bool,
     expected_counterions: int | None = None,
+    expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
+    expected_counterion_species = expected_counterion_species.strip().upper()
     package_dir = package_dir.resolve()
     target_path = package_dir / "target_system.json"
     existing_target = read_json(target_path) if target_path.is_file() else {}
@@ -1019,6 +1021,7 @@ def build_dry2d_resume_plan(
             counterion_gro,
             required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
             target_height_nm=target_box_height_nm,
+            counterion_resnames=(expected_counterion_species,),
         )
         if geometry_mode != "periodic_3d_bulk" and counterion_gro.is_file()
         else {"counterion_wall_clearance_passed": geometry_mode == "periodic_3d_bulk"}
@@ -1046,6 +1049,7 @@ def build_dry2d_resume_plan(
         fresh_wall_clearance_passed=bool(
             wall_clearance.get("counterion_wall_clearance_passed")
         ),
+        expected_counterion_species=expected_counterion_species,
     )
     post_lammps_dir = package_dir / "cleanup_profiles" / "post_crosslink_product"
     post_lammps = evaluate_lammps_cleanup_resume(
@@ -1112,6 +1116,7 @@ def build_dry2d_resume_plan(
             if expected_counterions is not None
             else crosslinks * 2
         ),
+        "counterion_species": expected_counterion_species,
         "counterion_source_gro_sha256": (
             sha256_file(counterion_gro) if counterion_gro.is_file() else None
         ),
@@ -1141,6 +1146,7 @@ def build_dry2d_resume_plan(
                 target_box_height_nm=checkpoint_context["target_box_height_nm"],
                 wall_model_version=checkpoint_context["wall_model_version"],
                 counterion_count=checkpoint_context["counterion_count"],
+                counterion_species=checkpoint_context["counterion_species"],
             ),
         }
         for row in all_geometry_checkpoints

@@ -395,6 +395,13 @@ current build; `--box-nm X Y Z` provides an explicit dry2d override. An
 explicit value that conflicts with the stored target contract is rejected
 rather than silently changing the target system.
 
+Positively charged product-state packages may select an audited monovalent
+counterion with `--counterion CL` (the backward-compatible default) or
+`--counterion BR`. Both models come from the active BOSS 5.1 `oplsaa.par`
+records: 401 for chloride and 402 for bromide. The selected species is part of
+the normalized chemistry and target fingerprint, is written to the generated
+`ions.itp`, and is therefore not interchangeable during resume or reuse.
+
 For ordered block polymers, use indexed CRU groups plus one repeat count per
 group. The CU metadata use the same index suffix, so shell parsing cannot
 detach charges or directional RESP caps from their CRU:

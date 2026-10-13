@@ -319,7 +319,7 @@ def audit_network_connectivity(
     top_path: Path,
     gro_path: Path,
     *,
-    excluded_resnames: tuple[str, ...] = ("CL",),
+    excluded_resnames: tuple[str, ...] = ("CL", "BR"),
     crosslinker_resname: str | None = "XLK",
     expected_crosslinker_external_bonds: int = 2,
     expected_component_count: int = 1,

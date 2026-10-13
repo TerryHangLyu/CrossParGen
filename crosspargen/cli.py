@@ -522,6 +522,7 @@ def cmd_copolymer_input(args: argparse.Namespace) -> int:
         resp_cap=args.resp_cap,
         auto_resp_cap=bool(getattr(args, "auto_resp_cap", False)),
         crosslinker_charge=args.crosslinker_charge,
+        counterion_species=args.counterion,
         chains=args.chains,
         cus_per_chain=args.cus_per_chain,
         crosslinks=args.crosslinks,
@@ -2339,6 +2340,15 @@ def build_parser() -> argparse.ArgumentParser:
         dest="crosslinker_charge",
         type=int,
         default=0,
+    )
+    copolymer.add_argument(
+        "--counterion",
+        choices=("CL", "BR"),
+        default="CL",
+        help=(
+            "Monovalent counterion retained for a positively charged crosslinked "
+            "product (default: CL). BR uses the audited active BOSS 5.1 record 402."
+        ),
     )
     copolymer.add_argument(
         "--chains",

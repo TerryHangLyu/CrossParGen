@@ -215,7 +215,10 @@ def stage_action(status: str) -> str:
 
 
 def _normalized_lammps_topology_lines(
-    path: Path, *, ignore_counterion_additions: bool
+    path: Path,
+    *,
+    ignore_counterion_additions: bool,
+    counterion_species: str = "CL",
 ) -> list[str]:
     """Expand physical includes while excluding GROMACS-only staging details."""
 
@@ -268,7 +271,7 @@ def _normalized_lammps_topology_lines(
                 continue
             if ignore_counterion_additions and section == "molecules":
                 fields = stripped.split()
-                if fields and fields[0].upper() == "CL":
+                if fields and fields[0].upper() == counterion_species.upper():
                     continue
             retained.append(" ".join(stripped.split()).lower())
         return retained
@@ -286,12 +289,16 @@ def lammps_topology_semantic_sha256(path: Path) -> str | None:
     )
 
 
-def counterion_covalent_topology_semantic_sha256(path: Path) -> str | None:
+def counterion_covalent_topology_semantic_sha256(
+    path: Path, *, counterion_species: str = "CL"
+) -> str | None:
     if not path.is_file():
         return None
     return stable_sha256(
         _normalized_lammps_topology_lines(
-            path, ignore_counterion_additions=True
+            path,
+            ignore_counterion_additions=True,
+            counterion_species=counterion_species,
         )
     )
 
@@ -344,7 +351,9 @@ def evaluate_counterion_resume(
     required_wall_clearance_nm: float,
     fresh_wall_clearance_passed: bool,
     accepted_config_sha256s: set[str] | None = None,
+    expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
+    expected_counterion_species = expected_counterion_species.strip().upper()
     audit = read_json(audit_path) if audit_path.is_file() else {}
     recorded_gro_paths: set[Path] = set()
     for key in ("source_gro", "output_gro"):
@@ -393,10 +402,12 @@ def evaluate_counterion_resume(
         sha256_file(current_topology) if current_topology.is_file() else None
     )
     source_semantic = counterion_covalent_topology_semantic_sha256(
-        source_topology
+        source_topology,
+        counterion_species=expected_counterion_species,
     )
     output_semantic = counterion_covalent_topology_semantic_sha256(
-        current_topology
+        current_topology,
+        counterion_species=expected_counterion_species,
     )
     semantic_topology_compatible = bool(
         source_semantic and output_semantic and source_semantic == output_semantic
@@ -434,10 +445,16 @@ def evaluate_counterion_resume(
         ),
         "counterion_count": bool(
             int(audit.get("counterion_count", -1)) == int(expected_count)
-            and _gro_residue_count(current_gro, "CL") == int(expected_count)
-            and _topology_molecule_count(current_topology, "CL")
+            and _gro_residue_count(
+                current_gro, expected_counterion_species
+            ) == int(expected_count)
+            and _topology_molecule_count(
+                current_topology, expected_counterion_species
+            )
             == int(expected_count)
         ),
+        "counterion_species": str(audit.get("counterion") or "CL").upper()
+        == expected_counterion_species,
         "pbc_dimensions": audit.get("pbc_dimensions") == expected_pbc_dimensions,
         "required_wall_clearance_nm": audit.get("required_wall_clearance_nm")
         == required_wall_clearance_nm,
@@ -787,6 +804,7 @@ def assess_geometry_checkpoint_target(
     target_box_height_nm: float | None,
     wall_model_version: str | None,
     counterion_count: int,
+    counterion_species: str = "CL",
 ) -> dict[str, Any]:
     """Validate a self-contained checkpoint against target-level invariants.
 
@@ -797,6 +815,7 @@ def assess_geometry_checkpoint_target(
     """
 
     context = checkpoint.get("physical_context", {})
+    counterion_species = counterion_species.strip().upper()
     output = Path(str(checkpoint.get("output_gro") or "/nonexistent"))
     topology = Path(str(checkpoint.get("topology") or "/nonexistent"))
     graph = checkpoint.get("topology_bond_graph") or {}
@@ -834,14 +853,17 @@ def assess_geometry_checkpoint_target(
             recorded_counterion_count is not None
             and expected_counterion_count is not None
             and int(recorded_counterion_count) == expected_counterion_count
+            and str(context.get("counterion_species") or "CL").upper()
+            == counterion_species
         ),
         "counterion_coordinates": bool(
             expected_counterion_count is not None
-            and _gro_residue_count(output, "CL") == expected_counterion_count
+            and _gro_residue_count(output, counterion_species)
+            == expected_counterion_count
         ),
         "counterion_topology": bool(
             expected_counterion_count is not None
-            and _topology_molecule_count(topology, "CL")
+            and _topology_molecule_count(topology, counterion_species)
             == expected_counterion_count
         ),
         "coordinate_topology_atom_count": bool(

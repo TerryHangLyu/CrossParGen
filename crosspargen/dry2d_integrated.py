@@ -100,7 +100,11 @@ from .dry_membrane_uniformity_qc import (
     validate_uniformity_qc_provenance,
 )
 from .ordinary_dry2d import complete_ordinary_dry2d
-from .opls_counterions import ensure_boss51_chloride_forcefield
+from .opls_counterions import (
+    boss51_counterion_model,
+    ensure_boss51_counterion_forcefield,
+    normalize_counterion_species,
+)
 from .academic_opls_parameterization import (
     SUPPORTED_ACADEMIC_OPLS_BACKENDS,
     backend_root_name,
@@ -3825,6 +3829,17 @@ def run_cu_state_topology_gate(
             "reason": "topology_gate_not_successful",
         }
     )
+    product_charge = int(
+        normalized.get("charge_constraints", {}).get(
+            "crosslinked_product_target_charge"
+        )
+        or 0
+    )
+    counterion_species = str(
+        normalized.get("charge_constraints", {}).get("counterion_species")
+        or ("CL" if product_charge else "none")
+    ).upper()
+    expected_counterions = product_charge * int(raw_audit.get("crosslinks", 0))
     audit = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_cu_state_topology_gate",
@@ -3836,7 +3851,13 @@ def run_cu_state_topology_gate(
         "missing_params": missing_params,
         "missing_bonded_parameter_audit": missing_parameter_audit,
         "total_charge_e": round(total_charge, 6) if total_charge is not None else None,
-        "expected_counterions_cl": 2 * int(raw_audit.get("crosslinks", 0)),
+        "expected_counterions": expected_counterions,
+        "counterion_species": counterion_species,
+        **(
+            {"expected_counterions_cl": expected_counterions}
+            if counterion_species == "CL"
+            else {}
+        ),
         "forcefield": str(ff_dir),
         "forcefield_name": ff_name,
         "probe_dir": str(probe_dir),
@@ -4000,15 +4021,26 @@ def audit_existing_chloride_counterions(
     gro_path: Path,
     top_path: Path,
     phase: str,
+    counterion_species: str = "CL",
 ) -> dict[str, Any]:
-    gro_count = _count_gro_resname(gro_path, "CL") if gro_path.is_file() else -1
+    counterion_species = normalize_counterion_species(counterion_species)
+    model = boss51_counterion_model(counterion_species)
+    gro_count = (
+        _count_gro_resname(gro_path, counterion_species)
+        if gro_path.is_file()
+        else -1
+    )
     topology_count = (
-        _count_topology_molecules(top_path, "CL") if top_path.is_file() else -1
+        _count_topology_molecules(top_path, counterion_species)
+        if top_path.is_file()
+        else -1
     )
     source_charge = topology.get("total_charge_e")
     effective_total_charge = None
     if source_charge is not None and topology_count >= 0:
-        effective_total_charge = Decimal(str(source_charge)) - Decimal(topology_count)
+        effective_total_charge = Decimal(str(source_charge)) + (
+            Decimal(topology_count) * Decimal(str(model["charge"]))
+        )
     passed = (
         gro_count == count
         and topology_count == count
@@ -4020,12 +4052,12 @@ def audit_existing_chloride_counterions(
         "phase": phase,
         "system": system,
         "passed": passed,
-        "counterion": "CL",
+        "counterion": counterion_species,
         "expected_counterion_count": count,
         "counterion_count": gro_count,
         "gro_counterion_count": gro_count,
         "topology_counterion_count": topology_count,
-        "counterion_charge_e": -1,
+        "counterion_charge_e": model["charge"],
         "source_crosslinked_topology_charge_e": source_charge,
         "effective_total_charge_e": (
             str(effective_total_charge) if effective_total_charge is not None else None
@@ -4081,13 +4113,15 @@ def _counterion_insertion_config(
     min_distance_nm: float,
     pbc_dimensions: str,
     box_nm: list[float],
+    counterion_species: str = "CL",
 ) -> dict[str, Any]:
+    counterion_species = normalize_counterion_species(counterion_species)
     required_wall_clearance_nm = (
         DRY2D_COUNTERION_PLACEMENT_MARGIN_NM
         if pbc_dimensions == "xy"
         else 0.0
     )
-    return {
+    config = {
         "policy_version": COUNTERION_INSERTION_POLICY_VERSION,
         "wall_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
         "wall_model": (
@@ -4106,6 +4140,10 @@ def _counterion_insertion_config(
             float(box_nm[2]) - required_wall_clearance_nm,
         ],
     }
+    # Preserve legacy chloride config hashes while binding non-default species.
+    if counterion_species != "CL":
+        config["counterion_species"] = counterion_species
+    return config
 
 
 def _canonical_payload_sha256(payload: dict[str, Any]) -> str:
@@ -4148,7 +4186,10 @@ def add_chloride_counterions(
     min_distance_nm: float = 0.35,
     pbc_dimensions: str = "xyz",
     required_resume_action: str | None = None,
+    counterion_species: str = "CL",
 ) -> dict[str, Any]:
+    counterion_species = normalize_counterion_species(counterion_species)
+    counterion_model = boss51_counterion_model(counterion_species)
     package_dir = package_dir.resolve()
     top_success = bool(topology.get("success"))
     if not top_success:
@@ -4172,10 +4213,11 @@ def add_chloride_counterions(
     normalized_path = package_dir / "normalized_chemical_input.json"
     normalized = read_json(normalized_path) if normalized_path.is_file() else {}
     academic_backend = normalized.get("force_field_backend")
-    chloride_forcefield: dict[str, Any] | None = None
+    counterion_forcefield: dict[str, Any] | None = None
     if academic_backend in SUPPORTED_ACADEMIC_OPLS_BACKENDS:
-        chloride_forcefield = ensure_boss51_chloride_forcefield(
+        counterion_forcefield = ensure_boss51_counterion_forcefield(
             ff_dir,
+            species=counterion_species,
             audit_path=package_dir
             / f"system{system}_counterion_forcefield_audit.json",
         )
@@ -4187,9 +4229,9 @@ def add_chloride_counterions(
     source_gro = source_gro_override.resolve() if source_gro_override else raw_dir / "conf.gro"
     installed_top = raw_dir / "topol.top"
     lines, atom_count, coords, box = _read_gro_coordinates(source_gro)
-    existing_gro_count = _count_gro_resname(source_gro, "CL")
+    existing_gro_count = _count_gro_resname(source_gro, counterion_species)
     existing_top_count = (
-        _count_topology_molecules(installed_top, "CL")
+        _count_topology_molecules(installed_top, counterion_species)
         if installed_top.is_file()
         else 0
     )
@@ -4269,6 +4311,7 @@ def add_chloride_counterions(
         min_distance_nm=min_distance_nm,
         pbc_dimensions=pbc_dimensions,
         box_nm=[float(value) for value in box],
+        counterion_species=counterion_species,
     )
     insertion_config_sha256 = _canonical_payload_sha256(insertion_config)
     source_gro_sha256_before_insertion = _sha256_file(source_gro)
@@ -4282,10 +4325,14 @@ def add_chloride_counterions(
             gro_path=source_gro,
             top_path=installed_top,
             phase="counterion_existing_state_audit",
+            counterion_species=counterion_species,
         )
         if not existing["passed"]:
+            insertion_label = (
+                "chloride" if counterion_species == "CL" else counterion_species
+            )
             raise ValueError(
-                "Refusing non-idempotent chloride insertion: existing GRO/topology "
+                f"Refusing non-idempotent {insertion_label} insertion: existing GRO/topology "
                 f"counts are {existing_gro_count}/{existing_top_count}, expected {count}/{count}"
             )
         wall_clearance = (
@@ -4293,6 +4340,7 @@ def add_chloride_counterions(
                 source_gro,
                 required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
                 target_height_nm=float(box[2]),
+                counterion_resnames=(counterion_species,),
             )
             if pbc_dimensions == "xy"
             else {
@@ -4320,6 +4368,7 @@ def add_chloride_counterions(
                         min_distance_nm=retry_distance,
                         pbc_dimensions=pbc_dimensions,
                         box_nm=[float(value) for value in box],
+                        counterion_species=counterion_species,
                     )
                 )
                 for retry_index, retry_distance in enumerate(
@@ -4342,6 +4391,7 @@ def add_chloride_counterions(
                 wall_clearance["counterion_wall_clearance_passed"]
             ),
             accepted_config_sha256s=accepted_config_sha256s,
+            expected_counterion_species=counterion_species,
         )
         if resume_assessment["status"] == "migrated_valid":
             prior_audit = migrate_counterion_audit(
@@ -4426,9 +4476,11 @@ def add_chloride_counterions(
             }
             if deterministic_reinsertion_allowed:
                 stale_audit["recovery"] = {
-                    "gro": _remove_gro_resname_in_place(source_gro, "CL"),
+                    "gro": _remove_gro_resname_in_place(
+                        source_gro, counterion_species
+                    ),
                     "topology": _remove_topology_molecule_in_place(
-                        installed_top, "CL"
+                        installed_top, counterion_species
                     ),
                     "policy": (
                         "remove_stale_free_counterions_center_covalent_network_"
@@ -4438,10 +4490,14 @@ def add_chloride_counterions(
                 if (
                     source_top != installed_top
                     and source_top.is_file()
-                    and _count_topology_molecules(source_top, "CL") > 0
+                    and _count_topology_molecules(
+                        source_top, counterion_species
+                    ) > 0
                 ):
                     stale_audit["recovery"]["source_topology"] = (
-                        _remove_topology_molecule_in_place(source_top, "CL")
+                        _remove_topology_molecule_in_place(
+                            source_top, counterion_species
+                        )
                     )
             write_json(
                 package_dir / f"system{system}_stale_counterion_audit.json",
@@ -4458,6 +4514,7 @@ def add_chloride_counterions(
                     seed=seed,
                     min_distance_nm=min_distance_nm,
                     pbc_dimensions=pbc_dimensions,
+                    counterion_species=counterion_species,
                 )
                 recovered["stale_counterion_audit_recovered"] = True
                 recovered["stale_counterion_audit_path"] = str(
@@ -4469,7 +4526,8 @@ def add_chloride_counterions(
                 )
                 return recovered
             raise ValueError(
-                "stale_counterion_audit: existing CL coordinates lack matching "
+                "stale_counterion_audit: existing "
+                f"{counterion_species} coordinates lack matching "
                 "wall-clearance/config/hash provenance: "
                 + ", ".join(stale_reasons)
             )
@@ -4487,8 +4545,12 @@ def add_chloride_counterions(
             "output_topology": str(installed_top),
             "counterion_count": count,
             "expected_neutral_charge_e": float(existing["effective_total_charge_e"]),
-            "reason": "Existing audited chloride population was reused without reinsertion.",
-            "counterion_forcefield": chloride_forcefield,
+            "reason": (
+                f"Existing audited {counterion_species} population was reused "
+                "without reinsertion."
+            ),
+            "counterion": counterion_species,
+            "counterion_forcefield": counterion_forcefield,
             "counterion_insertion_policy_version": COUNTERION_INSERTION_POLICY_VERSION,
             "wall_clearance_policy_version": DRY2D_WALL_CLEARANCE_POLICY_VERSION,
             "pbc_dimensions": pbc_dimensions,
@@ -4574,10 +4636,12 @@ def add_chloride_counterions(
                 continue
         placed.append(point)
     if len(placed) != count:
-        raise RuntimeError(f"Could only place {len(placed)} of {count} chloride ions")
+        raise RuntimeError(
+            f"Could only place {len(placed)} of {count} {counterion_species} ions"
+        )
 
-    output_gro = raw_dir / f"{prefix}_CL{count}.gro"
-    output_top = raw_dir / f"{prefix}_CL{count}.top"
+    output_gro = raw_dir / f"{prefix}_{counterion_species}{count}.gro"
+    output_top = raw_dir / f"{prefix}_{counterion_species}{count}.top"
     body = lines[2 : 2 + atom_count]
     last_resid = 0
     for line in body:
@@ -4586,7 +4650,15 @@ def add_chloride_counterions(
         except ValueError:
             continue
     for index, xyz in enumerate(placed, start=1):
-        body.append(_gro_atom_line(last_resid + index, "CL", "CL", atom_count + index, xyz))
+        body.append(
+            _gro_atom_line(
+                last_resid + index,
+                counterion_species,
+                counterion_species,
+                atom_count + index,
+                xyz,
+            )
+        )
     output_gro.write_text(
         "\n".join([lines[0], str(atom_count + count), *body, lines[-1]]) + "\n",
         encoding="utf-8",
@@ -4616,7 +4688,7 @@ def add_chloride_counterions(
     insert_at = len(top_lines)
     while insert_at > molecules_index + 1 and not top_lines[insert_at - 1].strip():
         insert_at -= 1
-    top_lines.insert(insert_at, f"CL                 {count}")
+    top_lines.insert(insert_at, f"{counterion_species:<18s} {count}")
     output_top.write_text("\n".join(top_lines) + "\n", encoding="utf-8")
     shutil.copy2(output_gro, raw_dir / "conf.gro")
     shutil.copy2(output_top, raw_dir / "topol.top")
@@ -4626,6 +4698,7 @@ def add_chloride_counterions(
             raw_dir / "conf.gro",
             required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
             target_height_nm=float(box[2]),
+            counterion_resnames=(counterion_species,),
         )
         if pbc_dimensions == "xy"
         else {
@@ -4651,12 +4724,13 @@ def add_chloride_counterions(
         "output_gro": str(output_gro),
         "source_topology": str(source_top),
         "output_topology": str(output_top),
-        "counterion": "CL",
+        "counterion": counterion_species,
         "counterion_count": count,
-        "counterion_charge_e": -1,
+        "counterion_charge_e": counterion_model["charge"],
         "source_topology_charge_e": topology.get("total_charge_e"),
         "expected_neutral_charge_e": (
-            float(topology["total_charge_e"]) - count
+            float(topology["total_charge_e"])
+            + count * float(counterion_model["charge"])
             if topology.get("total_charge_e") is not None
             else None
         ),
@@ -4684,7 +4758,7 @@ def add_chloride_counterions(
         "insertion_config_sha256": insertion_config_sha256,
         "placement_trials": trials,
         "placement_distance_index": placement_distance_index,
-        "counterion_forcefield": chloride_forcefield,
+        "counterion_forcefield": counterion_forcefield,
         "box_nm": [round(float(value), 6) for value in box],
         "polymer_atom_count": atom_count,
         "total_atom_count": atom_count + count,
@@ -4695,7 +4769,7 @@ def add_chloride_counterions(
         "output_gro_sha256": _sha256_file(raw_dir / "conf.gro"),
         "output_topology_sha256": _sha256_file(raw_dir / "topol.top"),
         "reason": (
-            f"Inserted {count} chloride counterions from the audited target-system "
+            f"Inserted {count} {counterion_species} counterions from the audited target-system "
             "charge-neutralization contract."
         ),
     }
@@ -4707,6 +4781,7 @@ def add_chloride_counterions(
         gro_path=raw_dir / "conf.gro",
         top_path=raw_dir / "topol.top",
         phase="counterion_post_insertion_audit",
+        counterion_species=counterion_species,
     )
     audit["passed"] = bool(audit["passed"] and installed["passed"])
     audit["post_insertion_validation"] = installed
@@ -4738,6 +4813,7 @@ def add_chloride_counterions_with_retries(
     seed: int = 5821,
     pbc_dimensions: str = "xyz",
     required_resume_action: str | None = None,
+    counterion_species: str = "CL",
 ) -> dict[str, Any]:
     """Reuse the fixed-clearance retry policy validated by the v5 workflow."""
 
@@ -4758,6 +4834,7 @@ def add_chloride_counterions_with_retries(
                 min_distance_nm=minimum_distance_nm,
                 pbc_dimensions=pbc_dimensions,
                 required_resume_action=required_resume_action,
+                counterion_species=counterion_species,
             )
             if counterions.get("reused_existing_counterions"):
                 attempts.append(
@@ -4803,7 +4880,9 @@ def add_chloride_counterions_with_retries(
     audit_path = package_dir / f"system{system}_counterion_insertion_attempts.json"
     write_json(audit_path, audit)
     if not counterions.get("passed"):
-        raise RuntimeError(f"All chloride insertion attempts failed: {attempts}")
+        raise RuntimeError(
+            f"All {counterion_species} insertion attempts failed: {attempts}"
+        )
     counterions["retry_audit"] = str(audit_path)
     return counterions
 
@@ -4859,7 +4938,9 @@ def run_counterion_final_validation(
     pbc_dimensions: str = "xy",
     source_gro_override: Path | None = None,
     source_topology_override: Path | None = None,
+    counterion_species: str = "CL",
 ) -> dict[str, Any]:
+    counterion_species = normalize_counterion_species(counterion_species)
     from .pe_aromatic_cleanup import _qc, _run_lbfgs
     from .copolymer_cleanup import _fixed_z_em_mdp
     from .membrane_geometry_qc import run_membrane_visual_geometry_qc
@@ -4903,6 +4984,7 @@ def run_counterion_final_validation(
         gro_path=source_gro,
         top_path=installed_top,
         phase="counterion_post_cleanup_audit",
+        counterion_species=counterion_species,
     )
     if counterions["passed"]:
         if source_gro.resolve() != (raw_dir / "conf.gro").resolve():
@@ -4910,7 +4992,7 @@ def run_counterion_final_validation(
         final_em_gro, final_em = _run_lbfgs(
             raw_dir,
             "conf.gro",
-            f"neutral_final_lbfgs_CL{count}",
+            f"neutral_final_lbfgs_{counterion_species}{count}",
             gmx_executable,
             ntomp,
             True,
@@ -4921,20 +5003,31 @@ def run_counterion_final_validation(
             ),
         )
     else:
-        final_em_gro = f"neutral_final_lbfgs_CL{count}.gro"
+        final_em_gro = f"neutral_final_lbfgs_{counterion_species}{count}.gro"
         final_em = {
             "lbfgs_ok": False,
             "maximum_force": None,
             "blocked": True,
-            "reason": "Expected pre-cleanup chloride population was not preserved through cleanup.",
+            "reason": (
+                f"Expected pre-cleanup {counterion_species} population was not "
+                "preserved through cleanup."
+            ),
         }
-    final_qc = _qc(raw_dir, final_em_gro, f"neutral_final_CL{count}_qc", jobs) if (raw_dir / final_em_gro).is_file() else {}
+    final_qc = _qc(
+        raw_dir,
+        final_em_gro,
+        f"neutral_final_{counterion_species}{count}_qc",
+        jobs,
+    ) if (raw_dir / final_em_gro).is_file() else {}
     membrane_qc = (
         run_membrane_visual_geometry_qc(
             raw_dir,
             gro=final_em_gro,
             top="topol.top",
-            prefix=f"neutral_final_CL{count}_membrane_visual_geometry_qc",
+            prefix=(
+                f"neutral_final_{counterion_species}{count}_"
+                "membrane_visual_geometry_qc"
+            ),
             pbc_dimensions=pbc_dimensions,
             **_ring_planarity_qc_kwargs(pbc_dimensions),
         )
@@ -4945,7 +5038,7 @@ def run_counterion_final_validation(
         audit_network_connectivity(
             installed_top,
             raw_dir / final_em_gro,
-            excluded_resnames=("CL",),
+            excluded_resnames=(counterion_species,),
             crosslinker_resname="XLK",
             expected_crosslinker_external_bonds=2,
             expected_component_count=1,
@@ -7391,7 +7484,12 @@ def _reuse_topology_gate(
     compatible = bool(
         existing.get("success")
         and existing.get("system") == system
-        and int(existing.get("expected_counterions_cl", -1)) == expected_counterions
+        and int(
+            existing.get(
+                "expected_counterions",
+                existing.get("expected_counterions_cl", -1),
+            )
+        ) == expected_counterions
         and existing.get("pbc_dimensions") in (None, pbc_dimensions)
         and existing.get("target_system_fingerprint")
         in (None, target_system_fingerprint)
@@ -7793,6 +7891,7 @@ def run_one_system(
         cus_per_chain=target.cus_per_chain,
         crosslinks=target.crosslinks,
         expected_counterions=target.expected_counterions,
+        expected_counterion_species=target.counterion_species,
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         target_box_height_nm=(None if bulk3d_mode else target.box_height_nm),
@@ -8412,6 +8511,7 @@ def run_one_system(
             count=target.expected_counterions,
             pbc_dimensions=pbc_dimensions,
             required_resume_action=counterion_resume_action,
+            counterion_species=target.counterion_species,
         )
         if counterions.get("passed"):
             pre_qc = run_pre_relaxation_qc(
@@ -8435,6 +8535,7 @@ def run_one_system(
             contract=CleanupContract(
                 profile=CleanupProfile.POST_CROSSLINK_PRODUCT,
                 expected_component_count=1,
+                excluded_resnames=(target.counterion_species,),
                 crosslinker_resname="XLK",
                 expected_crosslinker_external_bonds=2,
             ),
@@ -8457,6 +8558,7 @@ def run_one_system(
             ),
             resume_stage_actions=resume_stage_actions,
             expected_counterion_count=target.expected_counterions,
+            expected_counterion_species=target.counterion_species,
         )
         covalent_final = read_json(package_dir / "final_qc.json")
         if cleanup.get("accepted") or covalent_final.get("accepted"):
@@ -8471,6 +8573,7 @@ def run_one_system(
                 pbc_dimensions=pbc_dimensions,
                 source_gro_override=Path(str(cleanup["final_structure"])),
                 source_topology_override=Path(str(cleanup["final_topology"])),
+                counterion_species=target.counterion_species,
             )
             counterions = {
                 "executed": True,

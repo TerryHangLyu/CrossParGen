@@ -67,7 +67,7 @@ class TargetBoxInfeasibleError(RuntimeError):
 
 def gro_contains_resname(
     gro_path: Path,
-    resnames: tuple[str, ...] = ("CL",),
+    resnames: tuple[str, ...] = ("CL", "BR"),
 ) -> bool:
     """Return whether a GRO contains one of the requested residue names."""
 
@@ -172,7 +172,7 @@ def audit_gro_wall_clearance(
     required_clearance_nm: float = DRY2D_WALL_SINGULARITY_GUARD_NM,
     target_height_nm: float | None = None,
     tolerance_nm: float = 5.0e-4,
-    counterion_resnames: tuple[str, ...] = ("CL",),
+    counterion_resnames: tuple[str, ...] = ("CL", "BR"),
 ) -> dict[str, Any]:
     """Audit a fixed-z GRO before applying the physical LAMMPS walls."""
 

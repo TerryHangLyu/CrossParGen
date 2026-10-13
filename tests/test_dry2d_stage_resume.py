@@ -287,6 +287,77 @@ def test_lammps_hash_includes_ion_parameters_but_covalent_comparison_does_not(
     assert lammps_topology_semantic_sha256(output) != before
 
 
+def test_bromide_geometry_checkpoint_uses_recorded_counterion_species(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "geometry_repair"
+    input_gro = tmp_path / "input.gro"
+    output_gro = tmp_path / "output.gro"
+    topology = tmp_path / "topol.top"
+    gro = (
+        "bromide checkpoint\n3\n"
+        "    1POL     C1    1   0.100   0.100   5.000\n"
+        "    2BR      BR    2   1.000   1.000   4.000\n"
+        "    3BR      BR    3   2.000   2.000   6.000\n"
+        "3.0 3.0 10.0\n"
+    )
+    input_gro.write_text(gro, encoding="ascii")
+    output_gro.write_text(gro, encoding="ascii")
+    topology.write_text(
+        "[ moleculetype ]\nPOL 3\n[ atoms ]\n"
+        "1 C 1 POL C1 1 0 12\n"
+        "[ moleculetype ]\nBR 1\n[ atoms ]\n"
+        "1 BR 1 BR BR 1 -1 79.904\n"
+        "[ system ]\nprobe\n[ molecules ]\nPOL 1\nBR 2\n",
+        encoding="ascii",
+    )
+    graph = gromacs_bond_graph_identity(topology)
+    semantic = lammps_topology_semantic_sha256(topology)
+    checkpoint = write_geometry_checkpoint(
+        root,
+        iteration=0,
+        input_gro=input_gro,
+        output_gro=output_gro,
+        topology=topology,
+        qc={"accepted": False},
+        accepted=False,
+        kind="geometry_repair_round",
+        physical_context={
+            "pbc_dimensions": "xy",
+            "target_box_height_nm": 10.0,
+            "wall_model_version": DRY2D_LAMMPS_WALL_MODEL_VERSION,
+            "counterion_count": 2,
+            "counterion_species": "BR",
+            "topology_lammps_semantic_sha256": semantic,
+            "topology_bond_graph_sha256": graph["bond_graph_sha256"],
+        },
+        runtime_resources={"lammps_ranks": 8},
+        previous_checkpoint_id=None,
+    )
+
+    accepted = assess_geometry_checkpoint_target(
+        checkpoint,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        wall_model_version=DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        counterion_count=2,
+        counterion_species="BR",
+    )
+    wrong_species = assess_geometry_checkpoint_target(
+        checkpoint,
+        pbc_dimensions="xy",
+        target_box_height_nm=10.0,
+        wall_model_version=DRY2D_LAMMPS_WALL_MODEL_VERSION,
+        counterion_count=2,
+        counterion_species="CL",
+    )
+
+    assert accepted["accepted"] is True
+    assert wrong_species["accepted"] is False
+    assert "counterion_context" in wrong_species["failures"]
+    assert "counterion_coordinates" in wrong_species["failures"]
+
+
 def _flat_topology(path: Path, bonds: list[tuple[int, int]]) -> None:
     path.write_text(
         "[ moleculetype ]\nPOL 3\n[ atoms ]\n"

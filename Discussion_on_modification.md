@@ -16768,3 +16768,49 @@ atom-mapped chemistry contract 和 L5 CrossParGen 端到端验证仍都为 0。A
 A31 需要多胺价态和 epoxide 开环区域选择合同。nohup 只改变进程生命周期，不能补齐这些
 化学语义。正确顺序应是逐套完成 dossier/atom map/最小拓扑探针，第一套优先 A03；
 只在通过后才固化它的 nohup 生产脚本。
+
+### 2026-10-13 A03 Br- 后端与首个 Tier 1 力场任务
+
+用户指出 BOSS 5.1 本身可以给出 Br- 参数，因此 A03 不应继续因为“缺少 bromide
+参数”而停留在概念层。直接核对本机 `/home/terry/Desktop/Software/boss/oplsaa.par`
+确认，当前启用的 bromide atom-type record 是 402：`Br -1.0 4.28 0.71 Br-`；对应
+GROMACS 单位为质量 79.904 u、电荷 -1、sigma 0.428 nm、epsilon 2.97064 kJ/mol。
+注释掉的旧候选记录和后面的 free-energy 修订记录不作为本次正式来源，所选原始记录及
+单位换算会写入审计。
+
+本轮将 `opls_counterions.py` 从 chloride-only 泛化为受控的 `CL/BR` BOSS 5.1
+counterion registry，同时保留原 chloride API 和旧审计兼容性。`copolymer-input` 新增
+化学参数 `--counterion {CL,BR}`，默认仍为 CL；物种进入
+`normalized_chemical_input.json`、charge constraints、target-system fingerprint、
+生成力场的 `ions.itp`、坐标插入、墙距分类、拓扑计数、续跑 provenance 和 cleanup
+物理上下文。Br- 使用 residue/molecule/atom name `BR` 和独立 atom type
+`LP_BOSS51_BR`。旧 CL config hash 保持不变，避免仅因 schema 扩展使已有生产目录失效。
+
+A03 首版明确采用 complete-bridge-only product-state 模型：普通 P4VP CU 为
+`[*:1]C(c1ccncc1)C[*:2]`，季铵 branch 为
+`[*:1]C(c1cc[n+]([*:3])cc1)C[*:2]`，保留的 butylene bridge 为
+`[*:1]CCCC[*:2]`。每条完整桥净电荷 +2，因此 120 条交联剂对应 240 个 Br-。这套
+表示的 RDKit/CrossParGen 端口推断和 target capacity 已通过真实前端探针；它是对完整
+双端季铵化桥的明确建模假设，不声称实验中所有 linker 都双端反应。单端
+N-(4-bromobutyl) pendant state 留给后续 reaction-conversion 扩展，不混入当前固定
+120 条完整桥 benchmark。
+
+新增 `scripts/benchmarks/run_a03_p4vp_dibromobutane_forcefield.sh` 和
+`submit_a03_p4vp_dibromobutane_nohup.sh`。任务只执行 LigParGen/BOSS 全参数、
+CrossParGen constrained RESP、严格 GROMACS probe 和不可变 `.cpgpkg` 导出，不自动
+制膜。默认产物位于仓库同级
+`xpoly_tier1_forcefield_packages/A03_P4VP_DBB/`，可用 `A03_WORK_ROOT` 覆盖。
+证据边界和合同另记于 `docs/benchmarks/a03_p4vp_dibromobutane.md`。
+
+恢复路径的最终核查还发现，旧的 geometry checkpoint target validator 和膜均匀性 QC
+仍只识别 `CL`。现已让检查点显式绑定 `counterion_species`，旧审计缺字段时仅按历史默认
+`CL` 迁移；`BR` 的坐标计数、拓扑计数和物理上下文必须一致。均匀性 QC 与通用拓扑
+连通性默认排除集合也加入 `BR`，防止把溴离子误计为聚合物质量或网络原子。历史实验脚本
+中仍写死 `CL` 的入口不宣称支持 A03；正式 dry2d 主路径、恢复路径与 cleanup 路径已经覆盖。
+
+验证包括：A03 前端真实执行 `passed=True`；BR 插入、拓扑计数、电荷闭合和幂等复用；
+BOSS record 402 数值和单位换算；counterion 进入 target fingerprint；默认 CL 回归；BR
+geometry checkpoint 正确接受且错误物种被拒绝。最终完整测试为 655 passed、8 skipped，
+`compileall`、`git diff --check` 和两个 benchmark shell 脚本的 `bash -n` 均通过。正式 QM
+任务仍须以实际产出的 coverage、GROMACS probe 和 `.cpgpkg` 审计作为 L5 判据，不能把
+“输入合同通过”误报为 L5 已完成。

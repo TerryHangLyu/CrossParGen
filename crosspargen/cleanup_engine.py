@@ -38,7 +38,7 @@ class CleanupProfile(str, Enum):
 class CleanupContract:
     profile: CleanupProfile
     expected_component_count: int
-    excluded_resnames: tuple[str, ...] = ("CL",)
+    excluded_resnames: tuple[str, ...] = ("CL", "BR")
     crosslinker_resname: str | None = None
     expected_crosslinker_external_bonds: int = 2
 
@@ -102,6 +102,7 @@ def run_cleanup_profile(
     resume_stage_actions: dict[str, str] | None = None,
     required_resume_action: str | None = None,
     expected_counterion_count: int | None = None,
+    expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
     """Run the validated cleanup loop under a stage-specific contract."""
     package_dir = package_dir.resolve()
@@ -262,7 +263,9 @@ def run_cleanup_profile(
     if target_box_height_nm is not None:
         fixed_z_stage = (
             preserve_fixed_z_gro
-            if gro_contains_resname(workdir / "conf.gro")
+            if gro_contains_resname(
+                workdir / "conf.gro", (expected_counterion_species,)
+            )
             else enforce_fixed_z_gro
         )
         fixed_z_input = fixed_z_stage(
@@ -312,6 +315,7 @@ def run_cleanup_profile(
         target_box_height_nm=target_box_height_nm,
         resume_stage_actions=resume_stage_actions,
         expected_counterion_count=expected_counterion_count,
+        expected_counterion_species=expected_counterion_species,
     )
     final_qc = read_json(audit_dir / "final_qc.json")
     final_structure = Path(str(final_qc.get("final_structure", "")))

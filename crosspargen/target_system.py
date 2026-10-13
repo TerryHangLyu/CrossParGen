@@ -181,6 +181,10 @@ def build_target_system(
     product_charge = int(
         charge_constraints.get("crosslinked_product_target_charge") or 0
     )
+    counterion_species = str(
+        charge_constraints.get("counterion_species")
+        or ("CL" if product_charge else "none")
+    ).upper()
     resolved_geometry = geometry_mode or (
         "dry_2d_membrane" if branch_indices else "dry_2d_uncrosslinked_membrane"
     )
@@ -252,6 +256,13 @@ def build_target_system(
             "negative crosslinked-product charge requires a cation counterion "
             "policy, which the current dry2d chloride path does not implement"
         )
+    if product_charge > 0 and counterion_species not in {"CL", "BR"}:
+        errors.append(
+            "positive crosslinked-product charge requires a supported monovalent "
+            "counterion species (CL or BR)"
+        )
+    if product_charge == 0:
+        counterion_species = "NONE"
 
     crus_per_chain = (
         sum(int(row["repeat_count"]) for row in architecture.get("blocks", []))
@@ -294,7 +305,9 @@ def build_target_system(
         expected_endpoints_per_chain=endpoint_count // chains,
         crosslinked_product_charge=product_charge,
         expected_counterions=product_charge * crosslinks,
-        counterion_species="CL" if product_charge else "none",
+        counterion_species=(
+            counterion_species if product_charge else "none"
+        ),
         box_height_nm=float(box_height_nm),
         geometry_mode=resolved_geometry,
         architecture_mode=architecture_mode,

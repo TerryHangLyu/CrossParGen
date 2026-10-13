@@ -2981,6 +2981,7 @@ def write_copolymer_input_package(
     resp_cap: str | list[str] | None = "CH3",
     auto_resp_cap: bool = False,
     crosslinker_charge: int = 0,
+    counterion_species: str = "CL",
     chains: int | None = None,
     cus_per_chain: int | None = None,
     crosslinks: int | None = None,
@@ -2993,6 +2994,9 @@ def write_copolymer_input_package(
     foyer_xml: str | None = None,
     architecture_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    counterion_species = str(counterion_species).strip().upper()
+    if counterion_species not in {"CL", "BR"}:
+        raise ValueError("--counterion must be CL or BR")
     crosslink_fields = (
         branching_residue is not None,
         branching_index is not None,
@@ -3247,6 +3251,14 @@ def write_copolymer_input_package(
             "crosslinked_product_target_charge": (
                 crosslinker_charge if crosslinked_mode else None
             ),
+            "counterion_species": (
+                counterion_species
+                if crosslinked_mode and crosslinker_charge > 0
+                else "none"
+            ),
+            "counterion_charge_e": (
+                -1 if crosslinked_mode and crosslinker_charge > 0 else None
+            ),
         },
         "system_scale": (
             {
@@ -3465,6 +3477,11 @@ def write_copolymer_input_package(
                     str(system_scale["box_height_nm"]),
                     "--geometry-mode",
                     geometry_mode,
+                    *(
+                        ("--counterion", counterion_species)
+                        if crosslinked_mode and crosslinker_charge > 0
+                        else ()
+                    ),
                     *(
                         ("--box-nm", *(str(value) for value in box_nm))
                         if box_nm is not None
@@ -3844,6 +3861,11 @@ def write_copolymer_input_package(
             "resp_cap_source": resp_cap_source,
             "ending_cap": ending_cap,
             "crosslinker_charge": crosslinker_charge,
+            "counterion_species": (
+                counterion_species
+                if crosslinked_mode and crosslinker_charge > 0
+                else "none"
+            ),
             "chains": chains,
             "cus_per_chain": cus_per_chain,
             "crosslinks": crosslinks,
