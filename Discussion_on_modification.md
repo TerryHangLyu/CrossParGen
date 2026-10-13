@@ -16550,3 +16550,19 @@ C05 还需区分 L-lysine 非共价模板及 pH 依赖的 PMAA 电荷状态。
 `next_batch_ids=B12--C05`、count protocol 70/26 和旧 Batch 7 checkpoint note 均未修复。因此先提供
 只更新 Batch 8 根元数据、保持六个累计数组内容和顺序不变并核验前后 SHA256 的纠正提示；在该文件
 同步并重新复核前不启动 Batch 9，以免重复处理第八批。
+
+### 2026-10-13 Batch 8 根元数据修复复核与第九批提示
+
+用户重新提供的主 JSON SHA256 为
+`33f9794c389414d1a8ecfbbbd2b66826f8c318cca1c1095f457e3ead29a5203d`。根级 `batch=8`、80/16、
+Batch 8 状态和增量、checkpoint note 及下一批 C06、C07、C08、C09、C11、C13、C14、C15、C16、
+D01 均已与独立 checkpoint 对齐；六个累计数组长度正确且无完全重复，允许进入 Batch 9。
+
+Batch 9 提示要求继续按逐字段原始证据核验：C06--C09 是 MAA/4VP/AAm 与 TRIM/EGDMA/DVB/
+MBAA 的同步自由基共聚；C11 必须核实旧 PNIPAM--EGDMA 全原子模型、DOI、实际 crosslinker 和力场；
+C13 必须区分普通 DVB 共聚与后续 Friedel--Crafts hypercrosslink，并核实 Polymatic 及孔结构验证；C14
+要保持 bis-vinylimidazolium 的永久电荷和 Br- 计量；C15/C16 要区分 NIPAM/VIM 主链聚合与随后/原位
+dibromoalkane 季铵交联，核实单端/双端状态和 counterion；D01 是无预存 CRU 的 DGEBA--PACM
+epoxy--amine step-growth D 类案例，需重点核验 2025 开源协议、反应模板、GAFF 参数和实验验证，不能
+计入当前 product-state 模式覆盖数。完成后预期 reviewed=90、pending=6、evidence=1800，并生成最终
+Batch 10 checkpoint。
