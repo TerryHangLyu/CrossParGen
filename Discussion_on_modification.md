@@ -17182,3 +17182,18 @@ xy-wrapped GRO、顶层 topology、`posre.itp`、运行期墙 atomtype overlay�
 `unzip -t` 无错误，SHA256 为
 `df6daa24075b38ad87a7a2ed225317a1b71086f27be2c1fc73e4ddf29a690c8d`；该结果归档不纳入
 CrossParGen Git 仓库。
+
+用户询问刚提交的制膜任务是否报错中断。核查 A03 P4VP--1,4-dibromobutane dry2d 后确认任务
+已于 07:14:36 以异常结束，当前没有存活的 CrossParGen、LAMMPS 或 GROMACS 进程。力场包
+本身仍为 accepted=true；初始装箱、pre-anneal cleanup、完整 11 ns first-dry 退火、
+pre-crosslink cleanup 和 120 对 selector 均已成功并保留。失败发生在
+`build_all_atom_membrane()` 的交联剂构象嵌入：RDKit 无法把短的
+`[*:1]CCCC[*:2]` 桥放到候选端点跨度，最终抛出
+`No crosslinker endpoint target candidate could be fitted`。
+
+本次 selector 仍使用通用 `10--50 A` 窗口，120 个已选端点对的 xy-PBC 距离实际为
+10.0247--27.7675 A；失败时尝试的替代目标主要约 13.1--19.2 A，均明显超出该短 C4 桥的
+可嵌入跨度。故这是 chemistry-specific linker reach 尚未传入 selector/build fallback 的问题，
+不是力场参数、LAMMPS、GROMACS，也不是刚修复的最终 chain-pair uniformity gate。后续修复后
+应从原 run-dir 自动复用已完成的 first-dry 与 pre-crosslink 结果，不需要重算 A03 RESP 力场
+或 11 ns 未交联膜退火。
