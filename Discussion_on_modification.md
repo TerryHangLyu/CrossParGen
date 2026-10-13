@@ -16742,3 +16742,11 @@ IPDI，并用专门的交联最小化处理重叠和立体化学。因此 A44 �
 site、二/三官能混合链集合、HTPB 1,2/cis-1,4/trans-1,4 微结构和 IPDI 立体化学合同。
 它比 A03 难，但因已有全原子论文、SI 参数和可对照的 HTPolyNet 实现，仍是很强的第二
 benchmark。
+
+用户进一步确认 HTPolyNet 是否已实际构造该体系。答案是肯定的：HTPolyNet 2.15 将
+HTPB/IPDI 作为官方 example 5，用 OB/TB/TBO/IPD 小片段构建二官能 DHT 和三官能
+THT，随后执行端羟基--IPDI 的 urethane cure。公开示例报告 50 DHT + 50 THT + 125 IPDI、
+约 5.6 万原子以及 238/250 个端点成键（95% cure）。因此 A44 不是无前例的新体系；
+CrossParGen 实现它的科学价值在于使用自身的化学输入、RESP/LigParGen 或经核验的参数后端、
+严格几何 QC 和便携包进行独立复现，并与论文/HTPolyNet 结果做 head-to-head 验证，而不应
+宣称首次构建 HTPB--IPDI 全原子网络。
