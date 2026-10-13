@@ -16597,3 +16597,17 @@ D02、D03、D04、E01、E02、E03。
 `c0c26363bc1606a2a2a1bd1ab37627eed0068c19bb23ceb252386b1bbddb82a9`，Markdown 末尾明确写明
 Batch 10 未执行。剩余 D02、D03、D04、E01、E02、E03 尚无新增证据，因此本轮没有重复生成审计
 结论；需先执行最后一批并将五份更新文件下载到当前路径。
+
+### 2026-10-13 landscape v2 最终 Batch 10 提示
+
+向用户提供最终 Batch 10 提示词，核验 D02、D03、D04、E01、E02、E03。D02--D04 均属于无预存
+clear-CRU 链的 epoxy thermoset reaction-template 边界，要求修复缺失 DOI、商业 D400/593 的组成分布、
+PACM/D400/MXDA 身份、环氧--胺逐级状态、实际建模算法和力场，不得计入当前 product-state 模式。
+E01/E02 要解析 alginate--Ca2+ 与 chitosan--TPP 的质子化、离子计量、水合及可逆配位，保持在非固定
+共价 E 类；E03 要核实 DOI、真实聚合物/交联剂和 disulfide--thiol exchange 条件，并区分动态共价与
+固定拓扑快照。完成后预期 reviewed=96、pending=0、evidence=1920、next IDs 为空。
+
+提示同时规定：100% reviewed 只表示逐字段审计覆盖完成，不等于 100% primary-verified、chemistry
+contract 完整或 CrossParGen 可实现；最终 checkpoint 必须保留全部 unresolved 和 evidence-grade
+统计，并报告 legacy 分类、证据支持分类及软件覆盖三套不同口径，禁止用旧 96 候选数作为已验证可构建
+体系数。最终综合结论应在 Batch 10 文件复核通过后另行生成。
