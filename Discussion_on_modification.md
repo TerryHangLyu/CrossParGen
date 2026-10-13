@@ -16509,3 +16509,14 @@ peroxide，不能确认 DCP；B11 是 Co-60 gamma irradiation under nitrogen，�
 并且 coagent graft、直接 C--C 交联、均聚、环化和 chain scission 的比例未解析，因此应继续保留为
 provisional B，而不能直接转成 CrossParGen product-state 模板。第八批 checkpoint 为 B12、B13、
 B14、B15、B18、C01、C02、C03、C04、C05。
+
+### 2026-10-13 landscape v2 第八批续搜提示
+
+向用户提供 Batch 8 提示词，继承现有五份 v2 文件并核验 B12、B13、B14、B15、B18、C01、C02、
+C03、C04、C05。B 类部分要求分别解析 PP--TMPTMA 自由基接枝/断链、EPDM 可变 Sx 硫桥、
+peroxide--TAIC 共剂网络、phenolic-resol 多组分固化，以及 polybutadiene--DCP 的直接 C--C 随机交联，
+不得把 initiator、accelerator 或 cure formulation 当成唯一保留 linker。C 类部分要求明确其为单体与
+多官能交联单体同步自由基共聚成网，反应位点是 monomer vinyl C=C 而非预存聚合物 C--H，也不得沿用
+通用离去小分子或唯一 branch--linker--branch 模板；同时逐一核验 DOI 是否真正支持对应 MMA/HEMA/
+MAA 与 EGDMA/TEGDMA/EGDA 体系及是否存在全原子模型。完成后预期 reviewed=80、pending=16、
+evidence cells=1600，并生成 Batch 9 checkpoint。
