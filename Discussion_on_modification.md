@@ -17070,3 +17070,10 @@ CrossParGen traceback；由于属于强制进程回收，EXIT trap 未能把状�
 文件仍记录 1813656/`running`，但宿主机已不存在该 PID，日志时间也停在 04:18:35。这是
 Codex 受管会话回收子进程留下的 stale 状态，不代表后台 worker 存活；必须由普通终端重新
 执行 submitter 后，看到新 PID、持续更新的日志和新一轮审计，才算正式提交成功。
+
+用户从普通终端重新提交 A03 后再次核查：worker PID 1815223 持续存活，主审计已越过此前
+NameError 所在边界，记录 `ligpargen_full_parameterization accepted=true`、
+`production_ready=true` 和 automatic RESP-cap post-typing confirmation accepted=true。管线
+当前为 `running_resp`、`blocked_at=null`；4 个计划 RESP 模型中已有 3 个生成
+`model_execution_audit.json`，当前 GPU QM Python 进程使用约 3.9 GB 显存。因此本次是有效的
+nohup 后台运行，修复也已在真实 A03 路径中得到验证。
