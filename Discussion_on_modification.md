@@ -16520,3 +16520,25 @@ peroxide--TAIC 共剂网络、phenolic-resol 多组分固化，以及 polybutadi
 通用离去小分子或唯一 branch--linker--branch 模板；同时逐一核验 DOI 是否真正支持对应 MMA/HEMA/
 MAA 与 EGDMA/TEGDMA/EGDA 体系及是否存在全原子模型。完成后预期 reviewed=80、pending=16、
 evidence cells=1600，并生成 Batch 9 checkpoint。
+
+### 2026-10-13 landscape v2 第八批产物复核
+
+第八批主体数据已新增 B12、B13、B14、B15、B18、C01、C02、C03、C04、C05，累计数组为
+reviewed=80、evidence=1600、change log=1081、unresolved=956、sources=82；两个 XLSX 的对应数据行为
+1600/80/1081/82 与 956/80，且前七批 1400/972/871/70 四个数组前缀 SHA256 全部匹配。80 个 ID
+唯一、每个 ID 恰有 20 个证据字段，完全重复和自然键重复均为零。
+
+但主 `xpoly_landscape_verified_v2.json` 的根级摘要没有完成 Batch 8 收尾：`batch` 仍为 7，
+`next_batch_ids` 仍列本批 B12--C05，`count_protocol.reviewed_count/pending_count` 仍为 70/26，缺少
+Batch 8 状态/增量字段，`checkpoint_note` 也仍是第七批内容。独立 checkpoint 和 Markdown 正确记录
+last_completed_batch=8、reviewed=80、pending=16，下一批为 C06、C07、C08、C09、C11、C13、C14、
+C15、C16、D01。因此必须先做一次仅修根元数据、不修改累计数组的同步修复，再开始 Batch 9。
+
+本批 200 个字段为 abstract_only=64、inferred_from_source=41、inaccessible_primary_source=28、
+not_resolved=55、verified_bibliographic_only=10、contradicted_by_source=2；没有 primary-text/scheme/SI
+级化学字段，完整逐原子合同和代码验证仍均为零。关键纠错包括：B13 的来源是 peroxide-cured EPDM
+with sulfur coagent，并非独立 sulfur-only cure；B15 来源研究低分子 ENBH/resol 模型产物，不能证明
+预存 EPDM 网络；B12 主要支持 iPP--TMPTMA grafting/branching 而非唯一 bulk bridge；B18 的 DCP
+身份及旧 all-atom model 说法均未由所引光谱论文确认。C01--C05 已正确改写为单体/双官能单体同步
+成网，反应位点是 vinyl C=C，无证据支持唯一桥或化学计量离去小分子；C04 实为 piCVD 共沉积膜，
+C05 还需区分 L-lysine 非共价模板及 pH 依赖的 PMAA 电荷状态。
