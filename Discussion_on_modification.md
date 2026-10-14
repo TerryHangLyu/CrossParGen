@@ -17272,3 +17272,13 @@ cleanup + GROMACS EM 的 accepted 结果共同证明了入口和后续验收链�
 “最终结构是否科学有效”分开，避免让某个构象生成器或初始 bond/angle 阈值过早否决一个实际
 可以恢复的网络方案，同时不放宽最终 topology、参数、bond、angle、piercing、wall、counterion、
 连通性和原力场稳定性要求。本轮只确立架构共识，不立即修改生产算法。
+
+用户询问 `Repair state machine` 的具体含义。这里的 state machine 不是机器学习模型，也不是
+单个外部程序，而是“QC 状态 -> 修复动作 -> 新 QC 状态”的条件流程控制：初始结构先检查 bond、
+angle、piercing、wall、counterion、盒子和连通性；发现穿环时采用定向 push-ring/fragment，
+残余长键时采用 guided bond squeeze，随后运行 LAMMPS soft CG / nve-limit / soft CG 并重新
+检查；必要时执行 angle relief，再由 GROMACS 原力场 EM 验证。若 EM 后仍有可修复异常，则
+回到局部修复，当前 dry2d 局部修复与 EM 尝试达到预算后才进入每段 10000 step 的 soft-NPT
+后备循环；每段之后再次做原力场 EM，若仍不通过，则先局部修复其输出再决定是否进入下一段。
+任一阶段只有完整硬 QC 和原力场 EM 同时通过才进入 accepted 终态；运行不安全、参数缺失或
+检查点 provenance 不一致则进入 blocked/failed，而不是继续掩盖错误。
