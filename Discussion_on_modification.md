@@ -17606,3 +17606,12 @@ contract、序列展开和通用代码路径，尚未实际完成该体系的 QM
 2796.7 g/mol、每链 F3 和可复现序列。文档与 dry2d provenance 因此显式记录
 `finite_ordered_sequence_surrogate_not_single_periodic_cru`，避免将可构造的 ordered-multiblock
 有限链误称为单一 CRU 重复。
+
+用户进一步认可该设计也可以展示 CrossParGen 构建嵌段/序列定义共聚物的能力。这个定位成立，
+但论文和 benchmark 描述需要保持术语精确：A44-F3 不是传统意义上由长 A/B 组成区段构成的经典
+block copolymer，而是由普通 PBD blocks 和三个 singleton hydroxymethyl CU 组成的
+`sequence-defined ordered-multiblock surrogate`。它仍然是有价值的架构回归，因为会同时检验
+多 CU library、不同 block repeat count、block junction、逐 CU branch eligibility、相同化学模型
+折叠复用、显式 residue sequence 向 PolyConf 传递，以及后续 RTP/topology 保持序列等能力。
+因此该案例除验证 HTPB-derived urethane/IPDI chemistry 外，也应作为 ordered-multiblock 管线的
+端到端 benchmark，但不能据此声称已经覆盖任意统计、梯度或随机共聚物。
