@@ -17703,3 +17703,8 @@ architecture provenance。bash 只是采用了新公开语法。局部文本语�
 动态参数与 ordered-multiblock 架构归一化位于 `crosspargen/cli_architecture.py`；命令注册与调度
 位于 `crosspargen/cli.py`。旧的简单聚合物入口另有 `crosspargen chem-input`，但当前 A03、A44
 等多 CU/交联体系应使用 `copolymer-input`。
+
+用户确认刚才修改的是否就是 `copolymer-input`。答案是肯定的：对外行为属于
+`crosspargen copolymer-input` 化学输入工作流；实现按职责跨越 `cli.py` 的参数注册/动态 alias、
+`cli_architecture.py` 的多 CRU 局部索引归一化，以及 `copolymer_input.py` 的 canonical chemistry
+contract、branch eligibility 与 provenance 发布。A44 bash 的变化只是调用该新接口。
