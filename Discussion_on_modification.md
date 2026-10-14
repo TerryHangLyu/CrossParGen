@@ -17659,3 +17659,12 @@ token；`--CRU-repeat` 重复的是整个 CRU group，而不是 group 内某一�
 `--branching-index 1 3 5` 只允许三个 OH-CU 类型进入反应态。dry2d runner 与其一致，明确使用
 `--cus-per-chain 50`、10 chains、15 crosslinks、10 nm box height，并在 provenance 中记录三个
 零基反应位点 8、24、41、估算链摩尔质量 2796.7 g/mol 和来源平均值 2800.69 g/mol。
+
+用户询问 `--branching-index 1 3 5` 的含义。该参数使用零基 CU library index，而不是展开后
+主链位置、交联键编号或原子编号。当前七个输入 CU 类型按 CRU0--CRU6 展平为 library index
+0--6；其中 0/2/4/6 是 ordinary PBD，1/3/5 是三个化学结构相同但保持不同 architecture identity
+的 OH-CU。`--branching-index 1 3 5` 将这三个 library entries 标记为 branch-eligible，并规定它们
+被选中反应后改用 `--branching-residue` 的第三连接端口接入 crosslinker。结合 repeat counts，类型
+1、3、5 在每条实际链中分别只出现一次，落在 chain CU positions 8、24、41；所以每链恰有三个
+eligible OH sites。参数本身只声明候选反应类型，不一般性地保证每个候选都反应；本 A44 合同因
+10 chains x 3 sites = 30 endpoints 且要求 15 bifunctional links，最终要求全部 30 个端点被使用。
