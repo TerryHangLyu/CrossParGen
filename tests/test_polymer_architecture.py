@@ -33,6 +33,8 @@ def _args(**overrides: object) -> Namespace:
         "cu_charge_blocks": [["0", "0", "0"], ["1", "0"]],
         "resp_cap": None,
         "resp_cap_blocks": [["0", "[C[*]]", "[C[*]]"], ["1", "[C[*]]"]],
+        "branching_index": None,
+        "branching_index_blocks": None,
         "cus_per_chain": None,
     }
     values.update(overrides)
@@ -51,6 +53,69 @@ def test_indexed_cli_aliases_are_open_ended() -> None:
         "12",
         "0",
     ]
+
+    assert _rewrite_indexed_copolymer_options(
+        [
+            "copolymer-input",
+            "--branching-index0",
+            "none",
+            "--branching-index12",
+            "0",
+        ]
+    ) == [
+        "copolymer-input",
+        "--branching-index-block",
+        "0",
+        "none",
+        "--branching-index-block",
+        "12",
+        "0",
+    ]
+
+
+def test_indexed_branching_indices_are_local_to_each_cru_block() -> None:
+    args = _args(
+        branching_index_blocks=[["0", "1"], ["1", "0"]],
+    )
+
+    spec = _prepare_copolymer_architecture_args(args)
+
+    assert spec is not None
+    assert args.branching_index == [1, 2]
+    assert spec["branching_index_groups"] == [[1], [0]]
+    assert spec["branching_index_input_mode"] == "indexed_cru_local"
+
+
+def test_indexed_branching_none_is_explicit_and_required_for_each_block() -> None:
+    args = _args(
+        branching_index_blocks=[["0", "none"], ["1", "0"]],
+    )
+    spec = _prepare_copolymer_architecture_args(args)
+    assert spec is not None
+    assert args.branching_index == [2]
+    assert spec["branching_index_groups"] == [[], [0]]
+
+    with pytest.raises(ValueError, match="one indexed --branching-indexN"):
+        _prepare_copolymer_architecture_args(
+            _args(branching_index_blocks=[["0", "none"]])
+        )
+
+
+def test_indexed_branching_rejects_flat_mix_and_out_of_range_local_index() -> None:
+    with pytest.raises(ValueError, match="Do not combine flat"):
+        _prepare_copolymer_architecture_args(
+            _args(
+                branching_index=[1],
+                branching_index_blocks=[["0", "none"], ["1", "0"]],
+            )
+        )
+
+    with pytest.raises(ValueError, match="outside this CRU block"):
+        _prepare_copolymer_architecture_args(
+            _args(
+                branching_index_blocks=[["0", "2"], ["1", "none"]],
+            )
+        )
 
 
 def test_multiblock_cli_is_flattened_with_derived_chain_length() -> None:

@@ -63,7 +63,13 @@ python -m crosspargen.cli copolymer-input \
   --CU-charge5 0 \
   --CU-charge6 0 \
   --branching-residue '[*:1]C/C=C(CO[*:3])/C[*:2]' \
-  --branching-index 1 3 5 \
+  --branching-index0 none \
+  --branching-index1 0 \
+  --branching-index2 none \
+  --branching-index3 0 \
+  --branching-index4 none \
+  --branching-index5 0 \
+  --branching-index6 none \
   --crosslinker '[*:1]C(=O)NC[C@]1(C)C[C@H](NC(=O)[*:2])CC(C)(C)C1' \
   --starting-cap H \
   --ending-cap H \

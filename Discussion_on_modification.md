@@ -17676,3 +17676,13 @@ eligible OH sites。参数本身只声明候选反应类型，不一般性地保
 indices。CLI 原帮助仅写 `Zero-based CU index`，容易造成上述混淆，现已明确补充两种模式的
 索引域，并增加帮助文本回归测试。长期若重构接口，更清晰的名字应显式区分
 `legacy_cru_local_index` 与 `flattened_cu_library_index`，但当前不破坏已有命令兼容性。
+
+用户提出 indexed multi-CRU 模式应使用与每个 `--CRUN` 一一对应的局部声明，例如
+`--branching-index0 none --branching-index1 0 ...`，从根本上避免全局展平索引歧义。该设计被
+采纳：新增开放式 `--branching-indexN` alias，N 对应 CRU block number，值是该 block 内的零基
+CU index；支持多个局部 index，`none` 必须单独使用并明确表示该 block 无反应 CU。一旦使用
+indexed branching declarations，就要求每个 indexed CRU block 都提供一项，禁止与旧的 flat
+`--branching-index` 混用，并验证局部索引范围。内部仍确定性解析为原有 flattened CU library
+indices，以保持下游 chemistry/RESP/RTP 兼容，同时在 architecture provenance 中记录输入模式、
+逐 block local indices 和 resolved global indices。旧的 flat 参数继续支持现有任务。A44 runner
+已改为 0/none、1/0、2/none、3/0、4/none、5/0、6/none 的无歧义形式。

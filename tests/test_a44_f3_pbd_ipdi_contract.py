@@ -127,7 +127,13 @@ def test_a44_scripts_encode_the_audited_surrogate() -> None:
         "--CRU1 '[*:1]C/C=C(CO)/C[*:2]'",
         "--CRU-repeat 8 1 15 1 16 1 8",
         "--branching-residue '[*:1]C/C=C(CO[*:3])/C[*:2]'",
-        "--branching-index 1 3 5",
+        "--branching-index0 none",
+        "--branching-index1 0",
+        "--branching-index2 none",
+        "--branching-index3 0",
+        "--branching-index4 none",
+        "--branching-index5 0",
+        "--branching-index6 none",
         "--crosslinker '[*:1]C(=O)NC[C@]1(C)C[C@H](NC(=O)[*:2])CC(C)(C)C1'",
         "--chains 10",
         "--crosslinks 15",
@@ -138,6 +144,7 @@ def test_a44_scripts_encode_the_audited_surrogate() -> None:
     ):
         assert expected in forcefield
     assert "--crosslinks 120" not in forcefield
+    assert "--branching-index 1 3 5" not in forcefield
 
     dry2d = DRY2D_RUNNER.read_text(encoding="utf-8")
     for expected in (
@@ -229,3 +236,4 @@ def test_branching_index_help_distinguishes_legacy_and_multiblock() -> None:
     help_text = " ".join(completed.stdout.split())
     assert "With legacy --CRU this is the CU position" in help_text
     assert "flattening all blocks in block order" in help_text
+    assert "prefer one --branching-indexN declaration per --CRUN block" in help_text

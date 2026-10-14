@@ -3134,6 +3134,13 @@ def write_copolymer_input_package(
         architecture = build_explicit_architecture(
             block_specs, cu_rows=ordered_cu_rows
         )
+        architecture["branching_index_input_mode"] = architecture_spec.get(
+            "branching_index_input_mode", "flattened_cu_library"
+        )
+        architecture["branching_index_groups"] = architecture_spec.get(
+            "branching_index_groups", []
+        )
+        architecture["resolved_branching_cu_library_indices"] = branching_indices
         if cus_per_chain != architecture["cus_per_chain"]:
             raise ValueError(
                 "Internal multiblock CU-count mismatch: "

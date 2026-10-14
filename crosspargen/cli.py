@@ -2288,8 +2288,18 @@ def build_parser() -> argparse.ArgumentParser:
             "Zero-based CU index, or indices, replaced by the post-reaction "
             "branching residue. With legacy --CRU this is the CU position "
             "inside that CRU; with indexed --CRU0/--CRU1 blocks it indexes "
-            "the CU library obtained by flattening all blocks in block order."
+            "the CU library obtained by flattening all blocks in block order. "
+            "For new indexed input, prefer one --branching-indexN declaration "
+            "per --CRUN block, using block-local indices or 'none'."
         ),
+    )
+    copolymer.add_argument(
+        "--branching-index-block",
+        dest="branching_index_blocks",
+        action="append",
+        nargs="+",
+        default=None,
+        help=argparse.SUPPRESS,
     )
     copolymer.add_argument(
         "--crosslinker",
@@ -3668,6 +3678,10 @@ def _rewrite_indexed_copolymer_options(argv: list[str]) -> list[str]:
         (re.compile(r"--CRU(\d+)$", re.IGNORECASE), "--CRU-block"),
         (re.compile(r"--CU[-_]charge(\d+)$", re.IGNORECASE), "--CU-charge-block"),
         (re.compile(r"--resp[-_]cap(\d+)$", re.IGNORECASE), "--resp-cap-block"),
+        (
+            re.compile(r"--branching[-_]index(\d+)$", re.IGNORECASE),
+            "--branching-index-block",
+        ),
     )
     for token in argv:
         replacement = None

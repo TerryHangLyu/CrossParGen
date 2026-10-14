@@ -33,6 +33,10 @@ def prepare_copolymer_architecture_args(
         getattr(args, "cru_blocks", None), option="--CRU", convert=str
     )
     if not cru_groups:
+        if getattr(args, "branching_index_blocks", None):
+            raise ValueError(
+                "Indexed --branching-indexN requires indexed --CRUN input."
+            )
         if not args.cru:
             raise ValueError("Supply --CRU or indexed --CRU0/--CRU1 blocks.")
         if args.cu_charge is None:
@@ -79,6 +83,60 @@ def prepare_copolymer_architecture_args(
             "Indexed CRU input requires --CU-charge0/--CU-charge1 groups or one flat --CU-charge."
         )
 
+    branching_groups_raw = indexed_groups(
+        getattr(args, "branching_index_blocks", None),
+        option="--branching-index",
+        convert=str,
+    )
+    branching_groups: list[list[int]] = []
+    if branching_groups_raw:
+        if getattr(args, "branching_index", None) is not None:
+            raise ValueError(
+                "Do not combine flat --branching-index with indexed "
+                "--branching-index0/--branching-index1 input."
+            )
+        if len(branching_groups_raw) != len(cru_groups):
+            raise ValueError(
+                "Supply one indexed --branching-indexN declaration for every "
+                "indexed --CRUN block; use 'none' for blocks without reactive CUs."
+            )
+        flattened_indices: list[int] = []
+        offset = 0
+        for block_index, (tokens, group) in enumerate(
+            zip(branching_groups_raw, cru_groups, strict=True)
+        ):
+            lowered = [token.lower() for token in tokens]
+            if "none" in lowered:
+                if len(tokens) != 1:
+                    raise ValueError(
+                        f"--branching-index{block_index} none must be used alone."
+                    )
+                local_indices: list[int] = []
+            else:
+                try:
+                    local_indices = [int(token) for token in tokens]
+                except ValueError as exc:
+                    raise ValueError(
+                        f"--branching-index{block_index} values must be local "
+                        "zero-based integers or the single token 'none'."
+                    ) from exc
+                if len(set(local_indices)) != len(local_indices):
+                    raise ValueError(
+                        f"--branching-index{block_index} contains duplicate local indices."
+                    )
+                invalid = [
+                    index for index in local_indices if not 0 <= index < len(group)
+                ]
+                if invalid:
+                    raise ValueError(
+                        f"--branching-index{block_index} local indices {invalid} are "
+                        f"outside this CRU block's CU range 0..{len(group) - 1}."
+                    )
+            branching_groups.append(local_indices)
+            flattened_indices.extend(offset + index for index in local_indices)
+            offset += len(group)
+        args.branching_index = flattened_indices or None
+
     resp_groups = indexed_groups(
         getattr(args, "resp_cap_blocks", None), option="--resp-cap", convert=str
     )
@@ -114,4 +172,8 @@ def prepare_copolymer_architecture_args(
         "repeat_counts": [spec.repeat_count for spec in specs],
         "cu_charge_groups": [list(group) for group in charge_groups],
         "resp_cap_groups": [list(group) for group in resp_groups],
+        "branching_index_groups": branching_groups,
+        "branching_index_input_mode": (
+            "indexed_cru_local" if branching_groups_raw else "flattened_cu_library"
+        ),
     }
