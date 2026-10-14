@@ -65,12 +65,13 @@ with its self-contained topology at:
 
 This single real-system experiment supports allowing an initially stretched
 short linker to enter cleanup instead of requiring RDKit to produce a natural
-endpoint-constrained conformation first. It does not by itself justify removing
-all production safeguards: the fallback must remain deterministic, audited,
-restricted to supported flexible linkers, and followed by the unchanged hard
-topology, geometry, wall, connectivity, and force-field EM gates.
+endpoint-constrained conformation first. The general production policy now
+classifies linker topology and chooses a deterministic initialization rather
+than using initial bond or angle distortion as an acceptance gate. Structural
+input validity and all final topology, geometry, wall, connectivity, and
+force-field EM gates remain mandatory.
 
-The validated behavior was subsequently integrated into `dry2d-build` as a
-guarded automatic fallback for connected, acyclic, single-bond flexible
-linkers. The production implementation retains natural RDKit/UFF fitting as
-the first choice and leaves all downstream hard gates unchanged.
+The validated behavior was subsequently integrated into `dry2d-build` as an
+automatic linker-type initialization fallback. The production implementation
+retains natural RDKit/UFF fitting as the first choice and leaves all downstream
+hard gates unchanged.

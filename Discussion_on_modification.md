@@ -17282,3 +17282,23 @@ angle、piercing、wall、counterion、盒子和连通性；发现穿环时采�
 后备循环；每段之后再次做原力场 EM，若仍不通过，则先局部修复其输出再决定是否进入下一段。
 任一阶段只有完整硬 QC 和原力场 EM 同时通过才进入 accepted 终态；运行不安全、参数缺失或
 检查点 provenance 不一致则进入 blocked/failed，而不是继续掩盖错误。
+
+用户要求按已确认的分层原则再次修改正式 `dry2d-build`，并在修改后删除旧 A03 dry2d 输出，
+从不可复用的空 run-dir 验证全流程。实现将先前仅允许“无环、全单键、端点路径至少三键”的
+fallback 扩展为 linker-type initialization：自然 RESP-template/RDKit-UFF 拟合仍优先；柔性
+无环单键 linker 采用端点固定的轴向仿射初始化；环状、含多键、短桥或支化 linker 采用按共价
+图到两个端点的距离分摊端点残余位移。初始 bond/angle 形变只进入审计，不再作为 fallback
+接受门槛。若轴向旋转仍使非端点原子越出 dry2d z 安全包络，则在端点不动的条件下缩放垂直于
+端点轴的 z 包络，使其能够安全进入修复状态机。
+
+前置 fail-closed 条件现在只保留结构输入有效性：端点必须存在、坐标必须有限、bond 引用必须
+有效且 linker 共价图必须连通；退化端点仍作为数学错误拒绝。bulk3d 不启用该 automatic
+deferred-repair 初始化。所有 topology、参数完整性、bond、angle、piercing、wall、counterion、
+单一连通性和 GROMACS 原力场 EM 最终硬门槛保持不变。使用真实 A03 first-dry 结构和 120 对
+selector 的生产路径级探针得到 raw build success=true：120 条 linker 中 1 条自然拟合，119 条
+采用新初始化，z bounds 全部通过。全量测试为 676 passed、8 skipped。
+
+A03 正式 runner 同时改为 clean-run fail-closed：如果 `dry2d_10nm` 已存在则拒绝启动，不在运行
+脚本内部自动删除；脚本记录 Git commit、不可变化学包 SHA256、PID、状态和时间。用户要求由
+Codex 先显式删除旧 dry2d 目录与旧 dry2d/orchestration 日志状态，再由用户自行通过 nohup 提交
+该脚本；RESP、LigParGen、生成力场和 `.cpgpkg` 均必须保留。

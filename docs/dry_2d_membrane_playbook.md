@@ -529,23 +529,31 @@ requested chain count and crosslink count. Audits record the requested,
 maximum, and effective targets. Spatial uniformity limits are not relaxed by
 this scaling.
 
-## Repairable flexible-linker placement fallback
+## Linker-type initialization with deferred repair
 
 All-atom dry2d construction first attempts the normal RESP-template/RDKit UFF
 endpoint-constrained fit for every target orientation. If an endpoint target is
 longer than 1.25 times the template endpoint-path contour length, that natural
 fit is skipped because it cannot satisfy the geometric bound. If no natural fit
-succeeds, CrossParGen may use deterministic endpoint-anchored affine placement
-only when the linker heavy-atom graph is connected, acyclic, contains only
-single bonds, and has at least three heavy-atom bonds between its endpoints.
+succeeds, CrossParGen selects a deterministic initialization from the linker
+covalent-graph class. Flexible acyclic single-bond linkers use endpoint-anchored
+axial affine placement. Cyclic, multiple-bond, short, or branched linkers use a
+graph-distance-distributed endpoint displacement so the endpoint mismatch is
+spread through the covalent graph. These initializations may be severely
+distorted; that distortion is recorded rather than treated as acceptance or
+failure.
 
 The fallback is automatic and does not add a CLI mode. It is enabled for
-`dry2d-build` and remains disabled for `bulk3d-build`. Cyclic, aromatic,
-multiple-bond, disconnected, and very short linker paths still fail closed.
-The raw-build audit records eligibility, contour bound, initial strain,
-candidate attempts, policy version, and fallback usage for every linker.
+`dry2d-build` and remains disabled for `bulk3d-build`. Only structural input
+errors such as missing endpoints, non-finite coordinates, unknown bond atoms,
+or a disconnected covalent graph fail before placement. A dry2d linker that
+cannot fit inside the safe z envelope by endpoint-axis rotation is flattened
+perpendicular to its fixed endpoint axis before cleanup. The raw-build audit
+records classification, initialization strategy, contour bound, initial
+strain, z-envelope handling, candidate attempts, policy version, and usage for
+every linker.
 
-Affine placement is not acceptance. It only allows a strained initial geometry
+Initialization is not acceptance. It only allows a strained initial geometry
 to enter the existing local-repair and soft-potential state machine. The
 unchanged topology, parameter completeness, bond, angle, piercing, wall,
 counterion, connectivity, and GROMACS force-field EM hard gates determine

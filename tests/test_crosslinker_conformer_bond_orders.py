@@ -415,7 +415,7 @@ def _single_target_candidate(distance_A: float) -> list[dict[str, object]]:
     ]
 
 
-def test_dry2d_repairable_affine_fallback_accepts_flexible_acyclic_linker(
+def test_dry2d_deferred_initialization_accepts_flexible_acyclic_linker(
     monkeypatch,
 ) -> None:
     natural_fit_calls = 0
@@ -448,25 +448,27 @@ def test_dry2d_repairable_affine_fallback_accepts_flexible_acyclic_linker(
         endpoint_names=("C1", "C4"),
         existing_points_A=np.empty((0, 3)),
         box_z_A=100.0,
-        allow_repairable_affine_fallback=True,
+        allow_deferred_repair_initialization=True,
     )
 
     assert np.allclose(fitted["C1"], [0.0, 0.0, 5.0])
     assert np.allclose(fitted["C4"], [12.0, 0.0, 5.0])
     assert audit["method"] == (
-        "endpoint_anchored_affine_axial_stretch_deferred_to_cleanup"
+        "endpoint_anchored_affine_axial_stretch_deferred_to_repair_state_machine"
     )
     assert audit["maximum_internal_bond_A"] == 4.0
     fallback = audit["full_envelope_target_fallback"]
-    assert fallback["repairable_affine_fallback_used"] is True
-    assert fallback["repairable_affine_eligibility"]["accepted"] is True
+    assert fallback["deferred_repair_initialization_used"] is True
+    classification = fallback["initialization_classification"]
+    assert classification["accepted"] is True
+    assert classification["linker_class"] == "flexible_acyclic_single_bond"
     assert natural_fit_calls == 0
     assert fallback["attempts"][0]["failure"] == (
         "target_exceeds_flexible_linker_contour_bound"
     )
 
 
-def test_repairable_affine_fallback_rejects_cyclic_linker(monkeypatch) -> None:
+def test_dry2d_deferred_initialization_routes_cyclic_linker(monkeypatch) -> None:
     def reject_natural_fit(*_args, **_kwargs):
         raise ValueError("synthetic natural embedding failure")
 
@@ -484,21 +486,32 @@ def test_repairable_affine_fallback_rejects_cyclic_linker(monkeypatch) -> None:
         ("C3", "C1", 1.0),
     ]
 
-    with pytest.raises(ValueError, match="heavy_atom_graph_contains_cycle"):
-        _fit_crosslinker_with_target_fallback(
-            target_candidates=_single_target_candidate(12.0),
-            linker_template=template,
-            linker_bonds=bonds,
-            linker_elements={name: "C" for name in template},
-            linker_formal_charges={name: 0 for name in template},
-            endpoint_names=("C1", "C2"),
-            existing_points_A=np.empty((0, 3)),
-            box_z_A=100.0,
-            allow_repairable_affine_fallback=True,
-        )
+    fitted, audit, _target, _clearance = _fit_crosslinker_with_target_fallback(
+        target_candidates=_single_target_candidate(12.0),
+        linker_template=template,
+        linker_bonds=bonds,
+        linker_elements={name: "C" for name in template},
+        linker_formal_charges={name: 0 for name in template},
+        endpoint_names=("C1", "C2"),
+        existing_points_A=np.empty((0, 3)),
+        box_z_A=100.0,
+        allow_deferred_repair_initialization=True,
+    )
+
+    assert np.allclose(fitted["C1"], [0.0, 0.0, 5.0])
+    assert np.allclose(fitted["C2"], [12.0, 0.0, 5.0])
+    assert audit["method"] == (
+        "graph_distance_distributed_endpoint_displacement_"
+        "deferred_to_repair_state_machine"
+    )
+    classification = audit["full_envelope_target_fallback"][
+        "initialization_classification"
+    ]
+    assert classification["linker_class"] == "constrained_cyclic_or_multiple_bond"
+    assert classification["heavy_graph_cycle_rank"] == 1
 
 
-def test_repairable_affine_fallback_rejects_heavy_atom_multiple_bond(
+def test_dry2d_deferred_initialization_routes_heavy_atom_multiple_bond(
     monkeypatch,
 ) -> None:
     def reject_natural_fit(*_args, **_kwargs):
@@ -513,27 +526,32 @@ def test_repairable_affine_fallback_rejects_heavy_atom_multiple_bond(
         for index, name in enumerate(names)
     }
 
-    with pytest.raises(
-        ValueError, match="heavy_atom_graph_contains_non_single_bond"
-    ):
-        _fit_crosslinker_with_target_fallback(
-            target_candidates=_single_target_candidate(12.0),
-            linker_template=template,
-            linker_bonds=[
-                ("C1", "C2", 2.0),
-                ("C2", "C3", 1.0),
-                ("C3", "C4", 1.0),
-            ],
-            linker_elements={name: "C" for name in names},
-            linker_formal_charges={name: 0 for name in names},
-            endpoint_names=("C1", "C4"),
-            existing_points_A=np.empty((0, 3)),
-            box_z_A=100.0,
-            allow_repairable_affine_fallback=True,
-        )
+    fitted, audit, _target, _clearance = _fit_crosslinker_with_target_fallback(
+        target_candidates=_single_target_candidate(12.0),
+        linker_template=template,
+        linker_bonds=[
+            ("C1", "C2", 2.0),
+            ("C2", "C3", 1.0),
+            ("C3", "C4", 1.0),
+        ],
+        linker_elements={name: "C" for name in names},
+        linker_formal_charges={name: 0 for name in names},
+        endpoint_names=("C1", "C4"),
+        existing_points_A=np.empty((0, 3)),
+        box_z_A=100.0,
+        allow_deferred_repair_initialization=True,
+    )
+
+    assert np.allclose(fitted["C1"], [0.0, 0.0, 5.0])
+    assert np.allclose(fitted["C4"], [12.0, 0.0, 5.0])
+    classification = audit["full_envelope_target_fallback"][
+        "initialization_classification"
+    ]
+    assert classification["linker_class"] == "constrained_cyclic_or_multiple_bond"
+    assert classification["heavy_atom_bonds_single_only"] is False
 
 
-def test_repairable_affine_fallback_is_opt_in_for_non_dry2d_paths(
+def test_deferred_repair_initialization_is_opt_in_for_non_dry2d_paths(
     monkeypatch,
 ) -> None:
     def reject_natural_fit(*_args, **_kwargs):
@@ -562,5 +580,55 @@ def test_repairable_affine_fallback_is_opt_in_for_non_dry2d_paths(
             endpoint_names=("C1", "C4"),
             existing_points_A=np.empty((0, 3)),
             box_z_A=None,
-            allow_repairable_affine_fallback=False,
+            allow_deferred_repair_initialization=False,
         )
+
+
+def test_deferred_repair_initialization_rejects_disconnected_chemical_graph(
+    monkeypatch,
+) -> None:
+    def reject_natural_fit(*_args, **_kwargs):
+        raise ValueError("synthetic natural embedding failure")
+
+    monkeypatch.setattr(
+        membrane_builder, "_relax_crosslinker_to_endpoints", reject_natural_fit
+    )
+    template = {
+        "C1": np.array([0.0, 0.0, 0.0]),
+        "C2": np.array([1.0, 0.0, 0.0]),
+        "C3": np.array([4.0, 0.0, 0.0]),
+    }
+
+    with pytest.raises(ValueError, match="linker_covalent_graph_is_disconnected"):
+        _fit_crosslinker_with_target_fallback(
+            target_candidates=_single_target_candidate(12.0),
+            linker_template=template,
+            linker_bonds=[("C1", "C2", 1.0)],
+            linker_elements={name: "C" for name in template},
+            linker_formal_charges={name: 0 for name in template},
+            endpoint_names=("C1", "C2"),
+            existing_points_A=np.empty((0, 3)),
+            box_z_A=100.0,
+            allow_deferred_repair_initialization=True,
+        )
+
+
+def test_z_envelope_compression_keeps_endpoints_fixed() -> None:
+    fitted = {
+        "C1": np.array([0.0, 0.0, 2.0]),
+        "C2": np.array([10.0, 0.0, 8.0]),
+        "C3": np.array([5.0, 0.0, 20.0]),
+    }
+
+    compressed, audit = membrane_builder._compress_crosslinker_z_envelope(
+        fitted,
+        ("C1", "C2"),
+        box_z_A=10.0,
+        z_margin_A=1.0,
+    )
+
+    assert audit["applied"] is True
+    assert audit["accepted"] is True
+    assert np.array_equal(compressed["C1"], fitted["C1"])
+    assert np.array_equal(compressed["C2"], fitted["C2"])
+    assert all(1.0 <= coordinate[2] <= 9.0 for coordinate in compressed.values())

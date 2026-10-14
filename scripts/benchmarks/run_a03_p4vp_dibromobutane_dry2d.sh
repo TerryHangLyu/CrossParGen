@@ -9,6 +9,32 @@ WORK_ROOT="${A03_WORK_ROOT:-${REPO_ROOT}/../xpoly_tier1_forcefield_packages/A03_
 PACKAGE_ARCHIVE="${WORK_ROOT}/A03_P4VP_DBB_LIGPARGEN_RESP.cpgpkg"
 MEMBRANE_ROOT="${WORK_ROOT}/dry2d_10nm"
 RUN_DIR="${MEMBRANE_ROOT}/run"
+STATUS_PATH="${WORK_ROOT}/a03_dry2d.status"
+
+write_status() {
+  local state="$1"
+  local detail="$2"
+  local temporary="${STATUS_PATH}.tmp.$$"
+  {
+    printf 'state=%s\n' "${state}"
+    printf 'detail=%s\n' "${detail}"
+    printf 'updated_at=%s\n' "$(date --iso-8601=seconds)"
+    printf 'pid=%s\n' "$$"
+    printf 'run_dir=%s\n' "${RUN_DIR}"
+  } > "${temporary}"
+  mv "${temporary}" "${STATUS_PATH}"
+}
+
+on_exit() {
+  local returncode=$?
+  if [[ ${returncode} -eq 0 ]]; then
+    write_status completed "clean A03 dry2d-build completed"
+  else
+    write_status failed "clean A03 dry2d-build exited with status ${returncode}"
+  fi
+}
+
+trap on_exit EXIT
 
 source "${CONDA_ROOT}/etc/profile.d/conda.sh"
 conda activate "${ENV_NAME}"
@@ -21,11 +47,28 @@ export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
   exit 2
 }
 
+if [[ -e "${MEMBRANE_ROOT}" ]]; then
+  echo "ERROR: clean-run target already exists: ${MEMBRANE_ROOT}" >&2
+  echo "Refusing to reuse or delete it from inside the production runner." >&2
+  exit 2
+fi
+
 mkdir -p "${MEMBRANE_ROOT}"
+write_status running "validating immutable A03 chemistry package"
+
+{
+  printf 'crosspargen_git_commit='
+  git -C "${REPO_ROOT}" rev-parse HEAD
+  printf 'chemistry_package_sha256='
+  sha256sum "${PACKAGE_ARCHIVE}" | awk '{print $1}'
+  printf 'started_at=%s\n' "$(date --iso-8601=seconds)"
+} > "${MEMBRANE_ROOT}/clean_run_provenance.txt"
 
 crosspargen package-validate \
   --chemistry-package "${PACKAGE_ARCHIVE}" \
   2>&1 | tee "${MEMBRANE_ROOT}/package_validate.log"
+
+write_status running "executing complete dry2d-build from an empty run directory"
 
 crosspargen dry2d-build \
   --chemistry-package "${PACKAGE_ARCHIVE}" \
