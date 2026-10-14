@@ -17635,3 +17635,10 @@ OH-CU；只有两种唯一 CU 化学结构，并按七个连续 blocks 排成一
 脚本中的 `--CRU0` 到 `--CRU6` 是当前 CLI 对 block groups 的历史命名，不能据此把它们解释成
 七种化学 CRU。后续报告应使用“50 CUs、two unique CU chemistries、three reactive OH-CUs、
 functionality 3”，避免把反应位点数、CU 类型数、block 数和 CRU 数混为一谈。
+
+用户换用“主链中嵌了三段”来理解该结构。作为直观描述基本成立，但技术上应写成“在连续 PBD
+骨架中嵌入三个 singleton functional CU”。展开结构是
+`ordinary^8 | OH-CU | ordinary^15 | OH-CU | ordinary^16 | OH-CU | ordinary^8`：三个
+OH-CU 各只有一个 constitutional unit，并把普通 PBD 分成四个 stretches，因此全链按连续组成
+实际可数为七个 blocks，而不是三个具有有限长度的传统 copolymer blocks。推荐图示时把三个
+OH-CU 标成三个功能化插入点；推荐文字为“three embedded hydroxymethyl-functionalized CUs”。
