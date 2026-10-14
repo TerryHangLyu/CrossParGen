@@ -2284,7 +2284,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         nargs="+",
         default=None,
-        help="Zero-based CU index, or indices, replaced by the post-reaction branching residue",
+        help=(
+            "Zero-based CU index, or indices, replaced by the post-reaction "
+            "branching residue. With legacy --CRU this is the CU position "
+            "inside that CRU; with indexed --CRU0/--CRU1 blocks it indexes "
+            "the CU library obtained by flattening all blocks in block order."
+        ),
     )
     copolymer.add_argument(
         "--crosslinker",

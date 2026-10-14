@@ -17668,3 +17668,11 @@ token；`--CRU-repeat` 重复的是整个 CRU group，而不是 group 内某一�
 1、3、5 在每条实际链中分别只出现一次，落在 chain CU positions 8、24、41；所以每链恰有三个
 eligible OH sites。参数本身只声明候选反应类型，不一般性地保证每个候选都反应；本 A44 合同因
 10 chains x 3 sites = 30 endpoints 且要求 15 bifunctional links，最终要求全部 30 个端点被使用。
+
+用户补充指出，在纯 CRU 模式中 `--branching-index` 原本表示 CRU 内第几个 CU 可以与交联剂
+相连。该理解正确，也是该参数的 legacy 语义。indexed ordered-multiblock 模式为了兼容旧 API，
+先按 CRU block order 把所有 CU groups 展平成全局 `ordered_CU` library，然后让同一参数索引该
+全局列表；所以 A44 的 1/3/5 是展平后的 library indices，而不是每个 CRU group 内部的 local
+indices。CLI 原帮助仅写 `Zero-based CU index`，容易造成上述混淆，现已明确补充两种模式的
+索引域，并增加帮助文本回归测试。长期若重构接口，更清晰的名字应显式区分
+`legacy_cru_local_index` 与 `flattened_cu_library_index`，但当前不破坏已有命令兼容性。

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from rdkit import Chem
 from rdkit.Chem import Descriptors
@@ -213,3 +214,18 @@ def test_a44_shell_scripts_parse() -> None:
             text=True,
         )
         assert completed.returncode == 0, f"{script}: {completed.stderr}"
+
+
+def test_branching_index_help_distinguishes_legacy_and_multiblock() -> None:
+    completed = subprocess.run(
+        [sys.executable, "-m", "crosspargen.cli", "copolymer-input", "--help"],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    help_text = " ".join(completed.stdout.split())
+    assert "With legacy --CRU this is the CU position" in help_text
+    assert "flattening all blocks in block order" in help_text
