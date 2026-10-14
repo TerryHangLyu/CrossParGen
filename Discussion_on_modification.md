@@ -17627,3 +17627,11 @@ block copolymer，而是由普通 PBD blocks 和三个 singleton hydroxymethyl C
 trans-1,4、侧羟甲基、H-capped 的 sequence-defined F3 surrogate，不是原文 60:20:20
 trans/cis/vinyl 微结构、端羟基 DHT/THT 混合物的精确结构；这一区别必须持续写入模型名称和
 provenance。
+
+用户询问该主链是否可以理解为含三个 CRU。结论是否定的：数字 3 表示每条链含三个
+hydroxymethyl-functionalized CU/三个 OH 反应位点，即 functionality F3，并不表示链只有三个
+CRU。整条链含 50 个 constitutional units，其中 47 个是 ordinary trans-1,4-PBD CU，3 个是
+OH-CU；只有两种唯一 CU 化学结构，并按七个连续 blocks 排成一条有限 ordered sequence。
+脚本中的 `--CRU0` 到 `--CRU6` 是当前 CLI 对 block groups 的历史命名，不能据此把它们解释成
+七种化学 CRU。后续报告应使用“50 CUs、two unique CU chemistries、three reactive OH-CUs、
+functionality 3”，避免把反应位点数、CU 类型数、block 数和 CRU 数混为一谈。
