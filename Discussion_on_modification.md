@@ -17885,3 +17885,27 @@ C-S 键，并删除两条 C-H 键及两个 H；这一描述支持当前 branch r
 称为已经唯一证实。下一步必须取得作者实际模型/topology或其他足以判定模拟采用哪种 bond-order 的
 证据；若得不到，应将 `B16-text`（保留双键、失 H）与 `B16-figure`（双键变单键、补 H）作为两个
 显式 surrogate 分开验证，并在选择前让生产 runner fail closed，而不是任意猜选其中一个。
+
+用户进一步指出，一般硫链若直接连接烯烃双键，应把 C=C 处理为饱和 C-C，并要求检索相关硫化化学。
+联网复核表明需要区分“直接加成”和“常规加速硫化”两个层次。对硫自由基或环状二硫化物直接加成到
+C=C 的路径，用户判断成立：π 键被消耗，形成 C-S 和 C-C 单键。HRMAS solid-state NMR 研究
+`10.1021/ma990595m` 明确报告 cyclic disulfide 对 BR 的交联是加成到碳双键，而不是 alpha
+substitution。2008 年 filled cis-1,4-BR 的 solid-state 13C NMR 研究则表明，在 TBBS 加速的传统
+BR 硫化中，olefinic-double-bond addition 与双键 alpha 位 substitution 会同时发生，且初期后者更快。
+因此“硫链直接加成双键会使其饱和”正确，但“所有硫磺硫化都必然消耗双键”不正确。
+
+常规加速硫化的大量证据支持另一条主要路径：先抽取 allylic H，再在烯丙位形成 C-Sx-C；这种产物
+可以保留、迁移或异构化原双键。1988 年 sulfur-vulcanized cis-1,4-polybutadiene 的 13C NMR
+(`10.1002/macp.1988.021890602`) 检出连接在 repeat-unit methylene carbon 上的 polysulfidic
+crosslink，并伴随 cis-to-trans isomerization。2006 年综述 `10.2324/ejsm.2.47` 也将 accelerated
+sulfur vulcanization 的 allylic-radical chemistry 作为核心讨论。2024 年 open-access review
+进一步明确区分 traditional allylic substitution 与 sulfur-radical direct addition，并指出具体比例
+受 vinyl/cis/trans 微结构、ZnO、stearic acid、accelerator 和 cure 条件影响。
+
+将这些知识用于 B16 后，Figure 1/SI Figure S1 的固定结构应优先解释为 direct-addition product，故
+CrossParGen 的主 branch-state 候选应改为饱和的 `[*:1]CC([*:3])CC[*:2]`，而不是当前保留双键的
+`[*:1]C/C=C([*:3])/C[*:2]`。前者图示一致，但需要把未接硫原烯碳上的新增 H 解释为自由基加成后
+从体系其他位点发生的 H transfer/termination；B16 没有显式模拟该供氢和传播过程。后者只应保留为
+`B16-text` sensitivity model，因为它匹配 SI 的“删除两个 H”文字，却不匹配论文画出的最终键级。
+在修改 runner 前应将两者明确命名，加入 ordinary-to-product 原子/H 守恒审计，并避免再把当前
+unsaturated branch 宣称为唯一经原文确认的 B16 产物。
