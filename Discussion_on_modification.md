@@ -17738,3 +17738,16 @@ CrossParGen 尚无三配位 `CM` 的已审计 improper family 被拒绝。四官
 5.1 提供了可用的 Si/O 参数基础，A47 不需要从零另造通用后端；仍必须实现 Si 环境特异 typing、
 Si-H hydrogen 修正、CM improper/synonym provenance、非零 Si LJ 门槛，并针对所有未反应/反应态
 做 RESP、coverage、GROMACS 能量和凝聚态性质验证，不能把“库中有记录”等同于 A47 已经可生产。
+
+用户要求为全部五个 T2 benchmark 撰写“力场包 + 10 nm dry2d”bash runners，并表示可协助下载
+原文和 SI。实现前审计 `xpoly_landscape_verified_v2.json`、证据矩阵和 unresolved queue，确认 A01、
+A13、A19、A47、B16 的 `atomic_chemistry_contract_verified` 当前全部为 false；现有
+`relevent_articles` 目录也不含这五篇目标主文/SI。不能据化学名称直接猜 ordinary/terminal/branch/
+linker atom map：A01 尚缺芳环取代位点及 HCl 平衡；A13 尚缺 PAA 中和比例、Na+ 清单和 BDDE
+开环产物；A19 尚缺 C2/C3/C6 选择、双端/悬挂/水解状态的原子图；A47 尚缺原论文使用的链端、
+原子分辨率、动态成键和参数细节，并且真实 BOSS probe 已发现 Si typing 门槛；B16 尚缺 SBR
+序列/微结构、精确连接碳和 C-S3-C atom map。因此暂不生成具有虚假确定性的生产脚本，先请求
+以下 DOI 的主文和所有 SI：A01 `10.1002/pol.1973.170110706`；A13
+`10.1016/j.reactfunctpolym.2019.05.012`；A19 `10.3390/gels10080523`；A47
+`10.1021/ma035760j`；B16 `10.1016/j.polymer.2021.123704`。文献到位后再为每项建立证据化 chemistry
+contract、独立 force-field runner、10 nm dry2d runner、nohup submitter、说明文档与静态测试。
