@@ -17652,3 +17652,10 @@ token；`--CRU-repeat` 重复的是整个 CRU group，而不是 group 内某一�
 编码仍是七组单-CU blocks：normal/OH/normal/OH/normal/OH/normal，配
 `--CRU-repeat 8 1 15 1 16 1 8`。它与用户提出的四段概念完全等价，但能直接由现有 CLI 解析并
 避免逐项重复 SMILES。
+
+用户要求核对当前 A44 bash 脚本的实际写法。现有 force-field runner 已按上述七个单-CU blocks
+编码：CRU0/2/4/6 均为 ordinary `[*:1]C/C=C/C[*:2]`，CRU1/3/5 均为 OH-CU
+`[*:1]C/C=C(CO)/C[*:2]`，`--CRU-repeat 8 1 15 1 16 1 8`，并用
+`--branching-index 1 3 5` 只允许三个 OH-CU 类型进入反应态。dry2d runner 与其一致，明确使用
+`--cus-per-chain 50`、10 chains、15 crosslinks、10 nm box height，并在 provenance 中记录三个
+零基反应位点 8、24、41、估算链摩尔质量 2796.7 g/mol 和来源平均值 2800.69 g/mol。
