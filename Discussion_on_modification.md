@@ -17751,3 +17751,10 @@ linker atom map：A01 尚缺芳环取代位点及 HCl 平衡；A13 尚缺 PAA �
 `10.1016/j.reactfunctpolym.2019.05.012`；A19 `10.3390/gels10080523`；A47
 `10.1021/ma035760j`；B16 `10.1016/j.polymer.2021.123704`。文献到位后再为每项建立证据化 chemistry
 contract、独立 force-field runner、10 nm dry2d runner、nohup submitter、说明文档与静态测试。
+
+用户进一步明确文献获取规则：如果实现 chemistry contract 确实需要原文或 SI，而 Codex 无法从
+可靠公开来源自行取得，就应立即停止后续脚本工作，报告所需 DOI，由用户负责下载；不得以搜索
+摘要、化学常识或推断结构代替原始证据后继续生成生产 runner。当前 T2 五项按该规则暂停，等待
+A01 `10.1002/pol.1973.170110706`、A13 `10.1016/j.reactfunctpolym.2019.05.012`、A19
+`10.3390/gels10080523`、A47 `10.1021/ma035760j` 和 B16 `10.1016/j.polymer.2021.123704`
+的主文及可用 SI。
