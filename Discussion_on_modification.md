@@ -17866,3 +17866,22 @@ OPLS-AA 是另一套以 12-6 和 BOSS/RESP 电荷为基础的全原子模型。�
 organosilicon typing，再把 CrossParGen 的 linker contract 扩展为可审计的四端口和 0--4 逐步反应态，
 随后对 ordinary/terminal/linker/partially-reacted/fully-reacted 全部状态做覆盖、GROMACS 能量、PDMS
 链尺寸和凝聚态性质验证。在这两类扩展完成前，A47 不能只靠“直接调用 BOSS 5.1”成为现成的生产任务。
+
+用户根据 B16 原文结构图质疑现有 trans branch CU
+`[*:1]C/C=C([*:3])/C[*:2]`：图中 S3 接入后原 C=C 被画成单键，且饱和碳价态意味着另一原双键碳
+必须补一个 H。重新核对主文 Figure 1、SI Figure S1 和 SI 操作文字后，确认该质疑成立，而且原始
+证据内部存在不能静默忽略的矛盾。SI 文字明确说从两条不同 SBR 链上选择与双键相连的两个碳，新增
+C-S 键，并删除两条 C-H 键及两个 H；这一描述支持当前 branch residue，即每个反应碳失去一个 H、
+接入一个 S，同时保留 C=C。与此相反，Figure S1 的产物把两个参与反应的 C=C 都明确画成 C-C，而
+其他未反应双键仍画成双线；Figure 1 采用同一图示。若把图中的产物编码成合法闭壳层全原子结构，
+单个 trans-1,4 CU 应类似 `[*:1]CC([*:3])CC[*:2]`，即 `-CH=CH-` 变为
+`-CH(S)-CH2-`。图中没有显式画 H，但价态要求未接硫的原双键碳增加一个隐式 H。
+
+原子守恒核算说明两种模型并不等价。用两个封端 butene 片段作参照，未反应物为 `C8H16`；当前
+脱氢且保留双键的完整 `C-S-S-S-C` 产物为 `C8H14S3`，与 SI 的“删除两个 H”一致；按图将两处
+双键饱和的闭壳层产物为 `C8H18S3`，相对反应物反而增加两个 H。论文没有说明这两个新增 H 的来源，
+也没有发布可直接核对 bond-order 和 atom-count 的生产 topology。因此现有 B16 runner 只能被视为
+“SI prose interpretation”，不能继续声称同时复现 Figure S1 的产物，也不能把其 chemistry contract
+称为已经唯一证实。下一步必须取得作者实际模型/topology或其他足以判定模拟采用哪种 bond-order 的
+证据；若得不到，应将 `B16-text`（保留双键、失 H）与 `B16-figure`（双键变单键、补 H）作为两个
+显式 surrogate 分开验证，并在选择前让生产 runner fail closed，而不是任意猜选其中一个。
