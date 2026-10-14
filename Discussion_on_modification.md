@@ -18000,3 +18000,25 @@ DP150 主链和 120 条交联，`a03_dry2d.status` 也为 `completed`。正式 1
 `accepted=true`，且 `remaining_required_gates=[]`。最终可转移结构为
 `formal_annealing/formal_post_em_xy_wrapped.gro`，对应拓扑为
 `formal_annealing/topol.top`；运行目录内的完整 topology bundle 同时携带力场和 include 依赖。
+
+用户要求新增一个脚本，串行完成其余 T1 案例的力场包制备和二维膜构建。核对最终 Tier 1 清单后，
+剩余四项为 A10、A32、A31 和 A44-F3；其中 A31/A44 已有完整组合 runner，而 A10/A32 之前只有
+力场任务，不能把它们误记为端到端就绪。本轮补齐 A10 pure-PVA--HDI 与 A32 neutral single-M-state
+m-PBI--p-DBX 的 10 nm dry2d runner 和“力场后制膜”组合 runner，并让两者已有的 nohup 提交器改为
+提交完整组合任务。A10/A32 的力场 runner 也加入已有不可变包的 `package-validate` 后复用逻辑，避免
+总任务重启时重复 RESP；dry2d 则依赖 CrossParGen 已有自动续跑，不增加人工 `--skip-*` 参数。
+
+新增总控脚本按固定 `A10 -> A32 -> A31 -> A44-F3` 顺序运行，一次只存在一个 RESP 或 dry2d 负载。
+它只编排四个案例 runner，不复制化学输入；任一案例失败便 fail closed 并在状态文件中记录
+`current_case`，重复提交相同命令即可验证/复用此前完成结果并从失败案例继续。独立 nohup submitter
+写 PID、统一日志、原子状态文件和逐案例 TSV。所有体系仍使用各自已经审计的规模：A10/A32 为
+10 条 DP150、120 条交联、10 nm；A31 为 10 条 114-CU S-S-B 链、120 条交联、10 nm；A44-F3
+为 10 条 50-CU 三 OH 位点链、15 条 IPDI、10 nm。串行编排不改变这些 evidence-scoped surrogate
+的科学边界。
+
+隔离测试以伪 runner 验证了实际调用顺序恰为 A10、A32、A31、A44-F3，并验证 A32 返回 17 时
+总控脚本立即以 17 退出、A31/A44 不会被启动，状态文件准确记录 `current_case=A32`。A10/A32
+组合 runner 也分别验证为严格先调用 force-field 再调用 dry2d。新增及相关 T1 合同测试为
+19 passed；全量测试为 719 passed、8 skipped。当前 `dry2d-build --help` 已核实包含所有脚本使用的
+GROMACS/LAMMPS/退火资源参数，`compileall`、shell 语法检查和 `git diff --check` 均通过。本轮仅
+生成和验证编排脚本，没有启动真实 RESP、LAMMPS、GROMACS 或制膜任务。

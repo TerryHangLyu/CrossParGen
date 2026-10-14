@@ -25,6 +25,15 @@ QM_PYTHON="${CROSSPARGEN_QM_PYTHON:-${CONDA_ROOT}/envs/xpoly-gpu/bin/xpoly-qm-py
 XTB_COMMAND="${CROSSPARGEN_XTB:-${CONDA_ROOT}/envs/xpoly-qm/bin/xtb}"
 RESP_NPROCS="${CROSSPARGEN_RESP_NPROCS:-8}"
 
+if [[ -f "${PACKAGE_ARCHIVE}" ]]; then
+  python -m crosspargen.cli package-validate \
+    --chemistry-package "${PACKAGE_ARCHIVE}"
+  benchmark_complete_worker "reused validated package=${PACKAGE_ARCHIVE}"
+  printf 'A32 force-field package already exists and is valid: %s\n' \
+    "${PACKAGE_ARCHIVE}"
+  exit 0
+fi
+
 benchmark_require_executable "${LIGPARGEN_COMMAND}" "LigParGen"
 benchmark_require_executable "${QM_PYTHON}" "managed QM Python"
 benchmark_require_executable "${XTB_COMMAND}" "xTB"
