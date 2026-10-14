@@ -395,12 +395,13 @@ current build; `--box-nm X Y Z` provides an explicit dry2d override. An
 explicit value that conflicts with the stored target contract is rejected
 rather than silently changing the target system.
 
-Positively charged product-state packages may select an audited monovalent
-counterion with `--counterion CL` (the backward-compatible default) or
-`--counterion BR`. Both models come from the active BOSS 5.1 `oplsaa.par`
-records: 401 for chloride and 402 for bromide. The selected species is part of
-the normalized chemistry and target fingerprint, is written to the generated
-`ions.itp`, and is therefore not interchangeable during resume or reuse.
+Charged product-state packages use `--counterion AUTO` by default: a positive
+product selects `CL-`, while a negative product selects `NA+`. Users may
+explicitly request `CL`, `BR`, or `NA`; a charge-sign mismatch fails before
+parameterization. The models come from active BOSS 5.1 `oplsaa.par` records
+401, 402, and 407. Species, charge, and exact neutralizing count are stored in
+the normalized chemistry and target fingerprint, written to `ions.itp`, and
+are therefore not interchangeable during resume or reuse.
 
 For ordered block polymers, use indexed CRU groups plus one repeat count per
 group. The CU metadata use the same index suffix, so shell parsing cannot
@@ -706,7 +707,7 @@ satisfy the unchanged topology hard gates, CrossParGen automatically retries
 with the complete cross-chain endpoint graph and zero distance weight. The
 resolution audit records both solver attempts and the effective policy; this is
 one workflow decision and does not require another user-selected mode. Bulk3d
-retains its existing periodic three-dimensional selector. Dry2d chloride ions
+retains its existing periodic three-dimensional selector. Dry2d counterions
 are sampled with a conservative 0.25 nm z-placement margin after the covalent
 network receives its final z centering. No later preparation step translates
 the ion-containing structure. The temporary LAMMPS `wall/lj126` uses
@@ -718,7 +719,7 @@ wall interaction layer without treating it as an excluded region. XLK placement
 first removes selector candidate edges whose two attachment endpoints cannot
 share any wall-safe direction, then performs a fixed-endpoint axial rotation
 with a 1.5 A margin. The post-`pdb2gmx` XLK envelope is checked again before
-chloride insertion. Bulk3d counterion sampling remains fully periodic.
+counterion insertion. Bulk3d counterion sampling remains fully periodic.
 
 Every dry2d GROMACS stage now uses the versioned
 `crosspargen_gromacs_dry2d_wall_v1` contract. CrossParGen provisions

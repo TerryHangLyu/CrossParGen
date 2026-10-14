@@ -176,6 +176,42 @@ def test_bromide_counterions_are_inserted_counted_and_reused(
     assert reused["counterion"] == "BR"
 
 
+def test_sodium_counterions_neutralize_a_negative_network_and_are_reused(
+    tmp_path: Path,
+) -> None:
+    package, topology, raw_dir = _write_case(tmp_path)
+    topology["total_charge_e"] = -2.0
+    first = add_chloride_counterions(
+        package,
+        topology,
+        system="negative",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+        counterion_species="NA",
+    )
+
+    assert first["passed"] is True
+    assert first["counterion"] == "NA"
+    assert first["counterion_charge_e"] == 1.0
+    assert first["expected_neutral_charge_e"] == pytest.approx(0.0)
+    assert _gro_coords_by_resname(raw_dir / "conf.gro", "NA").shape == (2, 3)
+    assert dry2d._count_topology_molecules(raw_dir / "topol.top", "NA") == 2
+
+    reused = add_chloride_counterions(
+        package,
+        topology,
+        system="negative",
+        count=2,
+        min_distance_nm=0.1,
+        pbc_dimensions="xy",
+        counterion_species="NA",
+    )
+    assert reused["passed"] is True
+    assert reused["reused_existing_counterions"] is True
+    assert reused["counterion"] == "NA"
+
+
 def test_counterion_reuse_accepts_the_recorded_named_output_path(
     tmp_path: Path,
 ) -> None:

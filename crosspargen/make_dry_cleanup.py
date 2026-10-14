@@ -1431,7 +1431,9 @@ def run_final_2d_em(args: argparse.Namespace) -> dict[str, Any]:
 def run_connectivity(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
     coordinate_name = "final_2D_em.gro"
-    excluded_resnames = tuple(dict.fromkeys(args.excluded_resname or ["CL"]))
+    excluded_resnames = tuple(
+        dict.fromkeys(args.excluded_resname or ["CL", "BR", "NA"])
+    )
     connectivity = audit_network_connectivity(
         workdir / "topol.top",
         workdir / coordinate_name,
@@ -1458,14 +1460,14 @@ def run_connectivity(args: argparse.Namespace) -> dict[str, Any]:
         "hard_gates", []
     )
     connectivity_gate = (
-        "after excluding chloride ions: exactly one connected component covering "
-        "all non-chloride atoms, with every XLK having two external bonds"
+        "after excluding free counterions: exactly one connected component covering "
+        "all covalent-network atoms, with every XLK having two external bonds"
     )
     if connectivity_gate not in hard_gates:
         hard_gates.append(connectivity_gate)
     write_json(final_audit_path, final_audit)
     return {
-        "phase": "final_non_chloride_network_connectivity_qc",
+        "phase": "final_covalent_network_connectivity_qc",
         "success": bool(connectivity["accepted"]),
         "audit": str(connectivity_path),
         "component_count": connectivity["component_count"],

@@ -104,8 +104,10 @@ from .dry_membrane_uniformity_qc import (
 from .ordinary_dry2d import complete_ordinary_dry2d
 from .opls_counterions import (
     boss51_counterion_model,
+    counterion_count_for_charge,
     ensure_boss51_counterion_forcefield,
     normalize_counterion_species,
+    resolve_counterion_species,
 )
 from .academic_opls_parameterization import (
     SUPPORTED_ACADEMIC_OPLS_BACKENDS,
@@ -3837,11 +3839,19 @@ def run_cu_state_topology_gate(
         )
         or 0
     )
-    counterion_species = str(
+    requested_counterion_species = str(
         normalized.get("charge_constraints", {}).get("counterion_species")
-        or ("CL" if product_charge else "none")
-    ).upper()
-    expected_counterions = product_charge * int(raw_audit.get("crosslinks", 0))
+        or "AUTO"
+    )
+    counterion_species = resolve_counterion_species(
+        product_charge,
+        requested_counterion_species,
+    )
+    expected_counterions = counterion_count_for_charge(
+        product_charge,
+        int(raw_audit.get("crosslinks", 0)),
+        counterion_species,
+    )
     audit = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_cu_state_topology_gate",
@@ -5119,7 +5129,7 @@ def run_counterion_final_validation(
             "final_structure": str(raw_dir / final_em_gro),
             "final_topology": str(raw_dir / "topol.top"),
             "counterions": {
-                "counterion": "CL",
+                "counterion": counterion_species,
                 "count": count,
                 "expected_neutral_charge_e": counterions.get("effective_total_charge_e"),
             },

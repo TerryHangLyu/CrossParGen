@@ -2358,11 +2358,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     copolymer.add_argument(
         "--counterion",
-        choices=("CL", "BR"),
-        default="CL",
+        choices=("AUTO", "CL", "BR", "NA"),
+        default="AUTO",
         help=(
-            "Monovalent counterion retained for a positively charged crosslinked "
-            "product (default: CL). BR uses the audited active BOSS 5.1 record 402."
+            "Monovalent counterion for a charged crosslinked product. AUTO "
+            "selects CL for a positive product and NA for a negative product; "
+            "BR and NA use audited active BOSS 5.1 records 402 and 407."
         ),
     )
     copolymer.add_argument(

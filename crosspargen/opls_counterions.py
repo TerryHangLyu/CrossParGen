@@ -27,6 +27,16 @@ BOSS51_COUNTERIONS: dict[str, dict[str, Any]] = {
         "source_record": "402 35 Br -1.0 4.28 0.71 Br-",
         "unit_conversion": "sigma A/10; epsilon kcal/mol*4.184",
     },
+    "NA": {
+        "atom_type": "LP_BOSS51_NA",
+        "mass": 22.98977,
+        "charge": 1.0,
+        "sigma_nm": 0.407,
+        "epsilon_kj_mol": 0.002092,
+        "source": "BOSS 5.1 oplsaa.par active atom-type record 407",
+        "source_record": "407 11 Na 1.0 4.07 0.0005 Na+",
+        "unit_conversion": "sigma A/10; epsilon kcal/mol*4.184",
+    },
 }
 
 # Compatibility export for callers that inspected the original constant.
@@ -46,6 +56,48 @@ def normalize_counterion_species(species: str) -> str:
 def boss51_counterion_model(species: str) -> dict[str, Any]:
     normalized = normalize_counterion_species(species)
     return {"species": normalized, **BOSS51_COUNTERIONS[normalized]}
+
+
+def resolve_counterion_species(product_charge_e: int, requested: str = "AUTO") -> str:
+    """Resolve and validate the monatomic ion used to neutralize one product."""
+
+    charge = int(product_charge_e)
+    normalized = str(requested).strip().upper()
+    if charge == 0:
+        return "NONE"
+    if normalized in {"", "AUTO", "NONE"}:
+        normalized = "CL" if charge > 0 else "NA"
+    model = boss51_counterion_model(normalized)
+    if charge * float(model["charge"]) >= 0.0:
+        required = "anion" if charge > 0 else "cation"
+        raise ValueError(
+            f"Crosslinked product charge {charge:+d} requires a monovalent "
+            f"{required}, but {normalized} has charge {float(model['charge']):+g}"
+        )
+    return normalized
+
+
+def counterion_count_for_charge(
+    product_charge_e: int,
+    crosslinks: int,
+    species: str,
+) -> int:
+    """Return the exact number of monatomic ions needed for neutrality."""
+
+    product_charge = int(product_charge_e)
+    link_count = int(crosslinks)
+    if product_charge == 0 or link_count == 0:
+        return 0
+    resolved = resolve_counterion_species(product_charge, species)
+    ion_charge = float(boss51_counterion_model(resolved)["charge"])
+    exact = -(product_charge * link_count) / ion_charge
+    rounded = round(exact)
+    if exact < 0.0 or abs(exact - rounded) > 1.0e-9:
+        raise ValueError(
+            "Crosslinked product charge cannot be neutralized by an integer "
+            f"number of {resolved} ions: required={exact}"
+        )
+    return int(rounded)
 
 
 def ensure_boss51_counterion_forcefield(

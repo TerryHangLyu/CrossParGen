@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from crosspargen.ligpargen_full_crosslinked import (
     _canonical_rtp_name_registry,
     _descriptor_map,
@@ -140,19 +142,29 @@ def test_branch_atoms_reuse_corresponding_normal_rtp_names(tmp_path: Path) -> No
     assert registry[("CU1_BRANCH", "branching_residue", "C2")] == "C16"
 
 
-def test_crosslinked_forcefield_reads_bromide_contract_from_package(
-    monkeypatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("counterion_species", "product_charge"),
+    (("BR", None), ("NA", -2)),
+)
+def test_crosslinked_forcefield_reads_counterion_contract_from_package(
+    monkeypatch,
+    tmp_path: Path,
+    counterion_species: str,
+    product_charge: int | None,
 ) -> None:
     package = tmp_path / "package"
     forcefield = package / "generated_forcefield" / "TEST.ff"
     backend = package / "ligpargen_full"
     backend.mkdir(parents=True)
+    charge_constraints: dict[str, object] = {
+        "counterion_species": counterion_species,
+    }
+    if product_charge is not None:
+        charge_constraints["crosslinked_product_target_charge"] = product_charge
     (package / "normalized_chemical_input.json").write_text(
         json.dumps(
             {
-                "charge_constraints": {
-                    "counterion_species": "BR",
-                }
+                "charge_constraints": charge_constraints,
             }
         ),
         encoding="utf-8",
@@ -189,8 +201,10 @@ def test_crosslinked_forcefield_reads_bromide_contract_from_package(
         backend_root=backend,
     )
 
-    assert audit["counterion_forcefield"]["counterion_species"] == "BR"
+    assert audit["counterion_forcefield"]["counterion_species"] == counterion_species
     assert (forcefield / "ions.itp").is_file()
-    assert "LP_BOSS51_BR" in (forcefield / "ffnonbonded.itp").read_text(
+    assert f"LP_BOSS51_{counterion_species}" in (
+        forcefield / "ffnonbonded.itp"
+    ).read_text(
         encoding="ascii"
     )

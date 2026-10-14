@@ -17824,3 +17824,20 @@ Si/O 力场与当前 LigParGen/RESP backend 不同。
 交付以 A01、A13、A19、B16 四套可执行合同为限；A47 不以未经验证的通用有机力场近似替代文献专用
 Si/O 力场。最终说明应明确区分文献事实、有限盒构建选择和人为 surrogate，避免把可运行脚本表述成
 对实验组成或反应分布的逐项复现。
+
+用户随后指出，CrossParGen 已能为交联后正电网络插入 `CL-`/`BR-`，但交联后产生负电荷的网络同样
+必须能够插入 `Na+`，并询问 `copolymer-input` 是否需要修改。代码核查确认这不是单纯换一个残基名：
+旧输入合同只接受 `CL/BR`，`target_system` 明确拒绝负电交联产物，计量公式直接使用
+`product_charge * crosslinks`，BOSS 离子表和最终审计也只覆盖阴离子。决定将其改为单价离子通用合同：
+`--counterion AUTO` 根据产物电荷符号选择正电产物的 `CL-` 或负电产物的 `NA+`，同时保留显式
+`CL/BR/NA`；离子与网络同号时 fail closed。`NA+` 使用 BOSS 5.1 `oplsaa.par` active record 407：
+charge `+1`、mass `22.98977`、sigma `4.07 A`、epsilon `0.0005 kcal/mol`。物种、价态和精确中和数
+进入 normalized chemistry、target schema/fingerprint、生成力场、坐标/拓扑插入、续跑和最终审计；
+旧正电包的默认结果仍为 `CL-`，显式 `BR-` 行为保持不变。
+
+实现后增加负电 product 的 `copolymer-input` 合同、离子符号错配拒绝、target schema 3 到 4 的安全迁移、
+BOSS record 407 数值、LigParGen-full force-field staging，以及 `NA+` 坐标/拓扑插入与幂等复用测试。
+相关回归先得到 142 passed、1 skipped，最终全量为 711 passed、8 skipped；`compileall` 和
+`git diff --check` 通过。另使用本机 GROMACS 2024.5 对生成的 `LP_BOSS51_NA` 与 `ions.itp` 做最小
+真实 `grompp`，返回码为 0 且成功生成 TPR。该探针仅验证离子拓扑可被 GROMACS 预处理，没有启动
+正式 RESP、LAMMPS、退火或制膜任务。

@@ -8,9 +8,14 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .audit import read_json, utc_timestamp, write_json
+from .opls_counterions import (
+    boss51_counterion_model,
+    counterion_count_for_charge,
+    resolve_counterion_species,
+)
 
 
-TARGET_SYSTEM_SCHEMA_VERSION = 3
+TARGET_SYSTEM_SCHEMA_VERSION = 4
 DEFAULT_BOX_HEIGHT_NM = 12.0
 
 
@@ -73,6 +78,7 @@ class TargetSystem:
     crosslinked_product_charge: int
     expected_counterions: int
     counterion_species: str
+    counterion_charge_e: float | None
     box_height_nm: float = DEFAULT_BOX_HEIGHT_NM
     geometry_mode: str = "dry_2d_membrane"
     architecture_mode: str = "legacy_single_cru"
@@ -97,6 +103,7 @@ class TargetSystem:
             "crosslinked_product_charge": self.crosslinked_product_charge,
             "expected_counterions": self.expected_counterions,
             "counterion_species": self.counterion_species,
+            "counterion_charge_e": self.counterion_charge_e,
             "box_height_nm": self.box_height_nm,
             "architecture_mode": self.architecture_mode,
             "chain_cu_library_indices": list(self.chain_cu_library_indices),
@@ -111,6 +118,10 @@ class TargetSystem:
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "TargetSystem":
+        species = str(payload["counterion_species"])
+        charge = payload.get("counterion_charge_e")
+        if charge is None and species.upper() not in {"NONE", ""}:
+            charge = float(boss51_counterion_model(species)["charge"])
         return cls(
             system_label=str(payload["system_label"]),
             chemistry_fingerprint=str(payload["chemistry_fingerprint"]),
@@ -129,7 +140,8 @@ class TargetSystem:
             ),
             crosslinked_product_charge=int(payload["crosslinked_product_charge"]),
             expected_counterions=int(payload["expected_counterions"]),
-            counterion_species=str(payload["counterion_species"]),
+            counterion_species=species,
+            counterion_charge_e=(float(charge) if charge is not None else None),
             box_height_nm=float(
                 payload.get("box_height_nm", DEFAULT_BOX_HEIGHT_NM)
             ),
@@ -181,10 +193,14 @@ def build_target_system(
     product_charge = int(
         charge_constraints.get("crosslinked_product_target_charge") or 0
     )
-    counterion_species = str(
+    requested_counterion_species = str(
         charge_constraints.get("counterion_species")
-        or ("CL" if product_charge else "none")
-    ).upper()
+        or "AUTO"
+    )
+    counterion_species = resolve_counterion_species(
+        product_charge,
+        requested_counterion_species,
+    )
     resolved_geometry = geometry_mode or (
         "dry_2d_membrane" if branch_indices else "dry_2d_uncrosslinked_membrane"
     )
@@ -251,16 +267,6 @@ def build_target_system(
         errors.append(f"branching indices outside the CRU: {invalid_indices}")
     if crosslinks and not branch_indices:
         errors.append("crosslinks require at least one eligible CU index")
-    if product_charge < 0:
-        errors.append(
-            "negative crosslinked-product charge requires a cation counterion "
-            "policy, which the current dry2d chloride path does not implement"
-        )
-    if product_charge > 0 and counterion_species not in {"CL", "BR"}:
-        errors.append(
-            "positive crosslinked-product charge requires a supported monovalent "
-            "counterion species (CL or BR)"
-        )
     if product_charge == 0:
         counterion_species = "NONE"
 
@@ -304,9 +310,18 @@ def build_target_system(
         eligible_sites_total=eligible_sites_total,
         expected_endpoints_per_chain=endpoint_count // chains,
         crosslinked_product_charge=product_charge,
-        expected_counterions=product_charge * crosslinks,
+        expected_counterions=counterion_count_for_charge(
+            product_charge,
+            crosslinks,
+            counterion_species,
+        ),
         counterion_species=(
             counterion_species if product_charge else "none"
+        ),
+        counterion_charge_e=(
+            float(boss51_counterion_model(counterion_species)["charge"])
+            if product_charge
+            else None
         ),
         box_height_nm=float(box_height_nm),
         geometry_mode=resolved_geometry,

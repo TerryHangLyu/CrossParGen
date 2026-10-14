@@ -15,6 +15,10 @@ from .dry2d_integrated import (
     add_chloride_counterions,
     run_cu_state_topology_gate,
 )
+from .opls_counterions import (
+    counterion_count_for_charge,
+    resolve_counterion_species,
+)
 
 
 # Clearance is an insertion preference, not a topology gate.  The final value
@@ -134,6 +138,20 @@ def run_topology_gate(
     reaction = read_json(reaction_audit_path)
     if not reaction.get("success"):
         raise ValueError("Topology gate requires a successful reaction application")
+    normalized = read_json(package_dir / "normalized_chemical_input.json")
+    charge_constraints = normalized.get("charge_constraints", {})
+    product_charge = int(
+        charge_constraints.get("crosslinked_product_target_charge") or 0
+    )
+    counterion_species = resolve_counterion_species(
+        product_charge,
+        str(charge_constraints.get("counterion_species") or "AUTO"),
+    )
+    counterion_count = counterion_count_for_charge(
+        product_charge,
+        int(reaction["crosslink_count"]),
+        counterion_species,
+    )
     source_pdb = Path(reaction["raw_pdb"]).resolve()
     source_insertion = Path(reaction["crosslink_insertion_map"]).resolve()
     raw_dir = package_dir / "reaction_application"
@@ -179,7 +197,9 @@ def run_topology_gate(
     neutral_missing_params = -1
     neutral_charge = None
     polymer_network_charge_decimal: Decimal | None = None
-    expected_polymer_charge_decimal = Decimal(2 * int(reaction["crosslink_count"]))
+    expected_polymer_charge_decimal = Decimal(
+        product_charge * int(reaction["crosslink_count"])
+    )
     neutral_charge_decimal: Decimal | None = None
     if charged_gate.get("success"):
         recognition_gro = Path(charged_gate["coordinates"]).resolve()
@@ -207,7 +227,7 @@ def run_topology_gate(
                 package_dir,
                 charged_gate,
                 system=system,
-                count=2 * int(reaction["crosslink_count"]),
+                count=counterion_count,
                 source_gro_override=Path(existing_counterions["output_gro"]),
                 output_prefix=f"system{system}_v5_selected",
                 seed=base_seed,
@@ -215,6 +235,7 @@ def run_topology_gate(
                     existing_counterions.get("minimum_requested_distance_nm", 0.35)
                 ),
                 pbc_dimensions="xy",
+                counterion_species=counterion_species,
             )
             counterion_attempts.append(
                 {
@@ -236,12 +257,13 @@ def run_topology_gate(
                         package_dir,
                         charged_gate,
                         system=system,
-                        count=2 * int(reaction["crosslink_count"]),
+                        count=counterion_count,
                         source_gro_override=physical_gro,
                         output_prefix=f"system{system}_v5_selected",
                         seed=5821 + 1000 * attempt_index,
                         min_distance_nm=minimum_distance_nm,
                         pbc_dimensions="xy",
+                        counterion_species=counterion_species,
                     )
                     counterion_attempts.append(
                         {
@@ -262,7 +284,10 @@ def run_topology_gate(
                         }
                     )
         if not counterions.get("passed"):
-            raise RuntimeError(f"All chloride insertion attempts failed: {counterion_attempts}")
+            raise RuntimeError(
+                f"All {counterion_species} insertion attempts failed: "
+                f"{counterion_attempts}"
+            )
         neutral_gro = Path(counterions["output_gro"]).resolve()
         neutral_top = Path(counterions["output_topology"]).resolve()
         probe_mdp = raw_dir / "neutralized_em_probe.mdp"
@@ -350,7 +375,8 @@ def run_topology_gate(
             "counterion molecule count * counterion charge."
         ),
         "required_special_bonds": 2 * int(reaction["crosslink_count"]),
-        "counterion_count": 2 * int(reaction["crosslink_count"]),
+        "counterion_species": counterion_species,
+        "counterion_count": counterion_count,
     }
     write_json(package_dir / "generalized_topology_gate_audit.json", audit)
     if not success:

@@ -20,6 +20,7 @@ from .polymer_architecture import (
     make_block_specs,
 )
 from .port_naming import polymer_port_name
+from .opls_counterions import boss51_counterion_model, resolve_counterion_species
 from .target_system import build_target_system, write_target_system
 from .capabilities import (
     capability_matrix,
@@ -2981,7 +2982,7 @@ def write_copolymer_input_package(
     resp_cap: str | list[str] | None = "CH3",
     auto_resp_cap: bool = False,
     crosslinker_charge: int = 0,
-    counterion_species: str = "CL",
+    counterion_species: str = "AUTO",
     chains: int | None = None,
     cus_per_chain: int | None = None,
     crosslinks: int | None = None,
@@ -2994,9 +2995,7 @@ def write_copolymer_input_package(
     foyer_xml: str | None = None,
     architecture_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    counterion_species = str(counterion_species).strip().upper()
-    if counterion_species not in {"CL", "BR"}:
-        raise ValueError("--counterion must be CL or BR")
+    requested_counterion_species = str(counterion_species).strip().upper()
     crosslink_fields = (
         branching_residue is not None,
         branching_index is not None,
@@ -3008,6 +3007,15 @@ def write_copolymer_input_package(
             "supplied together, or all omitted for an ordinary polymer."
         )
     crosslinked_mode = all(crosslink_fields)
+    counterion_species = resolve_counterion_species(
+        crosslinker_charge if crosslinked_mode else 0,
+        requested_counterion_species,
+    )
+    counterion_charge_e = (
+        float(boss51_counterion_model(counterion_species)["charge"])
+        if counterion_species != "NONE"
+        else None
+    )
     scale_values = (chains, cus_per_chain, crosslinks)
     supplied_scale_count = sum(value is not None for value in scale_values)
     if crosslinked_mode:
@@ -3260,11 +3268,13 @@ def write_copolymer_input_package(
             ),
             "counterion_species": (
                 counterion_species
-                if crosslinked_mode and crosslinker_charge > 0
+                if crosslinked_mode and crosslinker_charge != 0
                 else "none"
             ),
             "counterion_charge_e": (
-                -1 if crosslinked_mode and crosslinker_charge > 0 else None
+                counterion_charge_e
+                if crosslinked_mode and crosslinker_charge != 0
+                else None
             ),
         },
         "system_scale": (
@@ -3486,7 +3496,7 @@ def write_copolymer_input_package(
                     geometry_mode,
                     *(
                         ("--counterion", counterion_species)
-                        if crosslinked_mode and crosslinker_charge > 0
+                        if crosslinked_mode and crosslinker_charge != 0
                         else ()
                     ),
                     *(
@@ -3878,9 +3888,10 @@ def write_copolymer_input_package(
             "crosslinker_charge": crosslinker_charge,
             "counterion_species": (
                 counterion_species
-                if crosslinked_mode and crosslinker_charge > 0
+                if crosslinked_mode and crosslinker_charge != 0
                 else "none"
             ),
+            "counterion_species_requested": requested_counterion_species,
             "chains": chains,
             "cus_per_chain": cus_per_chain,
             "crosslinks": crosslinks,

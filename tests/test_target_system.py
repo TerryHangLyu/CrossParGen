@@ -82,6 +82,7 @@ def test_nondefault_target_scale_is_written_and_verified(tmp_path: Path) -> None
     assert target.expected_endpoints_per_chain == 2
     assert target.expected_counterions == 8
     assert target.counterion_species == "CL"
+    assert target.counterion_charge_e == -1.0
     assert target.box_height_nm == 12.0
 
     payload = write_target_system(
@@ -131,6 +132,99 @@ def test_bromide_counterion_is_carried_into_target_fingerprint(
     assert bromide.counterion_species == "BR"
     assert bromide.expected_counterions == 8
     assert bromide.fingerprint != chloride.fingerprint
+
+
+def test_negative_crosslinked_product_uses_sodium_counterions(
+    tmp_path: Path,
+) -> None:
+    package = _write_chemistry_package(tmp_path / "negative_product")
+    payload = json.loads(
+        (package / "normalized_chemical_input.json").read_text(encoding="utf-8")
+    )
+    payload["charge_constraints"].update(
+        {
+            "crosslinked_product_target_charge": -2,
+            "counterion_species": "NA",
+            "counterion_charge_e": 1,
+        }
+    )
+    (package / "normalized_chemical_input.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+
+    target = build_target_system(
+        package,
+        chains=4,
+        cus_per_chain=20,
+        crosslinks=4,
+    )
+
+    assert target.crosslinked_product_charge == -2
+    assert target.counterion_species == "NA"
+    assert target.counterion_charge_e == 1.0
+    assert target.expected_counterions == 8
+
+
+def test_counterion_charge_sign_mismatch_fails_closed(tmp_path: Path) -> None:
+    package = _write_chemistry_package(tmp_path / "wrong_sign")
+    payload = json.loads(
+        (package / "normalized_chemical_input.json").read_text(encoding="utf-8")
+    )
+    payload["charge_constraints"].update(
+        {
+            "crosslinked_product_target_charge": -2,
+            "counterion_species": "CL",
+        }
+    )
+    (package / "normalized_chemical_input.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="requires a monovalent cation"):
+        build_target_system(
+            package,
+            chains=4,
+            cus_per_chain=20,
+            crosslinks=4,
+        )
+
+
+def test_schema3_target_migrates_counterion_charge_without_rebuild(
+    tmp_path: Path,
+) -> None:
+    package = _write_chemistry_package(tmp_path / "legacy_package")
+    run_dir = tmp_path / "legacy_run"
+    target = build_target_system(
+        package,
+        chains=4,
+        cus_per_chain=20,
+        crosslinks=4,
+    )
+    legacy = {
+        "schema_version": 3,
+        **target.core_payload,
+        "target_fingerprint": "legacy-schema-3-fingerprint",
+        "source_package": str(package),
+        "staged_package": str(package),
+        "run_dir": str(run_dir),
+        "original_cli_tokens": [],
+    }
+    legacy.pop("counterion_charge_e")
+    package.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for path in (package / "target_system.json", run_dir / "target_system.json"):
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    migrated = write_target_system(
+        package,
+        run_dir,
+        target,
+        source_package=package,
+    )
+
+    assert migrated["schema_version"] == 4
+    assert migrated["counterion_charge_e"] == -1.0
+    assert migrated["target_fingerprint"] == target.fingerprint
 
 
 def test_periodic_3d_target_records_full_box_contract(tmp_path: Path) -> None:

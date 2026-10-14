@@ -38,7 +38,7 @@ class CleanupProfile(str, Enum):
 class CleanupContract:
     profile: CleanupProfile
     expected_component_count: int
-    excluded_resnames: tuple[str, ...] = ("CL", "BR")
+    excluded_resnames: tuple[str, ...] = ("CL", "BR", "NA")
     crosslinker_resname: str | None = None
     expected_crosslinker_external_bonds: int = 2
 
