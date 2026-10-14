@@ -17697,3 +17697,9 @@ chemistry/RESP states，并把 local groups、input mode 和 resolved indices �
 architecture provenance。bash 只是采用了新公开语法。局部文本语法没有直接塞进
 `copolymer_input.py` 是刻意的职责分离：CLI/architecture 层处理用户表示，chemical package 核心
 处理无歧义的规范化表示。
+
+用户询问 CrossParGen 接受化学信息的模块名称。面向用户的主入口是
+`crosspargen copolymer-input`；核心化学输入包实现是 `crosspargen/copolymer_input.py`；多 CRU
+动态参数与 ordered-multiblock 架构归一化位于 `crosspargen/cli_architecture.py`；命令注册与调度
+位于 `crosspargen/cli.py`。旧的简单聚合物入口另有 `crosspargen chem-input`，但当前 A03、A44
+等多 CU/交联体系应使用 `copolymer-input`。
