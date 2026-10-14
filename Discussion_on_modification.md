@@ -18083,3 +18083,55 @@ T1 化学合同。针对性测试为 117 passed；完整测试为 724 passed、8
 修复后的阶段：结果 `passed=true`、`executed=false`、`counterion=NONE`、计数 0、XLK wall audit
 通过，且 GRO/TOP 前后 SHA256 完全不变。原生产 run-dir 未被修改，也没有启动真实 LAMMPS、GROMACS
 或重新执行 11 ns；更新代码后重复原串行提交器即可由自动恢复继续 A10，再顺序进入 A32、A31、A44-F3。
+
+用户重新提交剩余 T1 串行任务后询问是否再次报错退出。现场核查确认本轮并未退出：总控、A10 组合
+runner 和 A10 dry2d 状态均为 `running`。本轮已经越过此前的 `NONE + count=0` counterion 故障点，
+完成交联后局部修复、8-rank LAMMPS 和几何 QC；其中 bond missing/warn/fail 均为 0，最大键长偏差为
+0.055367 A，piercing count 为 0。随后任务进入 11 ns 正式退火，前 7 个分段均正常完成，检查时已启动
+第 8 段；CPT、XTC、EDR、LOG 和 segmented audit 在当前秒持续更新，当前运行段之后没有 Traceback、
+GROMACS fatal error 或 CrossParGen RuntimeError。追加式 nohup 日志中可见的旧 traceback 属于修复前
+一次失败运行，不能当成本轮错误；正式退火和 dry2d completion audit 尚未生成最终 accepted 结果，
+因此准确状态是“正常运行中”，而不是“已经完成”。
+
+后续再次检查时，A10 已于 18:12 以 code 2 结束，剩余 T1 串行总控因此停在 A10，A32/A31/A44-F3
+尚未启动。这不是对离子回归复发，也不是动力学或结构修复失败：修复后的中性 counterion no-op 已通过，
+11 ns 正式退火完整到达 11000 ps，18 个分段全部 returncode 0，formal post-EM 成功且 Fmax=372.85757；
+bond fail=0、angle fail=0、piercing=0、missing parameter=0、非周期 z 越界/跨界均为 0，uniformity QC
+本身也 returncode 0。真正失败来自 ringless polymer 的 membrane geometry 验收：A10/PVA--HDI 没有
+可检查的芳香/平面环，故 `ring_count=0`、`ring_planarity_fail_count=0`，但
+`run_membrane_visual_geometry_qc()` 当前将 `bool(ring_rows)` 写成 acceptance 必要条件，把“环平面性不适用且
+无失败”误判成 `accepted_membrane_geometry=false`。随后 formal audit、post-annealing QC 和候选选择级联
+失败，最终报告 0 candidates passed。输出中的 402/403 条 direct bond warning 是 xy 周期边界显示键，
+hard nonperiodic z crossing 为 0，不是本次硬失败根因。修复方向应让无环体系的 planarity gate 按 N/A
+通过，同时继续对实际存在的环执行原有 hard threshold，并验证自动续跑只重做验收而不重复 11 ns。
+
+用户指出自然存在无环交联聚合物，并记得此前 CrossParGen 已能处理无环网络。代码历史和既有生产审计
+表明两点并不矛盾。无环体系的化学输入、CU/branch/linker 状态、拓扑、交联构建、局部几何修复、
+LAMMPS、GROMACS EM/MD 以及 bond/angle/piercing QC 均没有要求必须存在环；A10 已经完整完成这些步骤和
+11 ns 正式退火，本身就是实际证明。问题仅限 `membrane_geometry_qc.py` 的最终膜几何验收，它从初始
+公开提交 `ca4b636` 起就在 `accepted_membrane_geometry` 和 `accepted_visual_geometry` 中额外要求
+`bool(ring_rows)`。这条条件是针对早期含环膜基准写出的过度专门化前提，而不是通用物理硬门槛。
+
+对已知完成的当前 dry2d 生产目录做定向复核，A03 和 091/181/271/361 及厚度扫描全部是含环体系，
+每条链具有相应芳环，formal audit 的 ring count 为 900--3600 或标准十链体系的 1500，因而从未暴露
+该条件。此前无环模型能够制备，可能走的是 bulk3d、局部 cleanup/原力场 EM 或尚未包含这一 formal
+membrane visual gate 的路径；这些路径通常以 `ring_planarity_fail_count=0` 为准，空环集合自然通过。
+正确的通用语义应是：`ring_count=0` 时 planarity 为 `not_applicable` 且通过；`ring_count>0` 时仍必须
+完成检测且 `failure_count=0`。修复应显式记录 `planarity_applicable`/`planarity_passed`，不能删除已有
+环体系的平面性硬门槛，也不能放宽 bond、angle、piercing、非周期 z、墙距、连通性或原力场 EM 门槛。
+
+本轮随后将该语义落实在共享 `membrane_geometry_qc`，而不是在 A10、dry2d 或某个脚本中增加特例。
+公共审计新增 `ring_planarity_applicable`、`ring_planarity_passed` 和 `ring_planarity_status`：未发现支持的
+5/6 元 C/N 环时状态为 `not_applicable_no_supported_rings` 且 planarity gate 通过；发现环时仍逐环计算
+离面距离，并在任一环超过 failure threshold 时硬失败。`accepted_membrane_geometry` 仍要求没有非周期
+z 跨键、没有非周期轴越界且 planarity gate 通过；`accepted_visual_geometry` 仍额外要求没有 direct
+cross-box warning 和任何越界原子。由于该函数也用于 `pbc_dimensions=xyz` 的 bulk3d pre-relaxation、
+counterion final validation 等共享路径，修复同时覆盖 dry2d 和 bulk3d，不需要两套分叉实现。
+
+新增回归分别构造无环三原子链并以 `xy` 与 `xyz` 调用公共 QC，断言 ring count 为 0、planarity N/A、
+膜与可视几何均通过；已有五元环、畸变六元环、非周期 z 越界和周期 xyz 跨界测试继续验证有环硬门槛
+及边界语义。针对性测试 29 passed、1 skipped；完整测试 726 passed、8 skipped。另将 A10 已完成的
+`formal_post_em.gro` 和展开拓扑复制到 `/tmp` 隔离复核：13,510 根键、0 个环、0 个非周期 z 跨键、
+0 个非周期越界，402 条 xy 周期显示跨盒键仍被报告，但 `accepted_membrane_geometry=true`。该隔离测试
+未修改生产 run-dir，也未运行 GROMACS/LAMMPS；修复后重复完整命令应复用 accepted dynamics audit，
+只重跑过期的最终验收，而不重复 11 ns。

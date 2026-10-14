@@ -385,6 +385,16 @@ def run_membrane_visual_geometry_qc(
         if z_is_periodic
         else sum(bool(row["crosses_z_direct"]) for row in bond_rows)
     )
+    ring_planarity_applicable = bool(ring_rows)
+    ring_planarity_passed = all(
+        row["status"] != "fail" for row in ring_rows
+    )
+    if not ring_planarity_applicable:
+        ring_planarity_status = "not_applicable_no_supported_rings"
+    elif ring_planarity_passed:
+        ring_planarity_status = "passed"
+    else:
+        ring_planarity_status = "failed"
     summary = {
         "created_at": utc_timestamp(),
         "gro": str(workdir / gro),
@@ -405,6 +415,9 @@ def run_membrane_visual_geometry_qc(
         "ring_planarity_failure_threshold_A": ring_planarity_failure_a,
         "ring_planarity_warn_count": sum(row["status"] == "warn" for row in ring_rows),
         "ring_planarity_fail_count": sum(row["status"] == "fail" for row in ring_rows),
+        "ring_planarity_applicable": ring_planarity_applicable,
+        "ring_planarity_passed": ring_planarity_passed,
+        "ring_planarity_status": ring_planarity_status,
         "max_direct_bond_distance_A": max((float(row["direct_distance_A"]) for row in bond_rows), default=0.0),
         "max_direct_z_bond_delta_A": max((float(row["direct_dz_A"]) for row in bond_rows), default=0.0),
         "max_ring_out_of_plane_A": max((float(row["max_out_of_plane_A"]) for row in ring_rows), default=None),
@@ -412,14 +425,12 @@ def run_membrane_visual_geometry_qc(
         "accepted_membrane_geometry": (
             hard_z_crossing_count == 0
             and not nonperiodic_out_rows
-            and all(row["status"] != "fail" for row in ring_rows)
-            and bool(ring_rows)
+            and ring_planarity_passed
         ),
         "accepted_visual_geometry": (
             not bond_rows
             and not out_rows
-            and all(row["status"] != "fail" for row in ring_rows)
-            and bool(ring_rows)
+            and ring_planarity_passed
         ),
         "interpretation": (
             f"Cross-box bonds along {pbc_dimensions} are periodic and coordinates "
