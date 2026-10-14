@@ -17445,3 +17445,12 @@ ethyleneimine units，应使用 37 个 `S-S-B` 加末端两个 S，即 113 个 C
 低于目标。10 条链共有 380 个一级胺位点，在每个位点最多反应一次的合同下理论最多形成 190 条
 完整 EGDE 桥，因此 120 条交联剂可行。审计中必须同时记录 `crosspargen_cus_per_chain=114` 和
 `effective_ethyleneimine_units_per_chain=152`，避免再次混淆两种 DP 口径。
+
+用户要求为上述 A31 规则梳状 PEI + EGDE surrogate 编写可由 `nohup` 提交、顺序完成力场包和
+10 nm dry2d 膜的脚本。实现采用四层职责：力场 worker 固定 `S-S-B`、114 CU 槽位/链、10 条链
+和 120 条 EGDE，并生成 LigParGen-full + RESP 的不可变 `.cpgpkg`；dry2d worker 只消费已通过
+`package-validate` 的包，在固定 run-dir 运行或自动续跑完整 topology、cleanup、formal annealing
+和 adaptive annealing；pipeline worker 严格按“力场验证成功 -> dry2d”顺序执行；submitter 仅负责
+nohup、PID、日志和重复提交保护。运行 provenance 同时写入 38 个完整 S-S-B、114 个 CrossParGen
+CU 和 152 个有效 ethyleneimine-derived units，避免模型尺度口径混淆。该体系仍明确标记为文献导向
+的确定性 surrogate，而不是对原论文商业支化 PEI 唯一分子图的复原。
