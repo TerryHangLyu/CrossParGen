@@ -17333,3 +17333,13 @@ worker 各占约一个 CPU 核，工作区文件和 console log 持续更新，�
 A31 PEI + ethylene glycol diglycidyl ether。此前对话依次讨论了前四个，所以产生“四个”的印象；
 尚未展开的 Tier 1 是 A31。Tier 1 的原计划是先形成五份 atom-mapped chemistry dossier，再从中
 选择证据和实现条件最完整的 2--3 套做端到端实现，并非要求五套同时进入生产模拟。
+
+用户询问 Tier 1 的 A31 PEI + EGDE 主链是否规则。现有证据不能把 A31 的 PEI 当作已解析的规则
+线型链：当前仅检查到论文摘要，`polymer_architecture` 明确为 `not_resolved`，旧记录中的
+“branched/linear polyamine”不是一个可执行结构定义。理想线型 PEI 可以表示为规则的
+`[-CH2-CH2-NH-]n`，但常见支化 PEI 含一级、二级和三级胺以及统计支化点，其 CU/支化序列不是
+唯一的；不同胺状态与 EGDE 环氧开环后的 branch state 也不同。因此 A31 若忠实对应原实验，必须
+先从正文/SI 确认 PEI 类型、分子量和支化/胺比例，再生成明确的预交联分子图。直接指定全线型 PEI
+可以形成一个简化 benchmark，但必须标记为 idealized linear-PEI model，不能声称复现该文献树脂。
+这也说明 A31 比 A03 更偏向 CrossParGen 的“预先生成明确支化主链 + 多反应态”扩展，不是当前
+规则线型 CRU product-state 模式下最简单的下一案例。
