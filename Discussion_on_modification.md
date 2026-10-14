@@ -17785,3 +17785,19 @@ DOI `10.1016/j.polymer.2021.123704`。同时，
 `1-s2.0-S003238612100327X-mmc1.docx` 已确认是 B16 的 Supporting Information，包含 SBR
 三硫键交联方法。五份主文均与目标体系一致，可以进入逐项 chemistry contract 证据提取；当前下载集合中仅
 B16 明确附有独立 SI 文件。
+
+进一步阅读五份原文后，确认它们对 T2 runner 设计有实质帮助，但不能机械地生成五份同构脚本。A01 正文支持
+PS 芳环与对二氯甲基苯的 Friedel-Crafts 反应、每个完整桥释放两分子 HCl，并以 276 nm 证据支持三个
+对位二取代芳环组成的理想桥，因此可以建立明确标注为 para-site model 的离散交联剂 contract。A13 正文
+明确说明 PAA 羧酸氧亲核进攻 BDDE 环氧、形成酯键和新羟基，并给出部分 NaOH 中和；这足以定义反应
+局部态，但 runner 必须明确选择未中和模型或显式的混合 PAA/PAANa 序列，不能把实验中和比例静默省略。
+A19 正文确认 cellulose AGU 的 C2/C6/C3 羟基均可参与，产物为环氧开环后的 C-O-C 醚桥；论文没有
+给出唯一位点分布，因此首个 runner 最多只能采用明确标注的 C6-only controlled surrogate，不能声称复现
+实验位点总体。A47 原文纠正了旧 landscape 描述：论文实际模拟的是 silanol-terminated PDMS，而非
+vinyl-PDMS；Si-H linker 与 Si-OH chain end 生成 Si-O-Si 并释放 H2，且使用 hybrid/united-atom
+专用 Si/O 力场。它不能安全映射到当前 LigParGen/RESP runner，在专用 Si/O backend 通过前必须保持
+blocked。B16 主文和 SI 则给出 100-mer 随机 SBR 的摩尔组成（styrene 13.8%、1,2-butadiene
+22.5%、cis-1,4-butadiene 10.0%、trans-1,4-butadiene 53.7%），并明确在不同链的双键碳之间加入
+S3 桥、删除两个 C-H 氢、4 Å 接触阈值；这足以定义 S3-only prototype，但仍需验证当前后端对随机
+多-CU 序列和 C-S-S-S-C 参数的完整覆盖。结论是 A01 可直接进入 chemistry-contract runner，A13
+需要先选定电离模型，A19 只能先做 C6 surrogate，A47 暂停，B16 可做受控 S3 prototype。
