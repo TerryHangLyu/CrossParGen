@@ -17980,3 +17980,13 @@ T2 runner 和共享 submitter：十个文件均存在、具有执行权限，且
 10 nm dry2d 构建的完整链路。科学表述边界保持不变：A01/A13 是当前可接受合同，A19 是经过
 beta-cellobiose 手性核验的中性 C6-only surrogate，B16 是反应图一致但供氢来源未解析的 S3
 direct-addition sensitivity surrogate，不能称为唯一硫化机理。
+
+用户根据 B16 示意图指出交联 SBR 中明显存在苯环，而单独展示的 branch SMILES 没有苯环。重新核对
+完整输入后确认苯环并未丢失：十-CU motif 的第 0 个 CU 是 styrene
+`[*:1]C(c1ccccc1)C[*:2]`，motif 重复十次后每条 100-CU 链含 10 个 styrene CU。单独的 branch
+`[*:1]CC([*:3])CC[*:2]` 只表示被 S3 进攻并饱和的 trans-1,4-butadiene 局部反应态；图中的苯环属于
+同一 SBR 链上的邻近 styrene 单元，并不是 S3 linker 的组成，也不是硫键实际连接的 branch residue。
+若把苯环强行写入该 branch，会错误地把相邻两个 CU 合并成一个反应残基。文档据此补充图示到多-CU
+输入的映射，测试新增硬断言：展开的 100-CU 链必须恰有 10 个含 `c1ccccc1` 的 styrene CU，且这些
+styrene CU 均不得标为 branch-eligible；交联候选仍只来自 60 个 trans-1,4 CU。这里真正的近似是
+周期组成 10/20/10/60 与原文随机组成 13.8/22.5/10.0/53.7 不完全相同，而不是缺少苯环。

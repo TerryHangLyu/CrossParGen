@@ -117,6 +117,13 @@ trans-1,4 / 1,2 / trans-1,4 / trans-1,4 / trans-1,4
 Its composition is 10/20/10/60 mol%, close to but not identical to the source
 13.8/22.5/10.0/53.7 mol%. Only trans-1,4 sites react in this controlled state:
 
+The benzene rings drawn in the source schematic are the phenyl substituents of
+the styrene CUs, encoded by the first motif entry
+`[*:1]C(c1ccccc1)C[*:2]`. They remain in the full chain but are deliberately
+absent from the branch-state SMILES below because sulfur attaches to a
+trans-1,4-butadiene CU, not to the styrene phenyl ring. Repeating the motif ten
+times gives ten styrene CUs in each 100-CU chain.
+
 ```text
 trans direct-addition branch CU = [*:1]CC([*:3])CC[*:2]
 S3 bridge = [*:1]SSS[*:2]

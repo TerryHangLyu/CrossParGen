@@ -305,6 +305,10 @@ def test_b16_periodic_sbr_s3_figure_addition_contract(tmp_path: Path) -> None:
     assert normalized["crosslinker"]["normalized"] == "[*:1]SSS[*:2]"
     sequence = normalized["architecture"]["expanded_sequence"]
     assert len(sequence) == 100
+    styrene_rows = [row for row in sequence if row["cu_library_index"] == 0]
+    assert len(styrene_rows) == 10
+    assert all(not row["branch_eligible"] for row in styrene_rows)
+    assert "c1ccccc1" in normalized["ordered_CU"][0]["normalized"]
     assert sum(row["branch_eligible"] for row in sequence) == 60
     target = _target(package)
     assert target["eligible_sites_total"] == 600
