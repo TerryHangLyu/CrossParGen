@@ -17316,3 +17316,12 @@ CPU 约 103%，运行文件仍持续更新；日志中没有 CrossParGen traceba
 LAMMPS error、Lost atoms 或 `Killed`。因此本轮不应修改 runner、删除 run-dir 或重新提交任务；
 需要让当前任务继续运行，并在后续状态检查中使用宿主 PID namespace，不能再用沙盒 `ps` 判断
 用户自行提交的 nohup 任务。
+
+用户随后询问 A03 制膜是否已经完成。09:50 宿主机复核显示尚未完成：runner PID 1971600 和
+CrossParGen PID 1971679 仍在运行，`dry2d_completion_audit.json`、正式退火终态和最终候选产物
+尚未生成。未交联膜 first-dry 11 ns 已完成到 11000 ps，pre-crosslink cleanup 已通过，selector
+已选满 120 对，流程现位于 post-crosslink 几何修复。当前 8 个 `geometry_untangle.py detect`
+worker 各占约一个 CPU 核，工作区文件和 console log 持续更新，因此任务正在正常推进而非停滞。
+这一阶段已把最初 1399 个 bond fail 逐步修复到 0，并把 piercing 从 3 降到 0；当前正在执行
+该轮完整 fresh QC。只有后续原力场 EM、正式交联膜退火及 completion audit 全部通过后，才能
+报告制膜完成。
