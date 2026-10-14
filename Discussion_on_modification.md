@@ -17585,3 +17585,16 @@ hydroxymethyl-functionalized CU，但正式脚本保留完整 150-CU 序列，�
 链摩尔质量估算约 2850.8 g/mol，只比文献平均 2800.69 g/mol 高约 1.8%。另一选择是保留 50-CU
 有限链并明确称其为 nonperiodic sequence surrogate，而不能称为规则 CRU repeat。脚本在该科学
 合同取舍确认前不应启动正式 QM。
+
+用户怀疑当前 CrossParGen 无法真正构造 `ordinary^8--OH--ordinary^15--OH...` 这类非周期有限
+序列。沿实际代码路径复核后需要作如下区分：legacy single-CRU 模式只能把同一个 CRU 整数次
+重复，确实不能表达该序列；但当前 ordered-multiblock 模式会在
+`polymer_architecture.expanded_sequence` 中逐 CU 展开每个 block，并由
+`materialize_uncrosslinked_chain_source()` 转成完整的 `residue_sequence_override` 传给 PolyConf，
+所以代码架构能够按指定顺序构建该有限链。LigParGen-full 的 capability matrix 也把
+ordered-multiblock 标为 regression-validated。不过，A44 的当前测试只验证了 chemical-input
+contract、序列展开和通用代码路径，尚未实际完成该体系的 QM、PolyConf、pdb2gmx 和 dry2d
+端到端运行，因而不能把“代码支持”表述成“A44 实跑已证明”。此外，即便软件能够构造该序列，
+它仍然不是一个严格重复的 CRU。若采用建议的 51-CU 周期模型，最清楚的输入应是一个包含
+`ordinary^8--OH-CU--ordinary^8` 的 17-CU `--CRU0`，再由 `--CRU-repeat 3` 重复，而不是继续把
+普通段和 OH 单元伪装成七种 CRU。
