@@ -17343,3 +17343,8 @@ A31 PEI + ethylene glycol diglycidyl ether。此前对话依次讨论了前四�
 可以形成一个简化 benchmark，但必须标记为 idealized linear-PEI model，不能声称复现该文献树脂。
 这也说明 A31 比 A03 更偏向 CrossParGen 的“预先生成明确支化主链 + 多反应态”扩展，不是当前
 规则线型 CRU product-state 模式下最简单的下一案例。
+
+用户要求自行查阅 A31 原文。A31 对应论文为 *Adsorptive recovery of Au(III) from aqueous
+solution using crosslinked polyethyleneimine resins*，Chemosphere (2020)，DOI
+`10.1016/j.chemosphere.2019.125122`。后续应优先从正文实验部分或 SI 核实 PEI 是线型还是支化、
+分子量、支化/一级二级三级胺比例，以及 EGDE 交联反应的具体结构证据。
