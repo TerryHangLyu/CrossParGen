@@ -1054,3 +1054,13 @@ package, then run `crosspargen bulk3d-build`. This mode uses xyz periodicity,
 no walls, isotropic relaxation, and independent spatial plus topological
 crosslink-uniformity gates. See [docs/BULK3D_WORKFLOW.md](docs/BULK3D_WORKFLOW.md)
 for the complete contract and command.
+
+## Primary-source chemistry benchmarks
+
+Evidence-scoped force-field plus 10 nm dry2d runners are available for the
+A01 PS/DCMB para-site model, A13 neutral-PAA/BDDE model, A19 cellulose-C6/BDDE
+surrogate, and B16 periodic-SBR/S3 prototype. Each has a no-argument nohup
+submitter under `scripts/benchmarks/`. A47 PDMS remains blocked pending an
+audited dedicated Si/O force-field backend. See
+[docs/benchmarks/t2_primary_source_models.md](docs/benchmarks/t2_primary_source_models.md)
+for the chemistry contracts, limitations, and commands.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Shared lifecycle helpers for Tier-1 force-field workers. Source this file
+# Shared lifecycle helpers for evidence-scoped force-field workers. Source this file
 # after defining WORK_ROOT and a stable worker name.
 
 benchmark_write_status() {

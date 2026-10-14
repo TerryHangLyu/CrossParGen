@@ -17801,3 +17801,26 @@ blocked。B16 主文和 SI 则给出 100-mer 随机 SBR 的摩尔组成（styren
 S3 桥、删除两个 C-H 氢、4 Å 接触阈值；这足以定义 S3-only prototype，但仍需验证当前后端对随机
 多-CU 序列和 C-S-S-S-C 参数的完整覆盖。结论是 A01 可直接进入 chemistry-contract runner，A13
 需要先选定电离模型，A19 只能先做 C6 surrogate，A47 暂停，B16 可做受控 S3 prototype。
+
+随后实现了四套可证据化 T2 runner，并保持 A47 阻塞。为避免复制四套生命周期代码，新增共享的
+`run_t2_primary_source_forcefield_and_dry2d.sh` 和 `submit_t2_primary_source_nohup.sh`，外加 A01、
+A13、A19、B16 各自无参数的 run/submit 入口。A01 使用 para-site PS/DCMB 桥，10 条 DP150 链和
+120 个桥；A13 明确选择论文包含的 0%-neutralized PAA 状态，以 beta-hydroxy ester 表示 BDDE
+双端开环，并使用 10 条 DP150 链和 15 个桥，使每链恰有三个端点，同时注明相对 0.4 wt% 实验配方的
+有限网络富集；A19 使用保持 beta-(1->4)-D-glucopyranose 立体化学的 DP180 cellulose，并将首版
+严格限定为 C6-only BDDE surrogate，使用 `H`/`O[*]` 恢复两端正确羟基；B16 使用十 CU 周期 motif
+近似原文随机 SBR 组成，只允许 trans-1,4 位点接 S3，使用 10 条 100-mer 和 15 个桥。所有 runner
+先完成 LigParGen-full/RESP package、`package-validate`，再进入完整 10 nm dry2d，任何参数或硬门槛
+缺失均 fail closed。A47 没有生成 runner，因为正文确认其 silanol-PDMS/Si-H 反应及 hybrid/UA
+Si/O 力场与当前 LigParGen/RESP backend 不同。
+
+新增 `docs/benchmarks/t2_primary_source_models.md` 逐文献说明反应、SMILES、简化范围和 nohup 命令，
+并新增 `tests/test_t2_primary_source_benchmarks.py` 直接验证四套 `copolymer-input` 合同、端口映射、物理
+端基、规模、候选位点和脚本语法。单文件测试为 15 passed；连同聚合物架构及 A03/A10/A31/A32/A44
+合同回归为 48 passed；`compileall` 和 `git diff --check` 通过。当前环境没有 `shellcheck`，故未执行
+该可选检查。测试没有启动 RESP、正式制膜或其他生产计算。
+
+用户确认先实现证据充分且当前后端能够表达的体系，并要求完成后逐篇解释文献体系与建模映射。因此本轮
+交付以 A01、A13、A19、B16 四套可执行合同为限；A47 不以未经验证的通用有机力场近似替代文献专用
+Si/O 力场。最终说明应明确区分文献事实、有限盒构建选择和人为 surrogate，避免把可运行脚本表述成
+对实验组成或反应分布的逐项复现。
