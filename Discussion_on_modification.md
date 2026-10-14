@@ -17708,3 +17708,13 @@ architecture provenance。bash 只是采用了新公开语法。局部文本语�
 `crosspargen copolymer-input` 化学输入工作流；实现按职责跨越 `cli.py` 的参数注册/动态 alias、
 `cli_architecture.py` 的多 CRU 局部索引归一化，以及 `copolymer_input.py` 的 canonical chemistry
 contract、branch eligibility 与 provenance 发布。A44 bash 的变化只是调用该新接口。
+
+用户确认待计算资源可用后再运行 A44 脚本，并询问 T1 之后的 T2 benchmark。依据最终证据分层
+综合报告和机器可读优先级清单，T2（mechanism, backbone, and element expansion）共五项：A01
+PS + p-bis(chloromethyl)benzene，用于 Friedel-Crafts 芳环位点异构与 HCl 原子平衡；A13 PAA +
+1,4-butanediol diglycidyl ether，用于部分中和、Na+ 和 carboxyl/epoxide 多产物态；A19 cellulose
++ BDDE，用于 C2/C3/C6 多羟基位点、糖环立体化学和 carbohydrate 参数；A47 vinyl-PDMS +
+tetrakis(dimethylsiloxy)silane，用于 hydrosilylation 及 Si/O 力场后端；B16 SBR + sulfur bridge，
+用于 direct-cure 和固定硫桥模型，首版限定明确的 S3 bridge。这里“T1 都处理了”表示五个 T1
+案例的化学简化方案、输入 contract 或 runner 已经得到处理；尚未实际完成的计算仍需在资源可用时
+运行和验收，不能把脚本存在等同于 production validation。
