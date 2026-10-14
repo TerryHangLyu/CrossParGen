@@ -17325,3 +17325,11 @@ worker 各占约一个 CPU 核，工作区文件和 console log 持续更新，�
 这一阶段已把最初 1399 个 bond fail 逐步修复到 0，并把 piercing 从 3 降到 0；当前正在执行
 该轮完整 fresh QC。只有后续原力场 EM、正式交联膜退火及 completion audit 全部通过后，才能
 报告制膜完成。
+
+用户转回后续 literature benchmark，并询问 Tier 1 是否只有四个。依据
+`docs/xpoly_evidence_tiered_final_synthesis_20261013.md` 和
+`docs/xpoly_benchmark_priority_20261013.json`，正式 Tier 1 共五个：A03 P4VP +
+1,4-dibromobutane、A44 HTPB + IPDI、A10 PVA + HDI、A32 PBI + dibromoxylene，以及
+A31 PEI + ethylene glycol diglycidyl ether。此前对话依次讨论了前四个，所以产生“四个”的印象；
+尚未展开的 Tier 1 是 A31。Tier 1 的原计划是先形成五份 atom-mapped chemistry dossier，再从中
+选择证据和实现条件最完整的 2--3 套做端到端实现，并非要求五套同时进入生产模拟。
