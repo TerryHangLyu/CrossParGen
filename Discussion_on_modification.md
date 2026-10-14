@@ -17773,3 +17773,15 @@ elastomers via fully atomistic molecular dynamics simulation*。这些题名用�
 `https://doi.org/10.1016/j.reactfunctpolym.2019.05.012`、A19
 `https://doi.org/10.3390/gels10080523`、A47 `https://doi.org/10.1021/ma035760j`、B16
 `https://doi.org/10.1016/j.polymer.2021.123704`。
+
+用户下载 T2 原文后完成了本地文件核验。A01 的 `Journal of Polymer Science  Polymer Chemistry
+Edition - July 1973 - Grassie - Friedel‐Crafts crosslinking of polystyrene.pdf` 为 22 页正式主文，
+正文可检出 DOI `10.1002/pol.1973.170110706`；A13 的
+`1-s2.0-S1381514819301208-main.pdf` 为 12 页正式主文，可检出 DOI
+`10.1016/j.reactfunctpolym.2019.05.012`；A19 的 `gels-10-00523-v2.pdf` 为 24 页开放获取
+正式主文，可检出 DOI `10.3390/gels10080523`；A47 的 `ma035760j.pdf` 为 8 页正式主文，可检出
+DOI `10.1021/ma035760j`；B16 的 `1-s2.0-S003238612100327X-main.pdf` 为 10 页正式主文，可检出
+DOI `10.1016/j.polymer.2021.123704`。同时，
+`1-s2.0-S003238612100327X-mmc1.docx` 已确认是 B16 的 Supporting Information，包含 SBR
+三硫键交联方法。五份主文均与目标体系一致，可以进入逐项 chemistry contract 证据提取；当前下载集合中仅
+B16 明确附有独立 SI 文件。
