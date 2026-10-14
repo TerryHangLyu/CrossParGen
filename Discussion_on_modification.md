@@ -17431,3 +17431,8 @@ normalized audit 将 branch 端口 1/2/3 分别识别为 previous CU、next CU�
 CU 槽位，即 50 个 `S-S-B`，实际含 200 个 N/ethyleneimine equivalents。若目标是严格 150 个
 ethyleneimine units，应使用 37 个 `S-S-B` 加末端两个 S，即 113 个 CrossParGen CU 槽位、150
 个 N；可用 indexed CRU block 表达，不能把两种 DP 定义混称为 150。
+
+用户将 A31 反应支化 residue 最终修正为
+`[*:1]N(CCN[*:3])CC[*:2]`。该理解正确：1/2 号端口延续 PEI 骨架，3 号端口直接邻接侧枝
+一级胺 N，并在装配时连接 EGDE 开环产物 crosslinker 的末端 CH2；端口自身不代表任何原子。
+它与 `[*:1]CC(O)COCCOCC(O)C[*:2]` 配对后得到完整中性 beta-羟基胺桥。
