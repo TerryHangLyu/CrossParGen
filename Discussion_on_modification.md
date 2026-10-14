@@ -17363,3 +17363,25 @@ solution using crosslinked polyethyleneimine resins*，Chemosphere (2020)，DOI
 支化 PEI surrogate，再分别定义不同胺态的反应 residue。不要使用没有可追溯分子图的“平均支化
 CRU”，也不要把任意商业 bPEI 的经验比例归到 A31 原文。当前最稳妥的下一步是先形成 A31-L 的
 atom-mapped chemistry dossier；端基、环氧进攻位点和交联度必须作为显式模型约定并单独审计。
+
+用户随后提供了 A31 正文 PDF 与 SI DOCX。正文 Fig. 3 明确把 PEI 画成含一级胺末端、二级胺
+链段和三级胺支化点的支化分子，因此 `polymer_architecture` 可从完全 `not_resolved` 修正为
+`branched_PEI_qualitatively_resolved`；但正文和 SI 仍未给出 PEI 分子量、牌号、支化序列或原料
+胺比例，不能生成唯一实验分子图。正文配方为 2.5 g EGDE、3 g PEI、15 mL 水、0.1 g Span-80
+和 30 g 甲苯，文字方法写 45 摄氏度 4 h，而 Fig. 3 写 40 摄氏度 2 h，原文本身存在条件不一致。
+按 PEI 理想重复单元和纯 EGDE 粗算，名义 EGDE/N 约 0.177、epoxide/N 约 0.355，但 PEI 原料
+纯度/溶液浓度未给出，因此只能作为 feed estimate，不能当作精确交联度。
+
+正文 XPS 将产物 CPEIR 的 N1s 拟合为一级胺 29.57%、二级胺 45.86%、三级胺 24.57%；SI
+Table S1 同样明确三类胺并存。Fig. 3 还明确给出 EGDE 环氧开环后形成 N--C 键和 beta-OH 的
+双端桥，且 FTIR 中 911 cm^-1 环氧峰消失。上述证据足以支持支化 PEI + 双环氧开环这一反应
+类别，但 XPS 是交联后表面组成，不能直接反演交联前支化序列或各类胺反应率。
+
+因此将简化建议进一步细化：首选文章导向的 `A31-C` 规则梳状 surrogate，在一条可序列化的
+PEI 骨架上每三个骨架 N 设置一个三级胺支化点，并挂一条 `-CH2-CH2-NH2` 侧枝；每个超重复
+片段由一个一级、两个二级和一个三级 N 构成，给出确定的 1:2:1 架构比例。这个比例是模型合同，
+不是对产物 XPS 的拟合。第一版只允许一级胺各发生一次 EGDE 开环，以避免同时引入一级胺二次
+烷基化和一级/二级胺竞争；第二版再增加二级胺到三级 beta-羟基胺的 reaction state。原先的
+`A31-L` 全线型 PEI 应降为最小 epoxide-opening 算法对照，不能作为文章代表模型。两种模型均需
+明确端基、较少取代环氧碳进攻规则、未反应/悬挂 EGDE 策略、干态中性质子化基准和独立的酸性
+吸附质子化状态。
