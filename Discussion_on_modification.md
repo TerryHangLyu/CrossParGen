@@ -17436,3 +17436,12 @@ ethyleneimine units，应使用 37 个 `S-S-B` 加末端两个 S，即 113 个 C
 `[*:1]N(CCN[*:3])CC[*:2]`。该理解正确：1/2 号端口延续 PEI 骨架，3 号端口直接邻接侧枝
 一级胺 N，并在装配时连接 EGDE 开环产物 crosslinker 的末端 CH2；端口自身不代表任何原子。
 它与 `[*:1]CC(O)COCCOCC(O)C[*:2]` 配对后得到完整中性 beta-羟基胺桥。
+
+用户说明 PEI 聚合度无需严格等于 150，优先保持完整 `S-S-B` CRU。采用这一口径时，一个完整
+`S-S-B` 含三个 CrossParGen CU 槽位，但化学上含四个 ethyleneimine-derived N/unit：两个 S
+各一个 N，B 含一个骨架三级胺和一个侧枝一级胺。接近 DP 150 可选 38 个完整 `S-S-B`，即
+`--cus-per-chain 114`，有效 ethyleneimine/N DP 为 152，每条链有 38 个一级胺交联位点；37 个
+完整 CRU 则为 111 个槽位、DP 148。两者与 150 等距，后续默认选 38/152 以保持完整 CRU 且不
+低于目标。10 条链共有 380 个一级胺位点，在每个位点最多反应一次的合同下理论最多形成 190 条
+完整 EGDE 桥，因此 120 条交联剂可行。审计中必须同时记录 `crosspargen_cus_per_chain=114` 和
+`effective_ethyleneimine_units_per_chain=152`，避免再次混淆两种 DP 口径。
