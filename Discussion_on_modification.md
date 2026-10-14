@@ -18041,3 +18041,21 @@ DP150 链的装箱、未交联膜 11 ns 退火、pre-crosslink cleanup 和 120 �
 `BR/CL/NA` 而抛出 `ValueError`。因此这是 CrossParGen 对“零对离子/none species”分支处理不完整，
 不是 RESP、力场、装箱、GROMACS、selector 或 A10 化学合同失败。已有昂贵结果保留在原 run-dir，修复
 后应通过自动续跑复用，不应重做力场和已完成的 11 ns。
+
+用户指出历史上 0 对离子可以正常处理，询问为何近期修改反而引入问题。Git 历史确认这确实是对离子
+通用化的组合回归。旧流程在中性体系中并没有真正的 `NONE` 生命周期：它仍调用默认 chloride helper，
+只是传入 `count=0`；由于 species 仍是合法的 `CL`，插入循环自然放置零个离子而通过。Br- 支持提交
+`d1588597c23f2cce47c4e090b7f5da37cdb08fbd` 为了让 A03 使用正确离子，首次把
+`target.counterion_species` 从编排层传到底层；Na+ 支持提交
+`54f70939cfca02acb3ed2da20bba14f289e8229d` 又把中性体系的 species 语义明确解析为 `NONE`。
+这两项各自合理，但底层 `add_chloride_counterions()` 仍在检查 `count==0` 之前调用只接受
+`CL/BR/NA` 的 `normalize_counterion_species()`，而编排层也没有为 `count=0/species=NONE` 建立 no-op
+成功分支，最终形成当前异常。
+
+测试缺口也已确认：已有测试覆盖 Br-/Na+ 的实际插入和复用，A10/A31/A32/A44 合同测试会断言
+`expected_counterions==0`，resume/repair 测试也含零计数元数据，但没有让一个中性交联体系真实穿过
+完整 dry2d counterion execution stage。因此 A03 的带电端到端成功不能覆盖该分支。正确修复应在
+编排边界验证 `product_charge=0`、`expected_counterions=0`、`species=NONE` 三者一致后，发布输入
+GRO/TOP 原样透传且带哈希的 no-op accepted audit；不调用离子参数安装、坐标插入或 species normalizer，
+后续 cleanup 的 excluded resnames 也应为空。若 count/species/charge 组合不一致则 fail closed。修复还
+必须增加真实 neutral counterion stage 回归，同时保持 CL/BR/NA 路径不变。
