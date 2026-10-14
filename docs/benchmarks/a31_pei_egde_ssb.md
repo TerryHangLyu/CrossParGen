@@ -22,6 +22,23 @@ reaction-state benchmark. Ten chains provide 380 eligible endpoints; 120 EGDE
 bridges consume 240 of them. The dry reference state is neutral and needs no
 counterions.
 
+This distinction is itself part of the benchmark contract. One chemical CRU is
+the ordered composite `S-S-B`, whereas CrossParGen represents it with three CU
+slots. Moreover, that composite contains four ethyleneimine-derived N units
+because `B` contains both a backbone tertiary N and a pendant primary N. Thus,
+per chain:
+
+```text
+38 chemical S-S-B CRUs
+= 114 CrossParGen CUs
+= 152 ethyleneimine-derived N units
+```
+
+A valid implementation must preserve all three counts independently. It must
+not interpret `cus_per_chain=114` as either 114 chemical `S-S-B` repeats or an
+ethyleneimine DP of 114. A31 therefore provides an explicit regression case in
+which the chemical CRU is not identical to the builder's CU.
+
 ## Nohup workflow
 
 From the CrossParGen repository root, submit the sequential force-field and

@@ -17454,3 +17454,11 @@ ethyleneimine units，应使用 37 个 `S-S-B` 加末端两个 S，即 113 个 C
 nohup、PID、日志和重复提交保护。运行 provenance 同时写入 38 个完整 S-S-B、114 个 CrossParGen
 CU 和 152 个有效 ethyleneimine-derived units，避免模型尺度口径混淆。该体系仍明确标记为文献导向
 的确定性 surrogate，而不是对原论文商业支化 PEI 唯一分子图的复原。
+
+用户指出 A31 还是一个很有价值的 `CRU != CU` 案例。这里的化学 CRU 是有序复合重复
+`S-S-B`，而 CrossParGen 为了表达不同 residue/reaction state，把它展开成三个 CU 槽位；同时一个
+`S-S-B` 又含四个 ethyleneimine-derived N units，因为 B 同时含骨架三级 N 和侧枝一级 N。因此
+每条链的三个独立计数是 38 个化学 CRU、114 个 CrossParGen CU 和 152 个 EI-derived units。
+这不应仅作为命名说明，而应成为 benchmark 的正式验收合同：序列展开、branch-site 计数、DP
+报告、交联计量和 provenance 都必须保留三种口径，任何模块都不得把 `cus_per_chain=114` 解释成
+114 个 S-S-B 或 EI DP=114。A31 因而同时覆盖多胺环氧开环和复合 CRU/CU 映射能力。
