@@ -17462,3 +17462,13 @@ CU 和 152 个有效 ethyleneimine-derived units，避免模型尺度口径混�
 这不应仅作为命名说明，而应成为 benchmark 的正式验收合同：序列展开、branch-site 计数、DP
 报告、交联计量和 provenance 都必须保留三种口径，任何模块都不得把 `cus_per_chain=114` 解释成
 114 个 S-S-B 或 EI DP=114。A31 因而同时覆盖多胺环氧开环和复合 CRU/CU 映射能力。
+
+用户询问 Tier 1 中还有哪些体系没有 nohup bash 脚本。按“至少有一个 nohup 提交器”统计，五项
+Tier 1 中 A03、A10、A32、A31 已有，只有 A44 HTPB + IPDI 完全没有；A44 尚未形成可执行脚本是
+刻意的，因为原文 HTPB 是不规则预聚物/混合微结构，且 IPDI 还涉及端羟基、异氰酸酯区域选择、
+可能的多官能扩链/支化状态，当前没有足够明确的单一 CrossParGen 化学合同。若按 A31 新建立的
+“一次 nohup 顺序完成 `.cpgpkg` + 10 nm dry2d”标准统计，则只有 A31 有直接完整 pipeline；A03
+有完整串联但绑定于等待七个 chain-scaled 膜任务完成的 deferred runner，普通 submitter 本身只做
+力场；A10 和 A32 也都只有力场 worker/submitter，没有 10 nm dry2d worker 与完整串联 submitter。
+因此下一步若继续补齐，不应笼统地说“只差 A44”：可直接补齐的是 A03 的直接 pipeline、A10 和
+A32 的 dry2d pipeline；A44 则必须先解决预聚物简化合同，不能仅复制脚本框架。
