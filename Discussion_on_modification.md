@@ -17718,3 +17718,23 @@ tetrakis(dimethylsiloxy)silane，用于 hydrosilylation 及 Si/O 力场后端；
 用于 direct-cure 和固定硫桥模型，首版限定明确的 S3 bridge。这里“T1 都处理了”表示五个 T1
 案例的化学简化方案、输入 contract 或 runner 已经得到处理；尚未实际完成的计算仍需在资源可用时
 运行和验收，不能把脚本存在等同于 production validation。
+
+用户指出 BOSS 5.1 应当已经包含 Si/O 力场，要求核查。对本机授权安装
+`/home/terry/Desktop/Software/boss` 的数据库和真实 direct-BOSS 执行结果核实后，确认该判断在
+数据库层面成立：`oplsaa.par` 含 tetraalkylsilane、Si-H、silanol、silyl ether、disilane 等
+Si/OS/H/CT 类型；`oplsaa.sb` 含 Si-CT、Si-H、Si-OH、Si-OS 键以及 Si-OS-Si、OS-Si-OS、
+H-Si-OS 等角参数；数据库也含 Si/O/Si-H 相关 torsion，不过多条 siloxane torsion 被原库明确标为
+`tentative`。因此原先把 A47 简写成“需要新的 Si/O force-field backend”过于宽泛，更准确的表述是
+“需要扩展并验证现有 BOSS-direct 的 organosilicon 环境 typing、来源追溯和科学适用域”。
+
+使用封端 PDMS trimer、vinyl-siloxane、tetrakis(dimethylsiloxy)silane 和 hydrosilylation product
+四个代表模型进行了沙盒外真实 BOSS 5.1 probe。PDMS trimer 的 bond/angle/proper/pair coverage 全部
+闭合，但 `typeQLJ` 给 Si 输出了 `sigma=0, epsilon=0`，而数据库环境特异 Si 类型有非零 LJ；当前
+backend 仍把该结果判为 production-ready，暴露出必须修复的 fail-closed 缺口。vinyl-siloxane 因
+CrossParGen 尚无三配位 `CM` 的已审计 improper family 被拒绝。四官能 Si-H linker 中，`typeQLJ`
+把直接连 Si 的 H 错分为 `HC`，从而令 BOSS 报 HC-Si bond 和 OS/CT-Si-HC angle 估算；数据库实际
+存在 H-Si bond/angle 条目。氢硅加成产物中 BOSS 用 type 238 的 `CT-CT-SY-OY` synonym 处理
+`CT-CT-Si-OS`，但当前严格 source tracer 尚不能证明该 synonym，因而正确地拒绝。综合判断：BOSS
+5.1 提供了可用的 Si/O 参数基础，A47 不需要从零另造通用后端；仍必须实现 Si 环境特异 typing、
+Si-H hydrogen 修正、CM improper/synonym provenance、非零 Si LJ 门槛，并针对所有未反应/反应态
+做 RESP、coverage、GROMACS 能量和凝聚态性质验证，不能把“库中有记录”等同于 A47 已经可生产。
