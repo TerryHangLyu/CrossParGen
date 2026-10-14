@@ -17642,3 +17642,13 @@ functionality 3”，避免把反应位点数、CU 类型数、block 数和 CRU 
 OH-CU 各只有一个 constitutional unit，并把普通 PBD 分成四个 stretches，因此全链按连续组成
 实际可数为七个 blocks，而不是三个具有有限长度的传统 copolymer blocks。推荐图示时把三个
 OH-CU 标成三个功能化插入点；推荐文字为“three embedded hydroxymethyl-functionalized CUs”。
+
+用户提出可否用四个输入组表达为 `--CRU0 ordinary^8 OH-CU --CRU1 ordinary^15 OH-CU
+--CRU2 ordinary^16 OH-CU --CRU3 ordinary^8`。这一写法在概念分段上正确，但不是当前 CLI 的
+直接语法：每个 `--CRU<n>` 后只能给出逐项真实 CU SMILES，不能把 `ordinary^8` 当作带乘数的
+token；`--CRU-repeat` 重复的是整个 CRU group，而不是 group 内某一个 CU。若采用四组写法，
+必须把 ordinary SMILES 在各组内分别显式列出 8、15、16、8 次，再用
+`--CRU-repeat 1 1 1 1`，这会产生大量重复 CU library slots，不够简洁。当前更合适的 run-length
+编码仍是七组单-CU blocks：normal/OH/normal/OH/normal/OH/normal，配
+`--CRU-repeat 8 1 15 1 16 1 8`。它与用户提出的四段概念完全等价，但能直接由现有 CLI 解析并
+避免逐项重复 SMILES。
