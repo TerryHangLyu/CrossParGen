@@ -17841,3 +17841,28 @@ BOSS record 407 数值、LigParGen-full force-field staging，以及 `NA+` 坐�
 `git diff --check` 通过。另使用本机 GROMACS 2024.5 对生成的 `LP_BOSS51_NA` 与 `ions.itp` 做最小
 真实 `grompp`，返回码为 0 且成功生成 TPR。该探针仅验证离子拓扑可被 GROMACS 预处理，没有启动
 正式 RESP、LAMMPS、退火或制膜任务。
+
+用户询问 A47 是否可以通过直接调用 BOSS 5.1 走通。重新对照本机 BOSS 5.1 数据库、既有真实
+direct-BOSS 探针、A47 原文 `10.1021/ma035760j` 和当前 CrossParGen 交联合同后，结论分为三层。
+第一，BOSS 数据库层面并不缺少通用 Si/O 基础：`oplsaa.par` 含 tetraalkylsilane、Si-H、silanol、
+silyl ether 和 disilane 等环境类型，随包 D4 siloxane 示例也给出非零 Si LJ；既有封端 PDMS trimer
+探针实现了 bond/angle/proper/pair coverage 闭合。因此可以继续把 BOSS 5.1 作为 A47 的候选参数
+起点，而不是从零开发所有 Si/O 参数。第二，当前自动 direct-BOSS 路径尚不能 production-ready 地
+走通 A47：`typeQLJ` 曾为 PDMS Si 输出零 LJ、把 Si-H 的 H 错分为 `HC`，vinyl 模型缺少已审计的
+`CM` improper，反应产物的 `CT-CT-Si-OS` synonym provenance 也未闭合；原库多条 siloxane torsion
+还明确标为 `tentative`。这些问题必须通过环境特异 typing、非零 Si LJ 门槛、Si-H 修正及完整 coverage
+和能量验证解决，不能仅因 BOSS 生成了文件就接受。
+
+第三，A47 还有独立于力场的结构表达阻塞。原文实际体系是 silanol-terminated PDMS 与
+tetrakis(dimethylsiloxy)silane 反应；一个 linker 可连接四个链端，形成 Si-O-Si 并在真实反应中释放
+H2。当前 `copolymer-input` 将 crosslinker 强制为两个端口，膜构建器及最终拓扑 QC 也要求每个 XLK
+恰有两个外部键。因此即使 BOSS 为所有片段给出参数，现有双端 `branch-linker-branch` 工作流仍不能
+忠实表达这个四官能交联剂。把四个反应臂拆成四个独立双端 linker 会复制中心分子并改变化学计量，
+不能作为原文 A47 的直接实现。
+
+还需区分模型语义：原文使用 methyl united-site、Si/O 9-6 势和按 Si-O 配位数分配的电荷；BOSS
+OPLS-AA 是另一套以 12-6 和 BOSS/RESP 电荷为基础的全原子模型。后者经验证后可以成为明确标注的
+`A47-BOSS/OPLS-AA surrogate`，但不能宣称复现论文力场。最稳妥的开发顺序是先完善 BOSS-direct
+organosilicon typing，再把 CrossParGen 的 linker contract 扩展为可审计的四端口和 0--4 逐步反应态，
+随后对 ordinary/terminal/linker/partially-reacted/fully-reacted 全部状态做覆盖、GROMACS 能量、PDMS
+链尺寸和凝聚态性质验证。在这两类扩展完成前，A47 不能只靠“直接调用 BOSS 5.1”成为现成的生产任务。
