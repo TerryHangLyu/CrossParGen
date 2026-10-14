@@ -17990,3 +17990,13 @@ direct-addition sensitivity surrogate，不能称为唯一硫化机理。
 输入的映射，测试新增硬断言：展开的 100-CU 链必须恰有 10 个含 `c1ccccc1` 的 styrene CU，且这些
 styrene CU 均不得标为 branch-eligible；交联候选仍只来自 60 个 trans-1,4 CU。这里真正的近似是
 周期组成 10/20/10/60 与原文随机组成 13.8/22.5/10.0/53.7 不完全相同，而不是缺少苯环。
+
+用户询问 T1 是否已有案例完成制膜。核查后台进程、状态文件和最终审计后确认，A03
+`P4VP + 1,4-dibromobutane` 已经完整完成，而不是仅结束进程或只完成力场参数化。
+`A03_P4VP_DBB_LIGPARGEN_RESP.cpgpkg` 的状态为 `completed`；10 nm dry2d 体系包含 10 条
+DP150 主链和 120 条交联，`a03_dry2d.status` 也为 `completed`。正式 11 ns 退火达到
+11000 ps，退火后原力场检查为 bond fail 0、angle fail 0、piercing 0，最终 Fmax 为
+497.07709 kJ mol-1 nm-1（门槛 500），空间均匀性 QC、后续能量搜索和 completion audit 均
+`accepted=true`，且 `remaining_required_gates=[]`。最终可转移结构为
+`formal_annealing/formal_post_em_xy_wrapped.gro`，对应拓扑为
+`formal_annealing/topol.top`；运行目录内的完整 topology bundle 同时携带力场和 include 依赖。
