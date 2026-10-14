@@ -17945,3 +17945,28 @@ runner 现在为每个可执行 T2 体系记录 `chemistry_contract_version`、�
 测试事实。针对性 T2 测试为 17 passed；输入/架构/LigParGen/交联态/对离子相邻回归为
 101 passed、1 skipped；全量测试为 713 passed、8 skipped。`compileall`、所有相关 shell 脚本
 语法检查和 `git diff --check` 也在提交前执行。本轮不启动 RESP、力场包生产或制膜任务。
+
+用户询问 Si/O 是否在 OPLS-AA 中普遍较难处理。重新检查本机 BOSS 5.1 数据库和近期 PDMS
+force-field benchmark 后，结论是“Si-bound O / siloxane 整体确实困难，但不能笼统说 O 元素都困难”。
+普通醇、醚、羰基氧在 OPLS-AA 中已有成熟而细分的类型；困难集中在高度极化、构象异常柔软且环境依赖
+明显的 `Si-O-Si`、`Si-OH`、`Si-H` 和交联后不同配位状态。BOSS 的 `oplsaa.par` 确实包含 2013
+更新的 Si 类型 1060--1084，包括 tetraalkylsilane、不同氢取代硅烷、silanol、silyl ether、disilane，
+并为 Si 设置非零 LJ；`oplsaa.sb` 也包含 `Si-OS` 键、`Si-OS-Si` 角等项目。因此“OPLS/BOSS 完全
+没有 Si/O”并不准确。
+
+但“数据库中存在条目”远不等于可以无审计地处理 PDMS 网络。第一，BOSS 同一参数文件将
+`H-Si-OH-HO`、`CT-Si-OS-CT`、`OS-Si-OS-Si` 和 `Si-OS-Si-CT` 等关键 torsion 明确标记为
+`tentative`，其中后两项系数甚至全零；它们直接控制 PDMS 极柔软主链的构象、链尺寸和黏弹响应。
+第二，随包 D4 octamethylcyclotetrasiloxane 示例的 CM1P 电荷约为 Si `+1.25`、siloxane O `-0.885`，
+说明电荷强烈依赖具体 Si/O 配位环境，不能把普通 ether O 或固定的 silanol/silyl-ether 电荷跨状态搬用。
+第三，不同公开的“OPLS-AA”分发并不是完全相同的一套 silicon extension；2025 年 PDMS 五力场基准甚至
+需要为其 OPLS-AA 模型补做 siloxane charge parameterization，并强调通用力场与专用 PDMS 力场的区别。
+第四，自动 atom typing 仍可能把 Si-H 的 H 识别成碳氢 `HC`、漏掉环境特异 improper/torsion，或在
+某些输出路径产生零 Si LJ；这些是工具链覆盖问题，不能由 RESP 电荷单独补救。
+
+所以 A47 的困难不是单纯“BOSS 能否识别 Si 元素”，而是 ordinary PDMS、silanol chain end、Si-H
+四官能 linker、部分反应态和最终 `Si-O-Si` 网络的 atom type、LJ、charge、bond/angle/torsion 必须在
+同一模型中全部闭合，并用 D4/线性 oligomer 构象、液体密度、链尺寸及网络性质验证。更现实的路线是把
+BOSS silicon 数据作为候选初值，再建立 CrossParGen 专用、版本化的 organosilicon backend；或者直接
+采用经 PDMS 验证的专用 AA/UA 力场。当前继续将 A47 标为 blocked 是力场质量控制，而不是因为 OPLS
+语法无法表示 Si/O。
