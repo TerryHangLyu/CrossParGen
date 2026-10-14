@@ -17413,3 +17413,21 @@ primary->secondary、secondary->tertiary、一级胺二次烷基化竞争及不�
 为 `A31-C + primary-only`，通过端到端构建后再做 `A31-R + primary/secondary` 敏感性测试。
 交联后 XPS 的 29.57/45.86/24.57 只能作为产物一级/二级/三级胺比例的外部比较目标，不能直接
 作为交联前架构输入。
+
+用户把规则梳状方案映射到 CrossParGen 输入，并提出普通序列为两个
+`[*:1]NCC[*:2]` 加一个 `[*:1]N(CCN)CC[*:2]`。这一映射方向正确：当前
+`copolymer-input --CRU` 会把三个参数解释为有序 `S-S-B` CRU，需用零基
+`--branching-index 2` 指向第三个 B。反应 branch 不能写成
+`[*:1]N(CCN[*:3]C)CC[*:2]`，因为 CrossParGen 要求每个 `[*:n]` 哑原子只有一个邻居，
+`N[*:3]C` 会让端口位于 N--C 中间且 degree=2。为了保持原子来源清楚，正确拆分为 PEI 反应态
+`--branching-residue '[*:1]N(CCN[*:3])CC[*:2]'` 和完整 EGDE 开环产物
+`--crosslinker '[*:1]CC(O)COCCOCC(O)C[*:2]'`；端口 3 连接侧枝一级胺 N，crosslinker
+端口连接 EGDE 的末端 CH2。配套使用 `--CU-charge 0 0 0`、`--crosslinker-charge 0`。
+
+已用当前 CLI 在 `/tmp/a31_contract_probe` 实际运行无力场化学合同探针，返回 `passed=True`；
+normalized audit 将 branch 端口 1/2/3 分别识别为 previous CU、next CU、crosslinker，并将 CU2
+标记为唯一 branch-eligible 位点。还必须明确 DP 口径：S 含一个 N，而 B 含三级胺骨架 N 和
+侧枝一级胺 N，共两个 ethyleneimine-derived N。故 `--cus-per-chain 150` 表示 150 个 CrossParGen
+CU 槽位，即 50 个 `S-S-B`，实际含 200 个 N/ethyleneimine equivalents。若目标是严格 150 个
+ethyleneimine units，应使用 37 个 `S-S-B` 加末端两个 S，即 113 个 CrossParGen CU 槽位、150
+个 N；可用 indexed CRU block 表达，不能把两种 DP 定义混称为 150。
