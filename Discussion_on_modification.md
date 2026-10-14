@@ -17758,3 +17758,12 @@ contract、独立 force-field runner、10 nm dry2d runner、nohup submitter、�
 A01 `10.1002/pol.1973.170110706`、A13 `10.1016/j.reactfunctpolym.2019.05.012`、A19
 `10.3390/gels10080523`、A47 `10.1021/ma035760j` 和 B16 `10.1016/j.polymer.2021.123704`
 的主文及可用 SI。
+
+随后根据本地第二轮证据审计确认了上述 DOI 的正式题名：A01 为 *Friedel-Crafts crosslinking
+of polystyrene*；A13 为 *Fabrication and characterization of nanofibrous polyacrylic acid
+superabsorbent using gas-assisted electrospinning technique*；A19 为 *Tailoring the Structure
+and Physico-Chemical Features of Cellulose-Based Hydrogels Using Multi-Epoxy Crosslinking
+Agents*；A47 为 *Atomistic Simulations of End-Linked Poly(dimethylsiloxane) Networks:
+Structure and Relaxation*；B16 为 *Quantitatively predicting the mechanical behavior of
+elastomers via fully atomistic molecular dynamics simulation*。这些题名用于帮助用户准确
+下载主文和 SI，不改变“原始证据未到位前暂停生产脚本”的规则。
