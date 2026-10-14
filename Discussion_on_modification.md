@@ -17302,3 +17302,17 @@ A03 正式 runner 同时改为 clean-run fail-closed：如果 `dry2d_10nm` 已�
 脚本内部自动删除；脚本记录 Git commit、不可变化学包 SHA256、PID、状态和时间。用户要求由
 Codex 先显式删除旧 dry2d 目录与旧 dry2d/orchestration 日志状态，再由用户自行通过 nohup 提交
 该脚本；RESP、LigParGen、生成力场和 `.cpgpkg` 均必须保留。
+
+用户提交 clean A03 dry2d runner 后要求确认运行状态。第一次检查在 Codex 文件沙盒的独立 PID
+namespace 内执行，`ps` 无法看见用户从宿主终端提交的进程，因而一度错误地把 PID 1971600 判为
+已经消失。随后发现运行文件持续更新，改用获批的宿主机进程视图复核：runner PID 1971600、
+CrossParGen PID 1971679 和 `tee` 均正常存在，状态文件中的 `state=running` 是正确状态，并非
+陈旧记录。必须以这次宿主视图核查纠正前一次沙盒内误判。
+
+任务已成功验证 `.cpgpkg`、完成 10 条链装箱、first-dry 拓扑准备和首次正式 LAMMPS cleanup；
+随后初始 QC 为 bond fail=0、angle fail=0、piercing=35。定向 push-ring 将 piercing 降至 1，
+之后进入局部 bonded/image repair 和第二次 soft 修复。宿主核查时 LAMMPS PID 1979960 正在运行，
+CPU 约 103%，运行文件仍持续更新；日志中没有 CrossParGen traceback、GROMACS fatal error、
+LAMMPS error、Lost atoms 或 `Killed`。因此本轮不应修改 runner、删除 run-dir 或重新提交任务；
+需要让当前任务继续运行，并在后续状态检查中使用宿主 PID namespace，不能再用沙盒 `ps` 判断
+用户自行提交的 nohup 任务。
