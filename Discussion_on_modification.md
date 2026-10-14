@@ -17528,3 +17528,14 @@ urethane NH hydrogen 临时设置 `sigma=1.0 A, epsilon=0.05 kcal/mol` 的排斥
 功能度，但不能称为 HTPB-IPDI 原模型。真正的 `A44-exact` 应先增加 heterogeneous molecule
 mixture、terminal-reactive sites、三臂预支化分子图、per-site reacted state，以及多种 PBD 微结构
 序列支持；在这些能力完成前不应生成声称忠实复现 A44 的生产 `.cpgpkg` 或 dry2d 任务。
+
+用户确认在上述三级方案中是否应优先采用 `A44-F3 surrogate`。结论是：若当前目标是在不先扩展
+CrossParGen 分子数据模型的前提下，完成从 chemical input、LigParGen-full/RESP、`.cpgpkg` 到
+交联网络构建的端到端验证，A44-F3 是目前最可行的方案。它应使用一种规则、可重复的 PBD 主链，
+在每条链上设置三个确定且等间隔的 primary-OH reactive sites，并由完整 IPDI 双 urethane bridge
+连接；这样每条预聚物的功能度为 3，能够与二官能 IPDI 形成真正的分支网络，而不会出现
+DHT-only 的 degree-2 链增长问题。该模型必须在名称、审计和论文表述中始终标记为
+`A44-derived F3 surrogate`：它保留 PBD backbone、OH--NCO urethane chemistry、IPDI 和网络
+功能度，却不复现原文 50:50 双/三官能分子混合、端羟基拓扑、60:20:20 微结构、分散度和精确
+OPLS-AA 参数。开始 QM 前仍需冻结三个 OH 位点的具体 CU 序列、普通/反应态 SMILES、IPDI
+stereoisomer 与两端 atom mapping，并先通过 chemical-input contract probe。
