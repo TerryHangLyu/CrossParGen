@@ -17598,3 +17598,11 @@ contract、序列展开和通用代码路径，尚未实际完成该体系的 QM
 它仍然不是一个严格重复的 CRU。若采用建议的 51-CU 周期模型，最清楚的输入应是一个包含
 `ordinary^8--OH-CU--ordinary^8` 的 17-CU `--CRU0`，再由 `--CRU-repeat 3` 重复，而不是继续把
 普通段和 OH 单元伪装成七种 CRU。
+
+用户确认，如果 CrossParGen 能按指定顺序真正构造该链，则有限序列并无妨。最终决定保留更接近
+原文平均分子量的 50-CU ordered sequence，而不为了形式上的周期性改成 51 CU。理由是原文 HTPB
+本身具有 60:20:20 trans-1,4/cis-1,4/vinyl-1,2 微结构和大于 2 的分散度，并不存在一个覆盖整条
+预聚物的严格周期 CRU；当前 surrogate 的关键合同是 47 个普通 PBD CU、3 个明确 OH-CU、约
+2796.7 g/mol、每链 F3 和可复现序列。文档与 dry2d provenance 因此显式记录
+`finite_ordered_sequence_surrogate_not_single_periodic_cru`，避免将可构造的 ordered-multiblock
+有限链误称为单一 CRU 重复。

@@ -29,6 +29,8 @@ python -m crosspargen.cli package-validate \
 
 {
   printf 'model=A44-derived F3 hydroxymethyl-functionalized trans-1,4-PBD/IPDI surrogate\n'
+  printf 'architecture_semantics=finite_ordered_sequence_surrogate_not_single_periodic_cru\n'
+  printf 'architecture_sequence=ordinary8_oh1_ordinary15_oh1_ordinary16_oh1_ordinary8\n'
   printf 'source_doi=10.1021/acs.macromol.1c00228\n'
   printf 'fidelity_notice=not the source 50:50 difunctional/trifunctional HTPB mixture\n'
   printf 'ipdi_stereochemistry=single explicit S/R representative\n'

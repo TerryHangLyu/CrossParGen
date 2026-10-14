@@ -155,6 +155,7 @@ def test_a44_scripts_encode_the_audited_surrogate() -> None:
     ):
         assert expected in dry2d
     assert "not the source 50:50 difunctional/trifunctional HTPB mixture" in dry2d
+    assert "finite_ordered_sequence_surrogate_not_single_periodic_cru" in dry2d
 
 
 def test_a44_pipeline_runs_forcefield_before_dry2d(tmp_path: Path) -> None:
