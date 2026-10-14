@@ -17970,3 +17970,13 @@ force-field benchmark 后，结论是“Si-bound O / siloxane 整体确实困难
 BOSS silicon 数据作为候选初值，再建立 CrossParGen 专用、版本化的 organosilicon backend；或者直接
 采用经 PDMS 验证的专用 AA/UA 力场。当前继续将 A47 标为 blocked 是力场质量控制，而不是因为 OPLS
 语法无法表示 Si/O。
+
+用户决定暂不处理 A47，先推进 B16 SBR、A19 cellulose+BDDE、A13 PAA+BDDE 和 A01 PS+DCMB，
+并确认 bash 脚本是否已经完成。再次逐项核查四套无参数 nohup submit wrapper、四套 run wrapper、共享
+T2 runner 和共享 submitter：十个文件均存在、具有执行权限，且全部通过 `bash -n`。A19 指向新的
+`A19_CELLULOSE_BDDE_C6_BETA14_V2_LIGPARGEN_RESP.cpgpkg`，不会复用旧 C4 手性错误包；B16 指向新的
+`B16_SBR_S3_FIGURE_ADDITION_V2_LIGPARGEN_RESP.cpgpkg`，不会复用旧的保留双键模型。A01/A13 化学
+结构未改变，可以重用通过 `package-validate` 的现有不可变包。四套 runner 都包含力场包生成、验证和
+10 nm dry2d 构建的完整链路。科学表述边界保持不变：A01/A13 是当前可接受合同，A19 是经过
+beta-cellobiose 手性核验的中性 C6-only surrogate，B16 是反应图一致但供氢来源未解析的 S3
+direct-addition sensitivity surrogate，不能称为唯一硫化机理。
