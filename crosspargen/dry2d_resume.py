@@ -792,6 +792,17 @@ def build_dry2d_resume_plan(
     expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
     expected_counterion_species = expected_counterion_species.strip().upper()
+    effective_expected_counterions = (
+        int(expected_counterions)
+        if expected_counterions is not None
+        else crosslinks * 2
+    )
+    counterion_resnames = (
+        ()
+        if effective_expected_counterions == 0
+        or expected_counterion_species == "NONE"
+        else (expected_counterion_species,)
+    )
     package_dir = package_dir.resolve()
     target_path = package_dir / "target_system.json"
     existing_target = read_json(target_path) if target_path.is_file() else {}
@@ -1021,7 +1032,7 @@ def build_dry2d_resume_plan(
             counterion_gro,
             required_clearance_nm=DRY2D_COUNTERION_PLACEMENT_MARGIN_NM,
             target_height_nm=target_box_height_nm,
-            counterion_resnames=(expected_counterion_species,),
+            counterion_resnames=counterion_resnames,
         )
         if geometry_mode != "periodic_3d_bulk" and counterion_gro.is_file()
         else {"counterion_wall_clearance_passed": geometry_mode == "periodic_3d_bulk"}
@@ -1031,11 +1042,7 @@ def build_dry2d_resume_plan(
         current_gro=counterion_gro,
         current_topology=counterion_top,
         source_topology=counterion_source_top,
-        expected_count=(
-            int(expected_counterions)
-            if expected_counterions is not None
-            else crosslinks * 2
-        ),
+        expected_count=effective_expected_counterions,
         expected_pbc_dimensions=(
             "xyz" if geometry_mode == "periodic_3d_bulk" else "xy"
         ),

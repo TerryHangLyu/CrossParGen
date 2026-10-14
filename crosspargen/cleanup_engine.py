@@ -105,6 +105,13 @@ def run_cleanup_profile(
     expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
     """Run the validated cleanup loop under a stage-specific contract."""
+
+    counterion_resnames = (
+        ()
+        if expected_counterion_count == 0
+        or expected_counterion_species.strip().upper() == "NONE"
+        else (expected_counterion_species,)
+    )
     package_dir = package_dir.resolve()
     source_gro = source_gro.resolve()
     source_topology = source_topology.resolve()
@@ -264,7 +271,7 @@ def run_cleanup_profile(
         fixed_z_stage = (
             preserve_fixed_z_gro
             if gro_contains_resname(
-                workdir / "conf.gro", (expected_counterion_species,)
+                workdir / "conf.gro", counterion_resnames
             )
             else enforce_fixed_z_gro
         )

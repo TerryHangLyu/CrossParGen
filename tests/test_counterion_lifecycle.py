@@ -14,6 +14,11 @@ from crosspargen.dry2d_integrated import (
     audit_existing_chloride_counterions,
     run_counterion_final_validation,
 )
+from crosspargen.dry2d_stage_resume import (
+    COUNTERION_INSERTION_POLICY_VERSION,
+    evaluate_counterion_resume,
+)
+from crosspargen.fixed_z_box import DRY2D_WALL_CLEARANCE_POLICY_VERSION
 
 
 def _gro_line(atom_id: int, resid: int, resname: str, atomname: str) -> str:
@@ -75,6 +80,100 @@ def _write_large_counterion_case(
     (raw_dir / "conf.gro").write_text(text, encoding="utf-8")
     topology["total_charge_e"] = float(charge)
     return package, topology, raw_dir
+
+
+def _write_neutral_case(tmp_path: Path) -> tuple[Path, dict[str, object], Path]:
+    package, topology, raw_dir = _write_case(tmp_path)
+    topology["total_charge_e"] = 0.0
+    source_topology = Path(str(topology["topology"]))
+    source_topology.write_text(
+        source_topology.read_text(encoding="utf-8").replace(
+            "1.000 12.0", "0.000 12.0"
+        ),
+        encoding="utf-8",
+    )
+    shutil.copy2(source_topology, raw_dir / "topol.top")
+    return package, topology, raw_dir
+
+
+def test_neutral_network_counterion_stage_is_an_immutable_resumable_noop(
+    tmp_path: Path,
+) -> None:
+    package, topology, raw_dir = _write_neutral_case(tmp_path)
+    before_gro = dry2d._sha256_file(raw_dir / "conf.gro")
+    before_top = dry2d._sha256_file(raw_dir / "topol.top")
+
+    result = add_chloride_counterions_with_retries(
+        package,
+        topology,
+        system="neutral",
+        count=0,
+        pbc_dimensions="xy",
+        counterion_species="NONE",
+    )
+
+    assert result["passed"] is True
+    assert result["executed"] is False
+    assert result["no_op"] is True
+    assert result["counterion"] == "NONE"
+    assert result["counterion_count"] == 0
+    assert result["placement_trials"] == 0
+    assert result["counterion_forcefield"] is None
+    assert dry2d._sha256_file(raw_dir / "conf.gro") == before_gro
+    assert dry2d._sha256_file(raw_dir / "topol.top") == before_top
+    assert not (package / "systemneutral_counterion_forcefield_audit.json").exists()
+    attempts = json.loads(
+        (package / "systemneutral_counterion_insertion_attempts.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert attempts["policy"] == "neutral_no_counterion_passthrough"
+    assert attempts["attempts"][0]["attempt"] == "not_applicable"
+
+    assessment = evaluate_counterion_resume(
+        package / "systemneutral_counterion_insertion_audit.json",
+        current_gro=raw_dir / "conf.gro",
+        current_topology=raw_dir / "topol.top",
+        source_topology=raw_dir / "topol.top",
+        expected_count=0,
+        expected_pbc_dimensions="xy",
+        expected_policy_version=COUNTERION_INSERTION_POLICY_VERSION,
+        expected_wall_policy_version=DRY2D_WALL_CLEARANCE_POLICY_VERSION,
+        required_wall_clearance_nm=0.25,
+        fresh_wall_clearance_passed=True,
+        expected_counterion_species="NONE",
+    )
+    assert assessment["status"] == "valid"
+    assert assessment["reusable"] is True
+
+
+@pytest.mark.parametrize(
+    ("charge", "count", "species", "message"),
+    [
+        (1.0, 0, "NONE", "requires a neutral source topology"),
+        (0.0, 0, "CL", "must declare counterion species NONE"),
+        (0.0, 1, "NONE", "positive counterion count cannot use NONE"),
+    ],
+)
+def test_counterion_contract_mismatches_fail_closed(
+    tmp_path: Path,
+    charge: float,
+    count: int,
+    species: str,
+    message: str,
+) -> None:
+    package, topology, _raw_dir = _write_neutral_case(tmp_path)
+    topology["total_charge_e"] = charge
+
+    with pytest.raises(ValueError, match=message):
+        add_chloride_counterions(
+            package,
+            topology,
+            system="mismatch",
+            count=count,
+            pbc_dimensions="xy",
+            counterion_species=species,
+        )
 
 
 def _gro_coords_by_resname(path: Path, resname: str) -> np.ndarray:
@@ -323,6 +422,84 @@ def test_final_validation_consumes_cleanup_terminal_topology_pair(
     assert "pbc                     = xy" in mdp_text
     assert "nwall                   = 2" in mdp_text
     assert "wall-atomtype           = W W" in mdp_text
+
+
+def test_neutral_final_validation_reuses_cleanup_em_without_an_ion_em(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package, topology, raw_dir = _write_neutral_case(tmp_path)
+    insertion = add_chloride_counterions_with_retries(
+        package,
+        topology,
+        system="neutral",
+        count=0,
+        pbc_dimensions="xy",
+        counterion_species="NONE",
+    )
+    assert insertion["passed"] is True
+
+    cleanup_dir = package / "cleanup_profiles" / "post_crosslink_product" / "workdir"
+    cleanup_dir.mkdir(parents=True)
+    cleanup_gro = cleanup_dir / "final_lbfgs.gro"
+    cleanup_top = cleanup_dir / "topol.top"
+    shutil.copy2(raw_dir / "conf.gro", cleanup_gro)
+    shutil.copy2(raw_dir / "topol.top", cleanup_top)
+    (package / "final_qc.json").write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "final_structure": str(cleanup_gro),
+                "final_topology": str(cleanup_top),
+                "bond_fail_count": 0,
+                "angle_fail_count": 0,
+                "piercing_count": 0,
+                "missing_params": 0,
+                "angle_missing_params": 0,
+                "Fmax": 12.0,
+                "Fmax_limit": 500.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    import crosspargen.pe_aromatic_cleanup as cleanup
+    import crosspargen.topology as topology_module
+
+    monkeypatch.setattr(
+        cleanup,
+        "_run_lbfgs",
+        lambda *_args, **_kwargs: pytest.fail(
+            "neutral no-counterion validation must not rerun GROMACS EM"
+        ),
+    )
+    monkeypatch.setattr(
+        topology_module,
+        "audit_network_connectivity",
+        lambda *_args, **_kwargs: {"accepted": True, "component_count": 1},
+    )
+
+    result = run_counterion_final_validation(
+        package,
+        topology,
+        system="neutral",
+        count=0,
+        source_gro_override=cleanup_gro,
+        source_topology_override=cleanup_top,
+        counterion_species="NONE",
+    )
+
+    assert result["accepted"] is True
+    assert result["counterions"]["passed"] is True
+    assert result["final_em"]["skipped"] is True
+    assert result["final_gro"] == str(cleanup_gro.resolve())
+    published = json.loads((package / "final_qc.json").read_text(encoding="utf-8"))
+    assert published["accepted"] is True
+    assert published["counterions"] == {
+        "counterion": "NONE",
+        "count": 0,
+        "expected_neutral_charge_e": "0.0",
+    }
 
 
 def test_counterion_xyz_placement_uses_periodic_spatial_index(

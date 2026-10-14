@@ -18059,3 +18059,27 @@ DP150 链的装箱、未交联膜 11 ns 退火、pre-crosslink cleanup 和 120 �
 GRO/TOP 原样透传且带哈希的 no-op accepted audit；不调用离子参数安装、坐标插入或 species normalizer，
 后续 cleanup 的 excluded resnames 也应为空。若 count/species/charge 组合不一致则 fail closed。修复还
 必须增加真实 neutral counterion stage 回归，同时保持 CL/BR/NA 路径不变。
+
+用户要求正式修复该漏洞，并在完成后给出剩余 T1 串行任务的重新启动命令。本轮将中性网络建模为
+正式的 `NONE + count=0 + neutral topology` 合同，而不是继续伪装成“插入 0 个 CL”。运行时只有三项
+同时成立才进入 no-op；`NONE` 配正数离子、0 个离子配 CL/BR/NA、或 0 个离子配非零网络电荷都会在
+任何文件变更前硬失败。中性分支不调用 BOSS 5.1 离子规范化或参数安装，不创建 ions overlay，不移动
+原子，也不改写 `[ molecules ]`；它原样发布当前 GRO/TOP 路径及前后 SHA256，并记录
+`executed=false`、`no_op=true`、已知 CL/BR/NA 计数均为零和 neutral charge provenance。重试审计将
+该路径明确写为 `neutral_no_counterion_passthrough`，不再制造四轮无意义的放置尝试。
+
+恢复规划器和执行层也采用同一语义。resume validator 对 `NONE/0` 检查所有受支持游离离子的 GRO 和
+topology 总数均为零，并继续核验 config、输入输出哈希、拓扑语义和来源链；dry2d wall audit、cleanup
+fixed-z staging、pre-EM full QC 和 network connectivity 均使用空 counterion residue 集合，因此
+`NONE` 不会再被误当成一个真实残基。cleanup 完成后的 counterion final validation 对中性网络复用
+已经通过的原力场 EM terminal，不再为了不存在的离子重复执行一次 L-BFGS；它仍会重新验证零离子、
+零净电荷、文件哈希和单一共价网络，并发布独立 accepted audit。带电 CL/BR/NA 的参数安装、插入、
+墙距、复用和最终 EM 路径保持不变。
+
+新增回归覆盖：中性阶段的 GRO/TOP 字节不变和可恢复审计；三类不一致合同 fail closed；最终验证使用
+“一旦调用即失败”的假 `_run_lbfgs` 证明不会重复 EM；以及旧有 CL、BR、NA、resume、cleanup 和四个
+T1 化学合同。针对性测试为 117 passed；完整测试为 724 passed、8 skipped；`compileall` 和
+`git diff --check` 通过。另将真实 A10 已生成的 13,400 原子交联 GRO/TOP 复制到 `/tmp` 隔离目录执行
+修复后的阶段：结果 `passed=true`、`executed=false`、`counterion=NONE`、计数 0、XLK wall audit
+通过，且 GRO/TOP 前后 SHA256 完全不变。原生产 run-dir 未被修改，也没有启动真实 LAMMPS、GROMACS
+或重新执行 11 ns；更新代码后重复原串行提交器即可由自动恢复继续 A10，再顺序进入 A32、A31、A44-F3。

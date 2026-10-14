@@ -606,27 +606,36 @@ def _fresh_pre_em_validation(
     expected_counterion_species = expected_counterion_species.strip().upper()
     gro_path = workdir / gro_name
     topology = workdir / "topol.top"
+    expected_counterions = (
+        int(expected_counterion_count)
+        if expected_counterion_count is not None
+        else _expected_counterion_count(package_dir, profile)
+    )
+    counterion_resnames = (
+        ()
+        if expected_counterions == 0 or expected_counterion_species == "NONE"
+        else (expected_counterion_species,)
+    )
     geometry = _qc(workdir, gro_name, "cleanup_resumed_pre_em_qc", jobs)
     wall = (
         audit_gro_wall_clearance(
             gro_path,
             required_clearance_nm=DRY2D_WALL_SINGULARITY_GUARD_NM,
             target_height_nm=target_box_height_nm,
-            counterion_resnames=(expected_counterion_species,),
+            counterion_resnames=counterion_resnames,
         )
         if pbc_dimensions == "xy"
         else {"accepted": True, "policy": "not_applicable_periodic_3d_bulk"}
     )
-    expected_counterions = (
-        int(expected_counterion_count)
-        if expected_counterion_count is not None
-        else _expected_counterion_count(package_dir, profile)
+    actual_gro_counterions = (
+        0
+        if not counterion_resnames
+        else _count_gro_resname(gro_path, expected_counterion_species)
     )
-    actual_gro_counterions = _count_gro_resname(
-        gro_path, expected_counterion_species
-    )
-    actual_top_counterions = _count_topology_molecule(
-        topology, expected_counterion_species
+    actual_top_counterions = (
+        0
+        if not counterion_resnames
+        else _count_topology_molecule(topology, expected_counterion_species)
     )
     counterions = {
         "expected_count": expected_counterions,
@@ -651,7 +660,7 @@ def _fresh_pre_em_validation(
         audit_network_connectivity(
             topology,
             gro_path,
-            excluded_resnames=(expected_counterion_species,),
+            excluded_resnames=counterion_resnames,
             crosslinker_resname="XLK",
             expected_crosslinker_external_bonds=2,
             expected_component_count=1,

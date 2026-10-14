@@ -27,6 +27,7 @@ from .gromacs_topology_bundle import (
     materialize_topology_bundle,
 )
 from .topology import parse_gromacs_system_topology
+from .opls_counterions import BOSS51_COUNTERIONS
 
 
 STAGE_RESUME_CONTRACT_VERSION = "crosspargen_stage_resume_contract_v2"
@@ -354,6 +355,9 @@ def evaluate_counterion_resume(
     expected_counterion_species: str = "CL",
 ) -> dict[str, Any]:
     expected_counterion_species = expected_counterion_species.strip().upper()
+    no_counterion_contract = bool(
+        int(expected_count) == 0 and expected_counterion_species == "NONE"
+    )
     audit = read_json(audit_path) if audit_path.is_file() else {}
     recorded_gro_paths: set[Path] = set()
     for key in ("source_gro", "output_gro"):
@@ -445,11 +449,26 @@ def evaluate_counterion_resume(
         ),
         "counterion_count": bool(
             int(audit.get("counterion_count", -1)) == int(expected_count)
-            and _gro_residue_count(
-                current_gro, expected_counterion_species
-            ) == int(expected_count)
-            and _topology_molecule_count(
-                current_topology, expected_counterion_species
+            and (
+                sum(
+                    _gro_residue_count(current_gro, species)
+                    for species in BOSS51_COUNTERIONS
+                )
+                if no_counterion_contract
+                else _gro_residue_count(
+                    current_gro, expected_counterion_species
+                )
+            )
+            == int(expected_count)
+            and (
+                sum(
+                    _topology_molecule_count(current_topology, species)
+                    for species in BOSS51_COUNTERIONS
+                )
+                if no_counterion_contract
+                else _topology_molecule_count(
+                    current_topology, expected_counterion_species
+                )
             )
             == int(expected_count)
         ),
