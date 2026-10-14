@@ -17472,3 +17472,59 @@ Tier 1 中 A03、A10、A32、A31 已有，只有 A44 HTPB + IPDI 完全没有；
 力场；A10 和 A32 也都只有力场 worker/submitter，没有 10 nm dry2d worker 与完整串联 submitter。
 因此下一步若继续补齐，不应笼统地说“只差 A44”：可直接补齐的是 A03 的直接 pipeline、A10 和
 A32 的 dry2d pipeline；A44 则必须先解决预聚物简化合同，不能仅复制脚本框架。
+
+用户指出 A10/A32 在力场包完成后制膜并非主要问题，真正阻塞 Tier 1 的是 A44 HTPB--IPDI
+没有单一明确主链，并要求寻找可制作力场包的简化。重新核对 Tow--Maginn 原论文、SI 摘要和
+HTPolyNet 官方 example 5 后，问题应更准确地表述为“已有明确的构造规则，但不符合当前
+CrossParGen 的同构线型链输入模式”，而不是完全没有主链定义。公开实现把 HTPB 拆成 OB
+（1-butene）、TB（trans-2-butene）和端羟基 TBO（1-hydroxy-trans-2-butene），先组装约 57
+residue 的二官能线型 DHT，再组装三臂三官能 THT；50 DHT + 50 THT 提供 250 个 OH，与 125
+个二官能 IPDI 配平。局部反应则明确为中性
+`HTPB-O-C(=O)-NH-IPDI-NH-C(=O)-O-HTPB`，两端异氰酸酯不等价且 IPDI 含立体中心。
+
+对当前代码做了不执行 QM 的合同探针。一个全 trans-1,4-PBD 的 ordered-multiblock DHT surrogate
+可表示为首羟基 CU + 55 个普通 CU + 尾羟基 CU，`cus_per_chain=57`、branch indices 为 0 和 2；
+配合候选完整 IPDI urethane bridge
+`[*:1]C(=O)NCC1(C)CC(NC(=O)[*:2])CC(C)(C)C1`，当前 chemical-input gate 可返回
+`passed=True`，10 条链提供 20 个端点并可容纳 10 个 IPDI。然而该探针还不能作为生产合同：当前
+多个 branch index 仍共用同一个 `branching_residue`，无法可靠保留首、尾端基的反向映射；而全部
+二官能 DHT + 二官能 IPDI 最多形成链延伸或环状 degree-2 连通图，不会复现含 THT 分支节点的
+热固网络。
+
+因此提出三级简化路线。`A44-U` 是可立即实现的局部 urethane/力场 benchmark：固定 all-trans
+PBD，并用规则、显式的 primary-OH-bearing CU 与完整 IPDI bridge 参数化；它能生成 `.cpgpkg`，
+但必须命名为 A44-derived hydroxyl-functional PBD，而不能声称复现 HTPB。`A44-F3` 是当前模式下
+更适合继续制膜的功能度 surrogate：每条规则线型 PBD 放置三个等间隔 primary-OH sites，以
+uniform f=3 形成真实网络；它保留 PBD、OH/IPDI urethane 和网络分支功能，但牺牲端基位置与
+1:1 DHT/THT 分布。`A44-exact` 则保留 50:50 DHT/THT，要求后续增加 per-site reacted residue、
+terminal-reactive site、混合预聚物模板和任意预支化分子图支持。近期最合理的顺序是先用 A44-U
+验证 LigParGen/RESP 和 urethane bridge，再以 A44-F3 做 CrossParGen 端到端软件 benchmark；
+不能用 DHT-only 的表面成功冒充论文网络。A44 原论文 DOI 再次确认为
+`10.1021/acs.macromol.1c00228`，已请用户同时下载正文和 SI 以冻结 IPDI stereochemistry、参数和
+最终 atom map。
+
+用户随后提供了 `ma1c00228.pdf` 与 `ma1c00228_si_001.pdf`，因此本轮不再依据摘要或软件示例
+推断，而是直接核对正文与 SI。正文明确给出商用 HTPB 的代表性指标为约 2800 g/mol、OH
+functionality 约 2.5，以及 trans-1,4/cis-1,4/vinyl-1,2 约 60:20:20；实际模型是 50 条
+difunctional HTPB 与 50 条 branched trifunctional HTPB 的 1:1 混合物，共 250 个 OH，最多用
+125 个 IPDI 达到 NCO/OH=1.00。SI Figure S1/S2 进一步证明三官能组分是真实三臂分子、每臂
+末端一个 OH，而不是一条线型链上的三个普通 branch residue；Figure S3 则直接给出双 urethane
+桥 `HTPB-O-C(=O)-NH-IPDI-NH-C(=O)-O-HTPB`。因此 landscape 中 A44 的文献类别 A 和
+“已有全原子模型”成立，但 `current mode directly suitable` 不成立，应改为 `modest extension`
+甚至更明确的 `mixed-prepolymer/terminal-reaction extension required`。
+
+力场方面，正文和 SI 确认论文采用 OPLS-AA 加作者补充参数；SI Tables S1--S5 给出非键、键、
+角、二面角与 improper 参数，其中若干角/二面角明确标注为 native OPLS-AA 不存在而采用 analogous
+form。DIRECT-FIRE 交联最小化还临时修改 13 类二面角以保持顺反构型，并给 OH hydrogen 与
+urethane NH hydrogen 临时设置 `sigma=1.0 A, epsilon=0.05 kcal/mol` 的排斥核，完成后再恢复正式
+参数；IPDI 环中心另加 dummy atom 防止链段或 IPDI 环穿入。这说明 LigParGen-full+RESP 可以作为
+独立的 CrossParGen 参数化路线，但不能声称复现论文的 OPLS-AA 模型。若以论文作定量 benchmark，
+应另建 source-OPLS backend 或逐项转录/校验 SI 参数与临时最小化合同。
+
+基于原文，近期最诚实的实施层次进一步收敛为：先做 `A44-U` 局部化学 benchmark，验证明确的
+端羟基 PBD--IPDI--PBD 双 urethane 产物、两类不等价 NCO 位点和 IPDI 立体化学；DHT-only
+只能验证局部力场和链延伸，不能产生论文中的支化网络。若需要立即做现有 CrossParGen 可处理的
+网络，可做并明确命名 `A44-F3 surrogate`，用规则 PBD 链上的三个显式 primary-OH sites 模拟平均
+功能度，但不能称为 HTPB-IPDI 原模型。真正的 `A44-exact` 应先增加 heterogeneous molecule
+mixture、terminal-reactive sites、三臂预支化分子图、per-site reacted state，以及多种 PBD 微结构
+序列支持；在这些能力完成前不应生成声称忠实复现 A44 的生产 `.cpgpkg` 或 dry2d 任务。
