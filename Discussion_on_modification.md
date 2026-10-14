@@ -17539,3 +17539,17 @@ DHT-only 的 degree-2 链增长问题。该模型必须在名称、审计和论�
 功能度，却不复现原文 50:50 双/三官能分子混合、端羟基拓扑、60:20:20 微结构、分散度和精确
 OPLS-AA 参数。开始 QM 前仍需冻结三个 OH 位点的具体 CU 序列、普通/反应态 SMILES、IPDI
 stereoisomer 与两端 atom mapping，并先通过 chemical-input contract probe。
+
+用户要求为 A44-F3 编写一个可由 nohup 提交、依次完成力场包与 10 nm dry2d 的正式脚本，并
+授权根据原文和 CrossParGen 合同冻结 SMILES。最终选择的 surrogate 是 150-CU
+hydroxymethyl-functionalized trans-1,4-PBD：ordinary CU 为 `[*:1]C/C=C/C[*:2]`，三个
+primary-OH CU 为 `[*:1]C/C=C(CO)/C[*:2]`，反应态为
+`[*:1]C/C=C(CO[*:3])/C[*:2]`。ordered-multiblock 重复数
+`24,1,49,1,49,1,25` 把三个反应位点固定在零基 chain CU 24、74、124。IPDI 双 urethane
+bridge 冻结为一个显式 S/R 代表异构体
+`[*:1]C(=O)NC[C@]1(C)C[C@H](NC(=O)[*:2])CC(C)(C)C1`；此选择保证计算可复现，但明确
+不代表原文异构体混合物。10 条 F3 链共有 30 个 OH，所以脚本使用 15 个 IPDI，而不是机械沿用
+其他 benchmark 的 120 个 crosslinker。无 QM chemical-input probe 已通过：150-CU architecture、
+三个 eligible sites、30 个总端点、每链三个端点和中性产品均一致，RESP 计划折叠为 5 个模型，
+最大 branch/linker 模型为 90 atoms。实现采用 forcefield runner、dry2d runner、顺序 pipeline 和
+nohup submitter 四层结构；已有 `.cpgpkg` 会先验证后复用，dry2d 可通过同一完整命令自动续跑。
