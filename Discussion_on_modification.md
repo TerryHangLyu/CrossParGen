@@ -17553,3 +17553,14 @@ bridge 冻结为一个显式 S/R 代表异构体
 三个 eligible sites、30 个总端点、每链三个端点和中性产品均一致，RESP 计划折叠为 5 个模型，
 最大 branch/linker 模型为 90 atoms。实现采用 forcefield runner、dry2d runner、顺序 pipeline 和
 nohup submitter 四层结构；已有 `.cpgpkg` 会先验证后复用，dry2d 可通过同一完整命令自动续跑。
+
+用户进一步询问 A44-F3 surrogate 的 CRU。这里必须区分基础聚合物的化学 CRU 与用于精确表达
+F3 位点分布的 CrossParGen ordered-multiblock 输入。基础 trans-1,4-PBD CRU 是
+`[*:1]C/C=C/C[*:2]`，即 `-CH2-CH=CH-CH2-`；功能化 CU 是
+`[*:1]C/C=C(CO)/C[*:2]`，即带一个 `-CH2OH` 侧基的 PBD 单元。模型并非把单一功能化 CRU
+重复 150 次，而是按 `ordinary^24-OH-ordinary^49-OH-ordinary^49-OH-ordinary^25` 构造
+150-CU 链，使零基序号 24、74、124 恰有三个 OH 位点。因而从聚合物命名角度它是规则、低密度
+功能化的 trans-1,4-PBD surrogate；从 CrossParGen 输入角度则是两个唯一 CU 化学结构通过七个
+有序 block 明确展开。若勉强用“超重复单元”描述，可近似理解为每约 50 个 PBD CU 含一个
+hydroxymethyl-functionalized CU，但正式脚本保留完整 150-CU 序列，以避免链端相位和位点编号
+含糊。
