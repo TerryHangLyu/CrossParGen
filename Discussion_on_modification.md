@@ -17615,3 +17615,15 @@ block copolymer，而是由普通 PBD blocks 和三个 singleton hydroxymethyl C
 折叠复用、显式 residue sequence 向 PolyConf 传递，以及后续 RTP/topology 保持序列等能力。
 因此该案例除验证 HTPB-derived urethane/IPDI chemistry 外，也应作为 ordered-multiblock 管线的
 端到端 benchmark，但不能据此声称已经覆盖任意统计、梯度或随机共聚物。
+
+用户要求进一步解释即将构建的 A44-F3 surrogate 主链。普通 trans-1,4-PBD CU
+`[*:1]C/C=C/C[*:2]` 对应 `-CH2-CH=CH-CH2-`；OH-CU
+`[*:1]C/C=C(CO)/C[*:2]` 对应 `-CH2-CH=C(CH2OH)-CH2-`，即保持同一碳链骨架，
+但在一个烯碳上增加 hydroxymethyl 侧基。完整 H-capped 50-CU 链为
+`H-(ordinary)8-OHCU-(ordinary)15-OHCU-(ordinary)16-OHCU-(ordinary)8-H`，OH-CU 的
+零基序号为 8、24、41；其组成是 47 个 C4H6、3 个 C5H8O 和两个 terminal H，估算分子式
+`C203H308O3`、摩尔质量约 2796.7 g/mol。固化时每个 `-CH2OH` 失去羟基 H，并形成
+`PBD-CH2-O-C(=O)-NH-IPDI-NH-C(=O)-O-CH2-PBD` 双 urethane bridge。该主链是全
+trans-1,4、侧羟甲基、H-capped 的 sequence-defined F3 surrogate，不是原文 60:20:20
+trans/cis/vinyl 微结构、端羟基 DHT/THT 混合物的精确结构；这一区别必须持续写入模型名称和
+provenance。
