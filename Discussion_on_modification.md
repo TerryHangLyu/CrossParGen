@@ -17573,3 +17573,15 @@ hydroxymethyl-functionalized CU，但正式脚本保留完整 150-CU 序列，�
 `8,1,15,1,16,1,8`；链数仍为 10，每链功能度仍为 3，因此 IPDI 数量仍为 15。为防止此前
 150-CU 合同生成的包被仅凭通用 package validation 错误复用，package/model/system label 均显式
 升级为 `CU50`，不覆盖也不复用旧文件名。
+
+用户进一步指出，50-CU 方案中的片段 `ordinary^8--OH-CU`、`ordinary^15--OH-CU` 和
+`ordinary^16--OH-CU` 并不相同，因而不能称为同一 CRU 的严格重复。该判断正确：当前
+`8,1,15,1,16,1,8` 只是为了在 50 个 CU 中近似均匀放置三个功能位点而定义的有限链 sequence，
+其中 ordinary PBD 和 hydroxymethyl-PBD 是两种 CU，七段是 ordered blocks，而不是七种 CRU；
+整个 50-CU sequence 也不是整数次重复的 super-CRU。若 benchmark 必须保留严格周期性，更干净
+的合同是 51 CU，并定义 17-CU super-CRU
+`(ordinary^8--OH-CU--ordinary^8)` 重复三次。展开后为
+`ordinary^8--OH--ordinary^16--OH--ordinary^16--OH--ordinary^8`，OH 零基位置为 8、25、42，
+链摩尔质量估算约 2850.8 g/mol，只比文献平均 2800.69 g/mol 高约 1.8%。另一选择是保留 50-CU
+有限链并明确称其为 nonperiodic sequence surrogate，而不能称为规则 CRU repeat。脚本在该科学
+合同取舍确认前不应启动正式 QM。
