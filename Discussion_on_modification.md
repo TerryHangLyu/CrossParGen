@@ -18022,3 +18022,12 @@ m-PBI--p-DBX 的 10 nm dry2d runner 和“力场后制膜”组合 runner，并�
 19 passed；全量测试为 719 passed、8 skipped。当前 `dry2d-build --help` 已核实包含所有脚本使用的
 GROMACS/LAMMPS/退火资源参数，`compileall`、shell 语法检查和 `git diff --check` 均通过。本轮仅
 生成和验证编排脚本，没有启动真实 RESP、LAMMPS、GROMACS 或制膜任务。
+
+用户通过 nohup 提交剩余 T1 串行任务后要求确认状态。运行审计显示总控状态为 `running`、
+`current_case=A10`，调用的是预期的 A10 完整力场/制膜 runner。A10 已完成化学输入展开、atom typing、
+bonded coverage、自动 RESP cap 分配和 RESP 执行准备，计划顺序计算 `cu_state_000_resp`、
+`cu_state_001_resp`、`cu_state_002_resp`、`branch_state_003_resp` 四个模型。进一步等待核验后，第一个模型
+已完整生成 xTB 预优化、GPU4PySCF 几何优化、频率、ESP grid 和 raw RESP charges，第二个模型已进入
+GPU4PySCF 优化，文件时间持续更新。总控 nohup 日志暂时只有案例启动行是 Python 输出缓冲造成的，
+不能据此判断卡死；底层审计证明任务正在正常计算。目前没有错误、CPU fallback 或意外并行启动其他
+T1 案例的迹象。
