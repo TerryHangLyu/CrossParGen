@@ -18,8 +18,11 @@ The current CrossParGen surrogate instead uses one homogeneous chain type:
 - representative S/R IPDI double-urethane bridge:
   `[*:1]C(=O)NC[C@]1(C)C[C@H](NC(=O)[*:2])CC(C)(C)C1`
 
-Each 150-CU chain has primary-OH sites at zero-based chain positions 24, 74,
-and 124. Ten F3 chains therefore provide exactly 30 reactive endpoints for 15
+Each 50-CU chain has primary-OH sites at zero-based chain positions 8, 24,
+and 41. The chain contains 47 ordinary PBD CUs, three hydroxymethyl-functional
+CUs, and two terminal hydrogen caps. Its composition-based molar-mass estimate
+is 2796.7 g/mol, close to the 2800.69 g/mol mean of the source model. Ten F3
+chains therefore provide exactly 30 reactive endpoints for 15
 bifunctional IPDI molecules. This count is chemically required by the F3
 contract and must not be replaced with the 120-crosslink setting used by
 unrelated high-site-density benchmarks.
@@ -43,7 +46,7 @@ The force-field worker publishes and validates:
 
 ```text
 ../xpoly_tier1_forcefield_packages/A44_F3_HO_PBD_IPDI_SURROGATE/
-  A44_F3_HO_PBD_IPDI_SR_LIGPARGEN_RESP.cpgpkg
+  A44_F3_HO_PBD_IPDI_SR_CU50_LIGPARGEN_RESP.cpgpkg
 ```
 
 Only after that package passes validation does the pipeline start dry2d under:

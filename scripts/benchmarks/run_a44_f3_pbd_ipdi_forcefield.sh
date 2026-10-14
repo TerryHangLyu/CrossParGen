@@ -6,8 +6,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CONDA_ROOT="${CONDA_ROOT:-/home/terry/Desktop/Software/miniconda3}"
 ENV_NAME="${CROSSPARGEN_ENV_NAME:-xpoly-gpu}"
 WORK_ROOT="${A44_WORK_ROOT:-${REPO_ROOT}/../xpoly_tier1_forcefield_packages/A44_F3_HO_PBD_IPDI_SURROGATE}"
-PACKAGE_DIR="${WORK_ROOT}/chemistry_work_f3_sr_v1"
-PACKAGE_ARCHIVE="${WORK_ROOT}/A44_F3_HO_PBD_IPDI_SR_LIGPARGEN_RESP.cpgpkg"
+PACKAGE_DIR="${WORK_ROOT}/chemistry_work_f3_sr_cu50_v1"
+PACKAGE_ARCHIVE="${WORK_ROOT}/A44_F3_HO_PBD_IPDI_SR_CU50_LIGPARGEN_RESP.cpgpkg"
 RUNTIME_HELPER="${SCRIPT_DIR}/forcefield_worker_runtime.sh"
 
 source "${RUNTIME_HELPER}"
@@ -40,12 +40,13 @@ benchmark_require_executable "${XTB_COMMAND}" "xTB"
 benchmark_require_directory "${BOSSdir}" "BOSS"
 
 # A44-derived F3 surrogate, not the Tow-Maginn 50:50 DHT/THT model.
-# The 150-CU trans-1,4-PBD chain has three hydroxymethyl-bearing CUs at
-# zero-based positions 24, 74, and 124. Ten chains therefore expose exactly
+# The 50-CU trans-1,4-PBD chain has three hydroxymethyl-bearing CUs at
+# zero-based positions 8, 24, and 41. Its estimated molar mass is 2796.7 g/mol,
+# matching the source model's 2800.69 g/mol mean. Ten chains expose exactly
 # 30 primary-OH sites for 15 bifunctional IPDI molecules. The IPDI bridge is
 # one explicit S/R representative; the source model used an isomer mixture.
 python -m crosspargen.cli copolymer-input \
-  --name A44_DERIVED_F3_HO_PBD_IPDI_SR_SURROGATE \
+  --name A44_DERIVED_F3_HO_PBD_IPDI_SR_CU50_SURROGATE \
   --CRU0 '[*:1]C/C=C/C[*:2]' \
   --CRU1 '[*:1]C/C=C(CO)/C[*:2]' \
   --CRU2 '[*:1]C/C=C/C[*:2]' \
@@ -53,7 +54,7 @@ python -m crosspargen.cli copolymer-input \
   --CRU4 '[*:1]C/C=C/C[*:2]' \
   --CRU5 '[*:1]C/C=C(CO)/C[*:2]' \
   --CRU6 '[*:1]C/C=C/C[*:2]' \
-  --CRU-repeat 24 1 49 1 49 1 25 \
+  --CRU-repeat 8 1 15 1 16 1 8 \
   --CU-charge0 0 \
   --CU-charge1 0 \
   --CU-charge2 0 \

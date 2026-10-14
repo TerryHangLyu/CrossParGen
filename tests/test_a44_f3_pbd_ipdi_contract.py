@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 
 from rdkit import Chem
+from rdkit.Chem import Descriptors
 
 from crosspargen.copolymer_input import write_copolymer_input_package
 
@@ -39,12 +40,12 @@ def test_a44_f3_surrogate_contract(tmp_path: Path) -> None:
     ]
     architecture_spec = {
         "cru_groups": [[value] for value in cru],
-        "repeat_counts": [24, 1, 49, 1, 49, 1, 25],
+        "repeat_counts": [8, 1, 15, 1, 16, 1, 8],
     }
     package = tmp_path / "a44_f3"
     summary = write_copolymer_input_package(
         package,
-        name="A44_DERIVED_F3_HO_PBD_IPDI_SR_SURROGATE",
+        name="A44_DERIVED_F3_HO_PBD_IPDI_SR_CU50_SURROGATE",
         cru=cru,
         branching_residue=BRANCH_CU,
         branching_index=[1, 3, 5],
@@ -54,7 +55,7 @@ def test_a44_f3_surrogate_contract(tmp_path: Path) -> None:
         ending_cap="H",
         crosslinker_charge=0,
         chains=10,
-        cus_per_chain=150,
+        cus_per_chain=50,
         crosslinks=15,
         box_height_nm=10.0,
         force_field_backend="ligpargen-full",
@@ -70,10 +71,10 @@ def test_a44_f3_surrogate_contract(tmp_path: Path) -> None:
     assert normalized["branching_indices"] == [1, 3, 5]
     assert normalized["architecture"]["mode"] == "ordered_multiblock"
     sequence = normalized["architecture"]["expanded_sequence"]
-    assert len(sequence) == 150
+    assert len(sequence) == 50
     assert [
         row["chain_cu_index"] for row in sequence if row["branch_eligible"]
-    ] == [24, 74, 124]
+    ] == [8, 24, 41]
     assert normalized["branching_residue"][
         "port_semantics_by_branching_index"
     ] == {
@@ -87,12 +88,17 @@ def test_a44_f3_surrogate_contract(tmp_path: Path) -> None:
 
     target = json.loads((package / "target_system.json").read_text(encoding="utf-8"))
     assert target["chains"] == 10
-    assert target["cus_per_chain"] == 150
+    assert target["cus_per_chain"] == 50
     assert target["eligible_sites_per_chain"] == 3
     assert target["eligible_sites_total"] == 30
     assert target["crosslinks"] == 15
     assert target["expected_endpoints_per_chain"] == 3
     assert target["expected_counterions"] == 0
+
+    ordinary_mass = Descriptors.MolWt(Chem.MolFromSmiles(NORMAL_CU))
+    hydroxymethyl_mass = Descriptors.MolWt(Chem.MolFromSmiles(REACTIVE_CU))
+    estimated_chain_molar_mass = 47 * ordinary_mass + 3 * hydroxymethyl_mass + 2.016
+    assert abs(estimated_chain_molar_mass - 2800.69) < 10.0
 
     plan = json.loads(
         (package / "cu_state_resp_model_plan.json").read_text(encoding="utf-8")
@@ -115,10 +121,10 @@ def test_a44_f3_surrogate_contract(tmp_path: Path) -> None:
 def test_a44_scripts_encode_the_audited_surrogate() -> None:
     forcefield = FORCEFIELD_RUNNER.read_text(encoding="utf-8")
     for expected in (
-        "--name A44_DERIVED_F3_HO_PBD_IPDI_SR_SURROGATE",
+        "--name A44_DERIVED_F3_HO_PBD_IPDI_SR_CU50_SURROGATE",
         "--CRU0 '[*:1]C/C=C/C[*:2]'",
         "--CRU1 '[*:1]C/C=C(CO)/C[*:2]'",
-        "--CRU-repeat 24 1 49 1 49 1 25",
+        "--CRU-repeat 8 1 15 1 16 1 8",
         "--branching-residue '[*:1]C/C=C(CO[*:3])/C[*:2]'",
         "--branching-index 1 3 5",
         "--crosslinker '[*:1]C(=O)NC[C@]1(C)C[C@H](NC(=O)[*:2])CC(C)(C)C1'",
@@ -137,7 +143,7 @@ def test_a44_scripts_encode_the_audited_surrogate() -> None:
         "package-validate",
         "dry2d-build",
         "--chains 10",
-        "--cus-per-chain 150",
+        "--cus-per-chain 50",
         "--crosslinks 15",
         "--box-height-nm 10.0",
         "--gromacs-ntomp 8",

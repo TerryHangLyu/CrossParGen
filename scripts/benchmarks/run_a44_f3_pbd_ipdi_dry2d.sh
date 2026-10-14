@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CONDA_ROOT="${CONDA_ROOT:-/home/terry/Desktop/Software/miniconda3}"
 ENV_NAME="${CROSSPARGEN_ENV_NAME:-xpoly-gpu}"
 WORK_ROOT="${A44_WORK_ROOT:-${REPO_ROOT}/../xpoly_tier1_forcefield_packages/A44_F3_HO_PBD_IPDI_SURROGATE}"
-PACKAGE_ARCHIVE="${WORK_ROOT}/A44_F3_HO_PBD_IPDI_SR_LIGPARGEN_RESP.cpgpkg"
+PACKAGE_ARCHIVE="${WORK_ROOT}/A44_F3_HO_PBD_IPDI_SR_CU50_LIGPARGEN_RESP.cpgpkg"
 MEMBRANE_ROOT="${WORK_ROOT}/dry2d_10nm"
 RUN_DIR="${MEMBRANE_ROOT}/run"
 RUNTIME_HELPER="${SCRIPT_DIR}/forcefield_worker_runtime.sh"
@@ -37,9 +37,11 @@ python -m crosspargen.cli package-validate \
   printf 'chemistry_package_sha256='
   sha256sum "${PACKAGE_ARCHIVE}" | awk '{print $1}'
   printf 'chains=10\n'
-  printf 'cus_per_chain=150\n'
+  printf 'cus_per_chain=50\n'
   printf 'reactive_sites_per_chain=3\n'
-  printf 'reactive_chain_cu_indices_zero_based=24,74,124\n'
+  printf 'reactive_chain_cu_indices_zero_based=8,24,41\n'
+  printf 'estimated_uncrosslinked_chain_molar_mass_g_mol=2796.7\n'
+  printf 'source_mean_molar_mass_g_mol=2800.69\n'
   printf 'crosslinks=15\n'
   printf 'box_height_nm=10.0\n'
   printf 'invoked_at=%s\n' "$(date --iso-8601=seconds)"
@@ -51,9 +53,9 @@ benchmark_write_status "running" \
 crosspargen dry2d-build \
   --chemistry-package "${PACKAGE_ARCHIVE}" \
   --run-dir "${RUN_DIR}" \
-  --system-label A44_F3_HO_PBD_IPDI_SR_C10_CU150_XL15_H10NM \
+  --system-label A44_F3_HO_PBD_IPDI_SR_C10_CU50_XL15_H10NM \
   --chains 10 \
-  --cus-per-chain 150 \
+  --cus-per-chain 50 \
   --crosslinks 15 \
   --box-height-nm 10.0 \
   --candidate-index 0 \

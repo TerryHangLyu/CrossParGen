@@ -17564,3 +17564,12 @@ F3 位点分布的 CrossParGen ordered-multiblock 输入。基础 trans-1,4-PBD 
 有序 block 明确展开。若勉强用“超重复单元”描述，可近似理解为每约 50 个 PBD CU 含一个
 hydroxymethyl-functionalized CU，但正式脚本保留完整 150-CU 序列，以避免链端相位和位点编号
 含糊。
+
+用户指出 150 CU 是此前吡啶系列使用的尺度，新案例不应机械沿用。复核 A44 原文后确认这一
+纠正是必要的：文献模型的平均分子量为 2800.69 g/mol，而 150 个普通丁二烯 CU 本身就约为
+8.1 kg/mol，明显偏离目标。A44-F3 surrogate 因此修正为 50 CU：47 个普通 trans-1,4-PBD CU、
+3 个 hydroxymethyl-functionalized CU 和两个 H 端帽的组成估算为约 2796.7 g/mol。三个 OH CU
+近似等间隔置于零基位置 8、24、41，对应 ordered-multiblock repeat counts
+`8,1,15,1,16,1,8`；链数仍为 10，每链功能度仍为 3，因此 IPDI 数量仍为 15。为防止此前
+150-CU 合同生成的包被仅凭通用 package validation 错误复用，package/model/system label 均显式
+升级为 `CU50`，不覆盖也不复用旧文件名。
