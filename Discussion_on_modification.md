@@ -18031,3 +18031,13 @@ bonded coverage、自动 RESP cap 分配和 RESP 执行准备，计划顺序计�
 GPU4PySCF 优化，文件时间持续更新。总控 nohup 日志暂时只有案例启动行是 Python 输出缓冲造成的，
 不能据此判断卡死；底层审计证明任务正在正常计算。目前没有错误、CPU fallback 或意外并行启动其他
 T1 案例的迹象。
+
+用户随后询问串行任务是否报错退出。最终状态确认总控在 A10 以 code 1 fail closed，A32/A31/A44
+均未启动。A10 力场包本身已经完整生成并通过 542 文件、0 warning 的 package validation；10 条
+DP150 链的装箱、未交联膜 11 ns 退火、pre-crosslink cleanup 和 120 对 selector 也均完成。失败发生
+在交联拓扑生成后、counterion 生命周期入口：A10 是中性 PVA--HDI 体系，目标合同正确记录
+`counterion_species=none` 且所需对离子数为 0，但 dry2d 运行层仍调用
+`add_chloride_counterions_with_retries()`，随后 `normalize_counterion_species('none')` 因只允许
+`BR/CL/NA` 而抛出 `ValueError`。因此这是 CrossParGen 对“零对离子/none species”分支处理不完整，
+不是 RESP、力场、装箱、GROMACS、selector 或 A10 化学合同失败。已有昂贵结果保留在原 run-dir，修复
+后应通过自动续跑复用，不应重做力场和已完成的 11 ns。
