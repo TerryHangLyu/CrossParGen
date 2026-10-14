@@ -17767,3 +17767,9 @@ Agents*；A47 为 *Atomistic Simulations of End-Linked Poly(dimethylsiloxane) Ne
 Structure and Relaxation*；B16 为 *Quantitatively predicting the mechanical behavior of
 elastomers via fully atomistic molecular dynamics simulation*。这些题名用于帮助用户准确
 下载主文和 SI，不改变“原始证据未到位前暂停生产脚本”的规则。
+
+为便于获取原始文献，上述五项统一使用 DOI 解析入口：A01
+`https://doi.org/10.1002/pol.1973.170110706`、A13
+`https://doi.org/10.1016/j.reactfunctpolym.2019.05.012`、A19
+`https://doi.org/10.3390/gels10080523`、A47 `https://doi.org/10.1021/ma035760j`、B16
+`https://doi.org/10.1016/j.polymer.2021.123704`。
