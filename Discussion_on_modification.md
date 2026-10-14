@@ -17686,3 +17686,14 @@ indexed branching declarations，就要求每个 indexed CRU block 都提供一�
 indices，以保持下游 chemistry/RESP/RTP 兼容，同时在 architecture provenance 中记录输入模式、
 逐 block local indices 和 resolved global indices。旧的 flat 参数继续支持现有任务。A44 runner
 已改为 0/none、1/0、2/none、3/0、4/none、5/0、6/none 的无歧义形式。
+
+用户质疑是否只修改了 benchmark bash，而没有修改 CrossParGen 接受化学信息的模块。核对说明：
+commit `b0a88d2` 同时修改了三个核心层。`crosspargen/cli.py` 注册隐藏的动态参数载体并把开放式
+`--branching-indexN` 重写为 argparse 可处理的 block records；`crosspargen/cli_architecture.py`
+负责真正的化学架构输入归一化，包括解析 `none`、验证每个 CRU block 都有声明、检查 local CU
+index 范围、禁止新旧写法混用，并转换为 canonical flattened CU indices；
+`crosspargen/copolymer_input.py` 使用这些 canonical indices 设置 `branch_eligible`，构建后续
+chemistry/RESP states，并把 local groups、input mode 和 resolved indices 写入 normalized chemistry
+architecture provenance。bash 只是采用了新公开语法。局部文本语法没有直接塞进
+`copolymer_input.py` 是刻意的职责分离：CLI/architecture 层处理用户表示，chemical package 核心
+处理无歧义的规范化表示。
