@@ -21,7 +21,7 @@ case "${BENCHMARK_ID}" in
     ;;
   B16)
     KEY=b16
-    WORK_ROOT="${B16_WORK_ROOT:-${T2_ROOT}/B16_SBR_S3_MOTIF}"
+    WORK_ROOT="${B16_WORK_ROOT:-${T2_ROOT}/B16_SBR_S3_FIGURE_ADDITION}"
     ;;
   *)
     echo "Usage: $0 {A01|A13|A19|B16}" >&2

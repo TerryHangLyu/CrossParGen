@@ -17909,3 +17909,39 @@ CrossParGen 的主 branch-state 候选应改为饱和的 `[*:1]CC([*:3])CC[*:2]`
 `B16-text` sensitivity model，因为它匹配 SI 的“删除两个 H”文字，却不匹配论文画出的最终键级。
 在修改 runner 前应将两者明确命名，加入 ordinary-to-product 原子/H 守恒审计，并避免再把当前
 unsaturated branch 宣称为唯一经原文确认的 B16 产物。
+
+用户要求继续检查其余 T2 体系，不能只修正 B16。于是对 A01、A13、A19、B16 和保持 blocked 的
+A47 逐一按“原文固定产物、ordinary/branch/linker/caps、原子与电荷守恒、CrossParGen 表达边界”
+重新审计，并把测试从端口数量和字符串存在提升为实际组装产物检查。A01 的输入保持正确：两个 PS
+芳环分别发生对位取代，保留的 DCMB 骨架形成
+`PS-Ph-CH2-p-Ph-CH2-Ph-PS`，两个芳香 H 和两个 Cl 以两分子 HCl 离开；封端反应物与完整桥产物的
+分子式核算闭合。A13 的输入也保持正确：0%-neutralized PAA 的羧酸氧打开 BDDE 两端环氧，得到双端
+beta-hydroxy ester；两枚酸性 H 转移到两个环氧 O，不产生需保留的小分子，实际组装产物为
+`C16H30O8`，与两份封端 PAA 单元加原始 `C10H18O4` BDDE 守恒。15 个桥仍明确属于有限盒网络富集，
+不是对实验 0.4 wt% 配方的逐字映射。
+
+A19 审计发现了此前字符串/端口测试未能识别的真实立体化学错误。旧 AGU 末端写作
+`[C@@H]1[*:2]`；用 CrossParGen 的真实端口连接和 `H`/`O[*]` 物理端基组装两单元片段后，其
+stereochemical InChI 与 PubChem beta-cellobiose CID 10712 不一致，差异落在两个 C4 手性中心。
+将末端改为 `[C@H]1[*:2]` 后，生成片段的完整 InChI 与权威 beta-cellobiose 逐字一致。因此 A19
+ordinary 和 C6 branch 同步改正，并切换到新的 `BETA14_V2` package/archive/system label，旧 v1
+包不会被静默复用。完整 C6-BDDE 双端开环产物也已实际组装并验证为 `C22H42O16`，与两份 glucose
+加原始 BDDE 守恒。该合同只代表洗涤后的中性、C6-only surrogate；论文的碱性反应示意及 C2/C3/C6
+混合参与不能被误写成每个氧都永久携带 Na+，也不能被宣称为实验位点分布。
+
+B16 的可执行主模型按前一轮证据结论改为论文 Figure 1/SI Figure S1 一致的饱和 direct-addition
+branch `[*:1]CC([*:3])CC[*:2]`，并启用全新的 `FIGURE_ADDITION_V2` 工作目录和不可变包名，避免复用
+旧 unsaturated chemistry。实际组装显示两个 `C4H8` trans-1,4 片段与 S3 形成图示闭壳层产物时为
+`C8H18S3`，即每个被消耗的 C=C 还需要一个转移 H；论文没有解析供氢来源，且 SI 文字“删除两个 H”
+与反应图冲突。因此该 runner 明确命名为 figure-direct-addition effective-product surrogate，并把
+implicit H-transfer 写入 provenance，不能称为唯一、完整原子平衡的硫化机理。旧的
+`[*:1]C/C=C([*:3])/C[*:2]` 不再出现在可执行 runner 中，但其对应 SI prose sensitivity 解释保留在
+历史讨论里。A47 继续 blocked：原体系是四官能 siloxane linker，现有双端口合同和未经闭合验证的
+通用 LigParGen Si/O 参数均不足；没有为追求五个脚本齐全而降低门槛。
+
+runner 现在为每个可执行 T2 体系记录 `chemistry_contract_version`、固定 `product_state` 和
+`reaction_atom_balance`，文档新增分层状态表。回归测试会真实组装 A01/A13/A19/B16 产物并核对
+分子式，A19 额外以 PubChem beta-cellobiose InChI 作手性标准，B16 则把未解决的 `+2 H` 明确暴露为
+测试事实。针对性 T2 测试为 17 passed；输入/架构/LigParGen/交联态/对离子相邻回归为
+101 passed、1 skipped；全量测试为 713 passed、8 skipped。`compileall`、所有相关 shell 脚本
+语法检查和 `git diff --check` 也在提交前执行。本轮不启动 RESP、力场包生产或制膜任务。
