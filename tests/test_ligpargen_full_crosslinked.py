@@ -8,6 +8,8 @@ import pytest
 from crosspargen.ligpargen_full_crosslinked import (
     _canonical_rtp_name_registry,
     _descriptor_map,
+    _merge_consensus,
+    _normalized_parameter_record,
     _parameter_disagreements,
     _write_crosslinked_forcefield,
 )
@@ -140,6 +142,57 @@ def test_branch_atoms_reuse_corresponding_normal_rtp_names(tmp_path: Path) -> No
 
     assert registry[("CU1_NORMAL", "CU1", "C2")] == "C16"
     assert registry[("CU1_BRANCH", "branching_residue", "C2")] == "C16"
+
+
+def _descriptor(
+    state: str, atom: str, position: int
+) -> dict[str, object]:
+    return {
+        "state": state,
+        "local_atom_name": atom,
+        "position": ("P", position),
+    }
+
+
+def test_cross_residue_proper_is_owned_by_state_specific_neighbour() -> None:
+    branch_rows = [
+        _descriptor("CU0_NORMAL", "C013", 0),
+        _descriptor("CU0_NORMAL", "CPR", 0),
+        _descriptor("CU0_BRANCH", "CPL", 1),
+        _descriptor("CU0_BRANCH", "N01", 1),
+    ]
+    end_rows = [
+        _descriptor("CU0_END", "N01", 2),
+        _descriptor("CU0_END", "CPL", 2),
+        _descriptor("CU0_NORMAL", "CPR", 1),
+        _descriptor("CU0_NORMAL", "C013", 1),
+    ]
+
+    branch = _normalized_parameter_record(
+        kind="proper",
+        source_atoms=("a", "b", "c", "d"),
+        descriptors=branch_rows,
+        function=3,
+        parameters=(8.368, 0.0, -8.368, 0.0, 0.0, 0.0),
+        adjacency={},
+    )
+    end = _normalized_parameter_record(
+        kind="proper",
+        source_atoms=("e", "f", "g", "h"),
+        descriptors=end_rows,
+        function=3,
+        parameters=(6.65256, 0.0, -6.65256, 0.0, 0.0, 0.0),
+        adjacency={},
+    )
+
+    assert branch["owner_state"] == "CU0_BRANCH"
+    assert branch["atom_refs"] == ("-C013", "-CPR", "CPL", "N01")
+    assert end["owner_state"] == "CU0_END"
+    assert end["atom_refs"] == ("N01", "CPL", "-CPR", "-C013")
+    registry: dict[tuple[object, ...], dict[str, object]] = {}
+    _merge_consensus(registry, branch, context="normal-to-branch")
+    _merge_consensus(registry, end, context="normal-to-end")
+    assert len(registry) == 2
 
 
 @pytest.mark.parametrize(

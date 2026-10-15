@@ -12,6 +12,8 @@ from crosspargen.boss_backend import (
     BossBackendError,
     BossToolchain,
     _attach_bonded_source,
+    _audit_boss_parameter_synonyms,
+    _audit_boss_torsion_synonyms,
     _boss_input_ordered_molecule,
     _write_boss_molfile,
     _opls_improper_to_periodic,
@@ -261,6 +263,31 @@ def test_pyridinium_ns_uses_reference_zero_term_not_type_161() -> None:
     assert not any(row["boss_interaction_type"] == 161 for row in rows)
 
 
+def test_pyrrolic_na_uses_boss_type_161_planarity_term() -> None:
+    molecule = Chem.AddHs(Chem.MolFromSmiles("c1cc[nH]c1"))
+    classes = {
+        atom.GetIdx(): (
+            "NA"
+            if atom.GetSymbol() == "N"
+            else "CA"
+            if atom.GetSymbol() == "C" and atom.GetIsAromatic()
+            else "HA"
+        )
+        for atom in molecule.GetAtoms()
+    }
+
+    rows = _required_boss_impropers(molecule, classes)
+    nitrogen = next(atom for atom in molecule.GetAtoms() if atom.GetSymbol() == "N")
+    nitrogen_rows = [row for row in rows if row["center"] == nitrogen.GetIdx()]
+
+    assert len(nitrogen_rows) == 1
+    assert nitrogen_rows[0]["family"] == "Z-N-X-Y"
+    assert nitrogen_rows[0]["boss_interaction_type"] == 161
+    assert nitrogen_rows[0]["boss_center_class"] == "NA"
+    assert "class NA" in nitrogen_rows[0]["chemical_basis"]
+    assert [row["boss_interaction_type"] for row in rows].count(162) == 4
+
+
 def test_saturated_three_coordinate_nitrogen_is_not_forced_planar() -> None:
     molecule = Chem.AddHs(Chem.MolFromSmiles("CN(C)C"))
     classes = {
@@ -275,6 +302,144 @@ def test_saturated_three_coordinate_nitrogen_is_not_forced_planar() -> None:
     }
 
     assert _required_boss_impropers(molecule, classes) == []
+
+
+def test_explicit_boss_synonym_is_audited_and_source_traceable() -> None:
+    source_record = {
+        "classes": ["CA", "CA"],
+        "boss_values": [1.4, 469.0],
+        "source_file": "/authorized/oplsaa.sb",
+        "source_file_sha256": "abc123",
+        "source_line": 42,
+        "source_record": "CA-CA 469.0 1.400",
+    }
+    audit = _audit_boss_parameter_synonyms(
+        [
+            "*** Missing Bond Stretch Parameters - Seeking Synonym for: CV-CA ***",
+            "Using Synonym: CA-CA",
+        ],
+        {"bond": [source_record], "angle": []},
+    )
+
+    assert audit["accepted"] is True
+    assert audit["accepted_resolution_count"] == 1
+    assert audit["resolved_missing_lines"] == {1}
+    provenance = _attach_bonded_source(
+        kind="bond",
+        classes=["CV", "CA"],
+        values=[1.4, 469.0],
+        interaction_type=None,
+        sb_records={"bond": [source_record], "angle": []},
+        torsion_records=None,
+        synonym_map=audit["lookup"],
+    )
+    assert provenance["specificity"] == "boss_resolved_synonym_class_and_value"
+    assert provenance["selected"] == source_record
+    assert provenance["boss_synonym_resolution"] == {
+        "actual_classes": ["CV", "CA"],
+        "synonym_classes": [["CA", "CA"]],
+    }
+
+
+def test_equivalent_boss_synonym_classes_with_same_values_are_accepted() -> None:
+    records = [
+        {"classes": ["CA", "CA", "CB"], "boss_values": [120.0, 63.0]},
+        {"classes": ["CA", "CA", "C!"], "boss_values": [120.0, 63.0]},
+    ]
+    audit = _audit_boss_parameter_synonyms(
+        [
+            "*** Missing Angle Bend Parameters - Type:C!-CA-CB Seeking Synonym. ***",
+            "Using Synonym: CA-CA-CB",
+            "*** Missing Angle Bend Parameters - Type:CB-CA-C! Seeking Synonym. ***",
+            "Using Synonym: CA-CA-C!",
+        ],
+        {"bond": [], "angle": records},
+    )
+
+    assert audit["accepted"] is True
+    assert audit["accepted_resolution_count"] == 2
+    assert audit["lookup"]["angle"][("C!", "CA", "CB")] == (
+        ("C!", "CA", "CA"),
+        ("CA", "CA", "CB"),
+    )
+
+
+def test_boss_synonym_without_explicit_database_source_is_rejected() -> None:
+    audit = _audit_boss_parameter_synonyms(
+        [
+            "*** Missing Angle Bend Parameters - Type:CV-CB-NS Seeking Synonym. ***",
+            "Using Synonym: CV-CB-NA",
+        ],
+        {"bond": [], "angle": []},
+    )
+
+    assert audit["accepted"] is False
+    assert audit["resolved_missing_lines"] == set()
+    assert audit["failures"][0]["failure"] == "synonym_class_absent_from_oplsaa_sb"
+
+
+def test_boss_missing_parameter_without_using_synonym_is_rejected() -> None:
+    audit = _audit_boss_parameter_synonyms(
+        [
+            "*** Missing Bond Stretch Parameters - Seeking Synonym for: CV-CA ***",
+            "*** No Synonym Found - Using Estimate ***",
+        ],
+        {"bond": [], "angle": []},
+    )
+
+    assert audit["accepted"] is False
+    assert audit["resolved_missing_lines"] == set()
+    assert audit["failures"][0]["failure"] == "missing_explicit_using_synonym_record"
+
+
+def test_explicit_boss_torsion_synonym_is_source_traceable() -> None:
+    source_record = {
+        "boss_interaction_type": 165,
+        "opls_fourier_kcal_mol": [0.0, 7.25, 0.0, 0.0],
+        "classes": ["CA", "CA", "C!", "C!"],
+        "source_file": "/authorized/oplsaa.par",
+        "source_file_sha256": "def456",
+        "source_line": 5102,
+        "source_record": "165 0.0 7.25 0.0 0.0 CA-CA-C!-C!",
+    }
+    audit = _audit_boss_torsion_synonyms(
+        ["For CV-CA-C!-C! Using CA-CA-C!-C! Type: 165"],
+        [source_record],
+    )
+
+    assert audit["accepted"] is True
+    assert audit["accepted_resolution_count"] == 1
+    provenance = _attach_bonded_source(
+        kind="proper",
+        classes=["CV", "CA", "C!", "C!"],
+        values=[0.0, 7.25, 0.0, 0.0],
+        interaction_type=165,
+        sb_records=None,
+        torsion_records=[source_record],
+        torsion_synonym_map=audit["lookup"],
+    )
+    assert provenance["specificity"] == (
+        "boss_resolved_torsion_synonym_type_and_value"
+    )
+    assert provenance["selected"] == source_record
+    assert provenance["boss_torsion_synonym_resolution"] == [
+        {
+            "boss_interaction_type": 165,
+            "synonym_classes": ["C!", "C!", "CA", "CA"],
+        }
+    ]
+
+
+def test_boss_torsion_synonym_without_database_record_is_rejected() -> None:
+    audit = _audit_boss_torsion_synonyms(
+        ["For CT-NS-CR-NB Using NB-CR-N -CT Type: 207"],
+        [],
+    )
+
+    assert audit["accepted"] is False
+    assert audit["failures"][0]["failure"] == (
+        "torsion_synonym_absent_from_oplsaa_par"
+    )
 
 
 def test_boss_potential_problem_gate_accepts_only_improper_accounting_pattern() -> None:

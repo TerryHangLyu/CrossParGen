@@ -60,6 +60,19 @@ _SEARCH_OUTPUT = re.compile(
     re.IGNORECASE,
 )
 _EXACT_MATCH_OUTPUT = re.compile(r"There are\s+(\d+)\s+exact matches", re.IGNORECASE)
+_MISSING_BOND_SYNONYM = re.compile(
+    r"Missing Bond Stretch Parameters\s*-\s*Seeking Synonym for:\s*([^*]+?)\s*\*",
+    re.IGNORECASE,
+)
+_MISSING_ANGLE_SYNONYM = re.compile(
+    r"Missing Angle Bend Parameters\s*-\s*Type:\s*(\S+)\s+Seeking Synonym",
+    re.IGNORECASE,
+)
+_USING_SYNONYM = re.compile(r"Using Synonym:\s*(\S+)", re.IGNORECASE)
+_TORSION_USING_SYNONYM = re.compile(
+    r"^\s*For\s+(.+?)\s+Using\s+(.+?)\s+Type:\s*(\d+)\s*$",
+    re.IGNORECASE,
+)
 _BOSS_IMPROPER_RECORD = re.compile(
     r"^\s*(\d+)\s+([-+0-9.]+)\s+([-+0-9.]+)\s+([-+0-9.]+)\s+"
     r"([-+0-9.]+)\s+(.+?)\s+improper torsion\b",
@@ -618,10 +631,12 @@ def _required_boss_impropers(
             family, interaction_type, basis = (
                 "O-C-X-Y", 160, "BOSS class C trigonal center with class O neighbour"
             )
-        elif atom_class == "N":
+        elif atom.GetSymbol() == "N" and atom_class in {"N", "NA"}:
             outer = neighbors
             family, interaction_type, basis = (
-                "Z-N-X-Y", 161, "BOSS class N three-coordinate center"
+                "Z-N-X-Y",
+                161,
+                f"BOSS class {atom_class} three-coordinate planar nitrogen center",
             )
         else:
             raise BossBackendError(
@@ -765,6 +780,141 @@ def _parse_boss_sb_records(oplsaa_sb: Path) -> dict[str, list[dict[str, Any]]]:
     return records
 
 
+def _canonical_class_tuple(classes: Sequence[str]) -> tuple[str, ...]:
+    values = tuple(classes)
+    reverse = tuple(reversed(values))
+    return min(values, reverse)
+
+
+def _audit_boss_parameter_synonyms(
+    out_lines: Sequence[str],
+    sb_records: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Validate BOSS's explicit ``Seeking/Using Synonym`` resolutions.
+
+    BOSS labels a missing exact class combination before reporting the explicit
+    database class combination selected as its synonym.  This is distinct from
+    ``Using Estimate``: a synonym is accepted only when the selected class is
+    present in the supplied ``oplsaa.sb`` and every occurrence resolves
+    consistently.  The numerical value is checked again while parsing the
+    emitted bond or angle table.
+    """
+
+    resolutions: list[dict[str, Any]] = []
+    lookup: dict[
+        str, dict[tuple[str, ...], tuple[tuple[str, ...], ...]]
+    ] = {
+        "bond": {},
+        "angle": {},
+    }
+    resolved_missing_lines: set[int] = set()
+    failures: list[dict[str, Any]] = []
+
+    for index, line in enumerate(out_lines):
+        match = _MISSING_BOND_SYNONYM.search(line)
+        kind = "bond"
+        if match is None:
+            match = _MISSING_ANGLE_SYNONYM.search(line)
+            kind = "angle"
+        if match is None:
+            continue
+
+        actual = tuple(value.strip() for value in match.group(1).split("-"))
+        row: dict[str, Any] = {
+            "kind": kind,
+            "actual_classes": list(actual),
+            "missing_line": index + 1,
+            "missing_text": line.strip(),
+            "accepted": False,
+        }
+        next_index = next(
+            (
+                candidate
+                for candidate in range(index + 1, min(index + 4, len(out_lines)))
+                if out_lines[candidate].strip()
+            ),
+            None,
+        )
+        synonym_match = (
+            _USING_SYNONYM.search(out_lines[next_index])
+            if next_index is not None
+            else None
+        )
+        if synonym_match is None:
+            row["failure"] = "missing_explicit_using_synonym_record"
+            failures.append(row)
+            resolutions.append(row)
+            continue
+
+        selected = tuple(
+            value.strip() for value in synonym_match.group(1).split("-")
+        )
+        row.update(
+            {
+                "synonym_classes": list(selected),
+                "using_line": next_index + 1,
+                "using_text": out_lines[next_index].strip(),
+            }
+        )
+        source_candidates = [
+            record
+            for record in sb_records[kind]
+            if _canonical_class_tuple(record["classes"])
+            == _canonical_class_tuple(selected)
+        ]
+        row["source_candidate_count"] = len(source_candidates)
+        row["source_candidates"] = source_candidates
+        if not source_candidates:
+            row["failure"] = "synonym_class_absent_from_oplsaa_sb"
+            failures.append(row)
+            resolutions.append(row)
+            continue
+
+        key = _canonical_class_tuple(actual)
+        selected_key = _canonical_class_tuple(selected)
+        previous = lookup[kind].get(key, ())
+        if previous and selected_key not in previous:
+            previous_values = {
+                tuple(record["boss_values"])
+                for record in sb_records[kind]
+                if _canonical_class_tuple(record["classes"]) in previous
+            }
+            selected_values = {
+                tuple(record["boss_values"]) for record in source_candidates
+            }
+            if previous_values != selected_values:
+                row["failure"] = (
+                    "inconsistent_synonym_values_for_same_actual_classes"
+                )
+                row["previous_synonym_classes"] = [
+                    list(classes) for classes in previous
+                ]
+                row["previous_boss_values"] = [
+                    list(values) for values in sorted(previous_values)
+                ]
+                failures.append(row)
+                resolutions.append(row)
+                continue
+
+        lookup[kind][key] = tuple(sorted({*previous, selected_key}))
+        row["accepted"] = True
+        resolved_missing_lines.add(index + 1)
+        resolutions.append(row)
+
+    return {
+        "policy": "boss51_explicit_sb_synonym_v1",
+        "accepted": not failures,
+        "resolution_count": len(resolutions),
+        "accepted_resolution_count": sum(
+            bool(row["accepted"]) for row in resolutions
+        ),
+        "failures": failures,
+        "resolutions": resolutions,
+        "lookup": lookup,
+        "resolved_missing_lines": resolved_missing_lines,
+    }
+
+
 def _parse_boss_torsion_records(oplsaa_par: Path) -> list[dict[str, Any]]:
     records = []
     source_hash = _sha256(oplsaa_par)
@@ -792,6 +942,95 @@ def _parse_boss_torsion_records(oplsaa_par: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _audit_boss_torsion_synonyms(
+    out_lines: Sequence[str],
+    torsion_records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Trace BOSS ``For ... Using ... Type`` torsion selections to oplsaa.par."""
+
+    resolutions: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    lookup: dict[
+        tuple[str, ...], tuple[tuple[int, tuple[str, ...]], ...]
+    ] = {}
+    for line_number, line in enumerate(out_lines, 1):
+        match = _TORSION_USING_SYNONYM.match(line)
+        if match is None:
+            continue
+        actual = tuple(value.strip() for value in match.group(1).split("-"))
+        selected = tuple(value.strip() for value in match.group(2).split("-"))
+        interaction_type = int(match.group(3))
+        row: dict[str, Any] = {
+            "actual_classes": list(actual),
+            "synonym_classes": list(selected),
+            "boss_interaction_type": interaction_type,
+            "output_line": line_number,
+            "output_text": line.strip(),
+            "accepted": False,
+        }
+        source_candidates = [
+            record
+            for record in torsion_records
+            if record["boss_interaction_type"] == interaction_type
+            and _canonical_class_tuple(record["classes"])
+            == _canonical_class_tuple(selected)
+        ]
+        row["source_candidate_count"] = len(source_candidates)
+        row["source_candidates"] = source_candidates
+        if not source_candidates:
+            row["failure"] = "torsion_synonym_absent_from_oplsaa_par"
+            failures.append(row)
+            resolutions.append(row)
+            continue
+
+        key = _canonical_class_tuple(actual)
+        selected_key = (interaction_type, _canonical_class_tuple(selected))
+        previous = lookup.get(key, ())
+        if previous and selected_key not in previous:
+            previous_values = {
+                tuple(record["opls_fourier_kcal_mol"])
+                for record in torsion_records
+                if (
+                    record["boss_interaction_type"],
+                    _canonical_class_tuple(record["classes"]),
+                )
+                in previous
+            }
+            selected_values = {
+                tuple(record["opls_fourier_kcal_mol"])
+                for record in source_candidates
+            }
+            if previous_values != selected_values:
+                row["failure"] = (
+                    "inconsistent_torsion_synonym_values_for_same_actual_classes"
+                )
+                row["previous_selections"] = [
+                    {
+                        "boss_interaction_type": value[0],
+                        "synonym_classes": list(value[1]),
+                    }
+                    for value in previous
+                ]
+                failures.append(row)
+                resolutions.append(row)
+                continue
+        lookup[key] = tuple(sorted({*previous, selected_key}))
+        row["accepted"] = True
+        resolutions.append(row)
+
+    return {
+        "policy": "boss51_explicit_torsion_synonym_v1",
+        "accepted": not failures,
+        "resolution_count": len(resolutions),
+        "accepted_resolution_count": sum(
+            bool(row["accepted"]) for row in resolutions
+        ),
+        "failures": failures,
+        "resolutions": resolutions,
+        "lookup": lookup,
+    }
+
+
 def _classes_match(pattern: Sequence[str], actual: Sequence[str]) -> bool:
     def one(expected: str, observed: str) -> bool:
         if expected in {"X", "Y", "Z", "??"}:
@@ -811,6 +1050,12 @@ def _attach_bonded_source(
     interaction_type: int | None,
     sb_records: dict[str, list[dict[str, Any]]] | None,
     torsion_records: list[dict[str, Any]] | None,
+    synonym_map: dict[
+        str, dict[tuple[str, ...], tuple[tuple[str, ...], ...]]
+    ] | None = None,
+    torsion_synonym_map: dict[
+        tuple[str, ...], tuple[tuple[int, tuple[str, ...]], ...]
+    ] | None = None,
     improper: bool = False,
 ) -> dict[str, Any]:
     # BOSS prints most force-field tables to three decimals even when the
@@ -828,6 +1073,26 @@ def _attach_bonded_source(
             and all(abs(float(a) - float(b)) <= tolerance for a, b in zip(row["boss_values"], values))
         ]
         specificity = "exact_class_and_value"
+        synonym_resolution = None
+        if not candidates and synonym_map is not None:
+            selected = synonym_map.get(kind, {}).get(
+                _canonical_class_tuple(actual)
+            )
+            if selected is not None:
+                candidates = [
+                    row
+                    for row in sb_records[kind]
+                    if _canonical_class_tuple(row["classes"]) in selected
+                    and all(
+                        abs(float(a) - float(b)) <= tolerance
+                        for a, b in zip(row["boss_values"], values)
+                    )
+                ]
+                specificity = "boss_resolved_synonym_class_and_value"
+                synonym_resolution = {
+                    "actual_classes": list(actual),
+                    "synonym_classes": [list(classes) for classes in selected],
+                }
     else:
         if torsion_records is None or interaction_type is None:
             return {"status": "source_database_not_supplied"}
@@ -851,12 +1116,40 @@ def _attach_bonded_source(
             specificity = "exact_class_type_and_value"
         else:
             specificity = "wildcard_class_exact_type_and_value"
+        torsion_synonym_resolution = None
+        if not candidates and not improper and torsion_synonym_map is not None:
+            selected = torsion_synonym_map.get(_canonical_class_tuple(actual))
+            if selected is not None:
+                candidates = [
+                    row
+                    for row in torsion_records
+                    if (
+                        row["boss_interaction_type"],
+                        _canonical_class_tuple(row["classes"]),
+                    )
+                    in selected
+                    and row["boss_interaction_type"] == interaction_type
+                    and all(
+                        abs(float(a) - float(b)) <= tolerance
+                        for a, b in zip(
+                            row["opls_fourier_kcal_mol"], values
+                        )
+                    )
+                ]
+                specificity = "boss_resolved_torsion_synonym_type_and_value"
+                torsion_synonym_resolution = [
+                    {
+                        "boss_interaction_type": value[0],
+                        "synonym_classes": list(value[1]),
+                    }
+                    for value in selected
+                ]
     if not candidates:
         raise BossBackendError(
             f"Could not trace BOSS {kind} parameter to the supplied database: "
             f"classes={actual}, values={tuple(values)}, type={interaction_type}"
         )
-    return {
+    result = {
         "status": "matched",
         "specificity": specificity,
         "candidate_count": len(candidates),
@@ -870,6 +1163,11 @@ def _attach_bonded_source(
         "selected": candidates[0],
         "all_matching_records": candidates,
     }
+    if kind in {"bond", "angle"} and synonym_resolution is not None:
+        result["boss_synonym_resolution"] = synonym_resolution
+    if kind == "proper" and torsion_synonym_resolution is not None:
+        result["boss_torsion_synonym_resolution"] = torsion_synonym_resolution
+    return result
 
 
 def inject_boss_improper_topology(
@@ -928,11 +1226,12 @@ def inject_boss_improper_topology(
     lines[additional_header + 1 : domain_header] = ["AUTO", *emitted]
     zmat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     audit = {
-        "policy": "boss51_graph_star_v2_hybridization_aware",
+        "policy": "boss51_graph_star_v3_na_planarity",
         "aromatic_planarity_policy": (
             "retain BOSS ring proper torsions; add type-162 graph-star terms to "
             "aromatic carbon centers independent of their specialized BOSS class; "
-            "omit the reference type-0 NS graph-star term"
+            "add the BOSS type-161 Z-N-X-Y graph-star term to planar N and NA "
+            "centers; omit the reference type-0 NS graph-star term"
         ),
         "improper_count": len(audit_rows),
         "impropers": audit_rows,
@@ -1217,6 +1516,12 @@ def parse_boss_parameters(
     target_charge: int | None = None,
     oplsaa_par_path: Path | None = None,
     oplsaa_sb_path: Path | None = None,
+    boss_synonym_map: dict[
+        str, dict[tuple[str, ...], tuple[tuple[str, ...], ...]]
+    ] | None = None,
+    boss_torsion_synonym_map: dict[
+        tuple[str, ...], tuple[tuple[int, tuple[str, ...]], ...]
+    ] | None = None,
 ) -> dict[str, Any]:
     zmat = parse_boss_zmat(zmat_path)
     real_ids = zmat["real_atom_ids"]
@@ -1314,6 +1619,7 @@ def parse_boss_parameters(
                         interaction_type=None,
                         sb_records=sb_records,
                         torsion_records=torsion_records,
+                        synonym_map=boss_synonym_map,
                     ),
                 }
     angles = {}
@@ -1339,6 +1645,7 @@ def parse_boss_parameters(
                         interaction_type=None,
                         sb_records=sb_records,
                         torsion_records=torsion_records,
+                        synonym_map=boss_synonym_map,
                     ),
                 }
     propers: dict[tuple[int, ...], dict[str, Any]] = {}
@@ -1365,6 +1672,7 @@ def parse_boss_parameters(
                         interaction_type=row["boss_interaction_type"],
                         sb_records=sb_records,
                         torsion_records=torsion_records,
+                        torsion_synonym_map=boss_torsion_synonym_map,
                     ),
                 }
             )
@@ -1398,6 +1706,7 @@ def parse_boss_parameters(
                         interaction_type=row["boss_interaction_type"],
                         sb_records=sb_records,
                         torsion_records=torsion_records,
+                        torsion_synonym_map=boss_torsion_synonym_map,
                         improper=True,
                     ),
                 }
@@ -1631,6 +1940,26 @@ class BossBackend:
         for required in ("out", "sum"):
             if not (work_dir / required).is_file():
                 raise BossBackendError(f"BOSS did not create required output {required}")
+        out_lines = (work_dir / "out").read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+        synonym_audit = _audit_boss_parameter_synonyms(
+            out_lines, _parse_boss_sb_records(self.toolchain.oplsaa_sb)
+        )
+        synonym_lookup = synonym_audit.pop("lookup")
+        resolved_missing_lines = synonym_audit.pop("resolved_missing_lines")
+        _write_json(
+            work_dir / "boss_synonym_resolution_audit.json", synonym_audit
+        )
+        torsion_synonym_audit = _audit_boss_torsion_synonyms(
+            out_lines, _parse_boss_torsion_records(self.toolchain.oplsaa_par)
+        )
+        torsion_synonym_lookup = torsion_synonym_audit.pop("lookup")
+        _write_json(
+            work_dir / "boss_torsion_synonym_audit.json",
+            torsion_synonym_audit,
+        )
+
         findings = []
         blocking = []
         for name in (
@@ -1645,14 +1974,20 @@ class BossBackend:
             ):
                 exact_match = _EXACT_MATCH_OUTPUT.search(line)
                 if _SEARCH_OUTPUT.search(line) or exact_match:
+                    resolved_synonym = (
+                        name == "out" and line_number in resolved_missing_lines
+                    )
                     row = {
                         "file": name,
                         "line": line_number,
                         "text": line.strip(),
-                        "blocking": bool(_BLOCKING_OUTPUT.search(line)),
+                        "blocking": bool(_BLOCKING_OUTPUT.search(line))
+                        and not resolved_synonym,
                         "category": (
                             "multiple_exact_parameter_matches"
                             if exact_match
+                            else "resolved_boss_parameter_synonym"
+                            if resolved_synonym
                             else "searched_diagnostic"
                         ),
                         "exact_match_candidate_count": (
@@ -1662,15 +1997,26 @@ class BossBackend:
                     findings.append(row)
                     if row["blocking"]:
                         blocking.append(row)
+        if not torsion_synonym_audit["accepted"]:
+            row = {
+                "file": "boss_torsion_synonym_audit.json",
+                "line": None,
+                "text": (
+                    f"{len(torsion_synonym_audit['failures'])} BOSS torsion "
+                    "synonym selections lack consistent oplsaa.par provenance"
+                ),
+                "blocking": True,
+                "category": "unresolved_boss_torsion_synonym",
+                "exact_match_candidate_count": None,
+            }
+            findings.append(row)
+            blocking.append(row)
         if blocking:
             _write_json(work_dir / "boss_output_findings.json", findings)
             raise BossBackendError(
                 f"BOSS output contains {len(blocking)} blocking missing/estimate/error findings"
             )
         _write_json(work_dir / "boss_output_findings.json", findings)
-        out_lines = (work_dir / "out").read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines()
         parsed = parse_boss_parameters(
             molecule,
             zmat_path=work_dir / "ZMAT",
@@ -1683,6 +2029,8 @@ class BossBackend:
             target_charge=target_charge,
             oplsaa_par_path=self.toolchain.oplsaa_par,
             oplsaa_sb_path=self.toolchain.oplsaa_sb,
+            boss_synonym_map=synonym_lookup,
+            boss_torsion_synonym_map=torsion_synonym_lookup,
         )
         potential_problem_audit = _audit_boss_potential_problems(
             out_lines, len(parsed["impropers"])

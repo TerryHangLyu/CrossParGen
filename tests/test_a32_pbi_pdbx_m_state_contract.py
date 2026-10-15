@@ -124,9 +124,23 @@ def test_a32_forcefield_script_uses_verified_m_state_contract() -> None:
         "--chains 10",
         "--cus-per-chain 150",
         "--crosslinks 120",
-        "--force-field-backend ligpargen-full",
+        "--force-field-backend boss-direct",
         "--ligpargen-charge-source resp",
+        "--boss-max-atoms 900",
         "--auto-resp",
         "--portable-package-out",
     ):
         assert expected in text
+    assert "--ligpargen-command" not in text
+    assert "A32_M_PBI_PDBX_BOSS_DIRECT_RESP.cpgpkg" in text
+
+
+def test_a32_dry2d_uses_direct_boss_resp_package() -> None:
+    dry2d_script = (
+        REPO_ROOT
+        / "scripts"
+        / "benchmarks"
+        / "run_a32_pbi_pdbx_m_state_dry2d.sh"
+    ).read_text(encoding="utf-8")
+    assert "A32_M_PBI_PDBX_BOSS_DIRECT_RESP.cpgpkg" in dry2d_script
+    assert "A32_M_PBI_PDBX_LIGPARGEN_RESP.cpgpkg" not in dry2d_script

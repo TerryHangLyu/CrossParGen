@@ -6,8 +6,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CONDA_ROOT="${CONDA_ROOT:-/home/terry/Desktop/Software/miniconda3}"
 ENV_NAME="${CROSSPARGEN_ENV_NAME:-xpoly-gpu}"
 WORK_ROOT="${A32_WORK_ROOT:-${REPO_ROOT}/../xpoly_tier1_forcefield_packages/A32_PBI_PDBX_M_STATE}"
-PACKAGE_DIR="${WORK_ROOT}/chemistry_work_m_state_n3_v2"
-PACKAGE_ARCHIVE="${WORK_ROOT}/A32_M_PBI_PDBX_LIGPARGEN_RESP.cpgpkg"
+PACKAGE_DIR="${WORK_ROOT}/chemistry_work_m_state_boss_direct_v1"
+PACKAGE_ARCHIVE="${WORK_ROOT}/A32_M_PBI_PDBX_BOSS_DIRECT_RESP.cpgpkg"
 RUNTIME_HELPER="${SCRIPT_DIR}/forcefield_worker_runtime.sh"
 
 source "${RUNTIME_HELPER}"
@@ -20,7 +20,6 @@ export PYTHONNOUSERSITE=1
 export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export BOSSdir="${BOSSdir:-/home/terry/Desktop/Software/boss}"
 
-LIGPARGEN_COMMAND="${CROSSPARGEN_LIGPARGEN:-${CONDA_ROOT}/envs/ligpargen/bin/ligpargen}"
 QM_PYTHON="${CROSSPARGEN_QM_PYTHON:-${CONDA_ROOT}/envs/xpoly-gpu/bin/xpoly-qm-python}"
 XTB_COMMAND="${CROSSPARGEN_XTB:-${CONDA_ROOT}/envs/xpoly-qm/bin/xtb}"
 RESP_NPROCS="${CROSSPARGEN_RESP_NPROCS:-8}"
@@ -34,7 +33,6 @@ if [[ -f "${PACKAGE_ARCHIVE}" ]]; then
   exit 0
 fi
 
-benchmark_require_executable "${LIGPARGEN_COMMAND}" "LigParGen"
 benchmark_require_executable "${QM_PYTHON}" "managed QM Python"
 benchmark_require_executable "${XTB_COMMAND}" "xTB"
 benchmark_require_directory "${BOSSdir}" "BOSS"
@@ -55,8 +53,9 @@ python -m crosspargen.cli copolymer-input \
   --cus-per-chain 150 \
   --crosslinks 120 \
   --box-height-nm 10.0 \
-  --force-field-backend ligpargen-full \
+  --force-field-backend boss-direct \
   --ligpargen-charge-source resp \
+  --boss-max-atoms 900 \
   --auto-resp-cap \
   --auto-resp \
   --qm-backend auto \
@@ -65,7 +64,6 @@ python -m crosspargen.cli copolymer-input \
   --resp-max-parallel 1 \
   --resp-nprocs "${RESP_NPROCS}" \
   --freq yes \
-  --ligpargen-command "${LIGPARGEN_COMMAND}" \
   --ligpargen-bossdir "${BOSSdir}" \
   --portable-package-out "${PACKAGE_ARCHIVE}" \
   --out-dir "${PACKAGE_DIR}"

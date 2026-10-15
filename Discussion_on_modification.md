@@ -18135,3 +18135,139 @@ counterion final validation 等共享路径，修复同时覆盖 dry2d 和 bulk3
 0 个非周期越界，402 条 xy 周期显示跨盒键仍被报告，但 `accepted_membrane_geometry=true`。该隔离测试
 未修改生产 run-dir，也未运行 GROMACS/LAMMPS；修复后重复完整命令应复用 accepted dynamics audit，
 只重跑过期的最终验收，而不重复 11 ns。
+
+用户在无环 QC 修复后重新提交剩余 T1 串行任务并再次询问是否退出。本轮 A10 已成功自动恢复并完整
+完成：修复后的 ringless membrane geometry 验收通过，随后 adaptive annealing energy search 从 cycle 3
+继续，到 cycle 7 达到 patience 条件，最终 `dry2d_completion_audit.accepted=true`；A10 力场包和 10 nm
+二维膜状态均为 completed。总控随后进入 A32，但 A32 力场阶段于 20:57 以 code 2 fail closed，故
+A31/A44-F3 尚未启动。
+
+A32 的直接物理/工具边界是交联态 neighborhood typing model 过大：
+`branch_context_7781fe0f553c8174_typing_model` 封端后有 234 个原子，而 runner 将
+`ligpargen_max_atoms` 设为 200。普通 CU0 START/NORMAL/END 和 CU0_BRANCH 的 radius 2/3 片段均成功，
+但 XLINK radius 2 在调用 LigParGen 前即以 `Local LigParGen model has 234 atoms after capping; limit is 200`
+拒绝，尚未进入 RESP/QM。`crosslinked_overlapping_fragment_audit.json` 中保存了这一真实原因。顶层随后
+报告 `did not produce two consecutive overlap fragments with identical ... assignments`，这是因为被尺寸
+门槛跳过后没有形成两份可比较片段而产生的笼统级联错误，不代表已经实际比较并发现参数冲突。后续
+修复需要分别处理模型尺寸策略和错误传播：不能只提高上限而不验证本地 BOSS/LigParGen 对 234 原子
+模型的实际能力，也不能继续让“未运行/样本不足”伪装成“重叠参数不一致”。
+
+## 2026-10-15: A32 direct BOSS 5.1 route
+
+The user asked whether the A32 PBI/PDBX M-state chemistry can bypass the
+LigParGen-full 200-atom local-model policy and invoke BOSS 5.1 directly.
+CrossParGen already provides the independent `boss-direct` backend; its default
+model limit is 900 atoms, and its regression suite includes a 242-atom direct
+BOSS model.  Therefore the 234-atom capped A32 branch-context model is not
+excluded by CrossParGen's direct-BOSS size policy.  This does not yet prove that
+BOSS will parameterize the A32 heteroaromatic model successfully, so the next
+step should be an isolated force-field-only A32 run through `boss-direct`, with
+all atom-mapping, bonded/nonbonded coverage, overlap-consensus, and potential-
+problem gates retained.  BOSS charges must not be accepted as production
+charges: the resulting package is production-eligible only after the existing
+explicit QM/RESP calculation, provenance validation, charge projection, and
+charge-closure checks pass.  The dry2d build should start only after this
+force-field package is accepted.  The current top-level overlap error should
+also be improved later because the immediate failure was the 200-atom policy,
+not a demonstrated disagreement between two generated overlap fragments.
+
+The user then approved an A32-only runner change.  The force-field runner now
+selects `boss-direct`, explicitly retains `resp` as the charge source, and sets
+the direct-BOSS model ceiling to 900 atoms.  It no longer requires or passes a
+LigParGen executable.  To prevent reuse of partial output from the failed
+LigParGen-full attempt, the direct route uses a new
+`chemistry_work_m_state_boss_direct_v1` work directory and publishes
+`A32_M_PBI_PDBX_BOSS_DIRECT_RESP.cpgpkg`; the A32 dry2d runner consumes that
+same archive.  The combined runner still starts dry2d only after immutable
+package validation succeeds, so a BOSS mapping, coverage, consensus, RESP, or
+charge-closure failure remains fail-closed at the force-field boundary.
+
+The first real A32 direct-BOSS submission exited with code 2 before RESP or
+dry2d.  The size-policy hypothesis was resolved positively: BOSS 5.1 completed
+`autozmat` and `typeQLJ(no QM)` for every attempted radius, including the
+234-atom radius-7 model, so neither the former 200-atom LigParGen policy nor a
+BOSS atom-count failure is the blocker.  CrossParGen then failed closed while
+constructing explicit impropers because the direct backend has no audited
+improper-family mapping for a three-coordinate BOSS `NA` nitrogen at source
+atom 10.  Radius 2 through 7 all report the same precise blocker.  No QM/RESP
+calculation and no membrane build started.  This is a direct-BOSS backend
+coverage gap for the PBI nitrogen environment; it must be resolved from BOSS
+parameter semantics and tested rather than bypassed or assigned an arbitrary
+improper.  The generic top-level overlap-consensus message remains secondary
+and misleading because no fragment passed far enough to form a comparison.
+
+The `NA` blocker was then checked against three independent local sources.
+BOSS 5.1 `oplsaa.par` defines interaction 161 as the pure-V2
+`Z-N-X-Y` improper (`V2=5.0 kcal/mol`) and contains dedicated `NA` atom types
+for pyrrole, imidazole, indole, and benzimidazole environments.  The bundled
+BOSS benzimidazole reference uses `AUTO` bonded expansion.  Most decisively,
+the earlier LigParGen+BOSS run for the identical 126-atom A32 branch fragment
+expanded every proton-bearing `NA` center to type 161, which LigParGen exports
+to GROMACS as function-4 phase 180, force constant 10.460 kJ/mol, multiplicity
+2.  The reacted aromatic `NS` center instead carries the already implemented
+zero-energy type-0 term.  The direct backend was therefore missing an audited
+case rather than encountering ambiguous chemistry.  Its graph-star policy was
+updated narrowly to map planar three-coordinate `N` and `NA` to type 161 while
+retaining `NS -> type 0` and omitting impropers for pyramidal saturated amines.
+A pyrrolic-NA regression now locks this distinction.
+
+The next isolated direct-BOSS run exposed a second overly conservative gate.
+BOSS prints `Missing ... Seeking Synonym` when an exact bond or angle class is
+absent, but in A32 it immediately followed every such line with an explicit
+`Using Synonym` selection.  The selected class combinations and numerical
+parameters are present in the installed BOSS 5.1 `oplsaa.sb`; the earlier
+LigParGen route used the same BOSS numerical values and merely materialized
+them under generated local atom types.  Proper torsions use the analogous
+`For <actual> Using <source> Type: <id>` record, whose selected type and class
+combination are present in `oplsaa.par`.  CrossParGen previously classified the
+initial word `Missing` as fatal without auditing the following resolution.
+
+The direct backend now pairs each bond/angle request with its explicit
+`Using Synonym`, traces that source class and value to `oplsaa.sb`, and writes
+`boss_synonym_resolution_audit.json`.  It similarly traces each proper-torsion
+selection by both interaction type and class tuple to `oplsaa.par`, writing
+`boss_torsion_synonym_audit.json`.  An absent `Using Synonym`, `Using Estimate`,
+an absent source row, or conflicting numerical values for repeated resolutions
+remains a hard failure.  This is therefore provenance recovery for BOSS's own
+database lookup, not acceptance of estimated or invented parameters.  The real
+A32 run produced ten accepted bond/angle synonym audits (438 resolution rows)
+and ten accepted torsion audits (4,644 resolution rows).
+
+After those gates passed, A32 revealed a genuine RTP projection identity bug.
+Two proper torsions normalized to the same entry
+`('+N01', '+CPL', 'CPR', 'C013')`, although one came from a NORMAL-to-BRANCH
+boundary (`CA-C!-CR-NA`, 8.368 kJ/mol amplitude) and the other from a
+NORMAL-to-END boundary (`CA-C!-CR-NB`, 6.65256 kJ/mol).  Both BOSS assignments
+are source-traceable and chemically distinct.  The prior owner rule stored both
+entries on the earlier NORMAL residue; because neighboring NORMAL and BRANCH
+atoms intentionally share RTP names for chain connectivity, that erased the
+neighbor state and created a false parameter conflict.
+
+Cross-residue bonded interactions that touch a START, END, or BRANCH residue
+are now owned by that state-specific residue.  Relative `+`/`-` atom references
+still encode the same covalent interaction, but the RTP identity retains the
+chemical boundary state.  Ordinary NORMAL-only interactions and XLINK/BRANCH
+special-bond lookup behavior are unchanged.  A focused regression reproduces
+the A32 NORMAL-to-BRANCH and NORMAL-to-END propers, verifies their distinct
+owners and relative references, and proves both numerical values coexist
+without weakening overlap consensus.
+
+The final force-field-only A32 isolation run used the existing chemical package
+in `/tmp`, invoked direct BOSS for all overlap fragments, and deliberately did
+not run RESP or dry2d.  It completed with `success=true`, generated all 14
+files in `BOSS_DIRECT.ff`, and reported no force-field blocker.
+`production_ready=false` is expected in this isolation because production RESP
+charges were intentionally absent; the production runner still requires RESP,
+charge closure, immutable package validation, and only then starts dry2d.  The
+failed LigParGen control with a raised 260-atom policy still exited on the
+234-atom XLINK model, confirming that direct BOSS is necessary rather than a
+mere limit increase.
+
+Final verification used 68 focused force-field/A32 tests plus the complete
+suite: 735 passed and 8 environment-dependent tests were skipped.  Python
+`compileall`, shell syntax checks for the A32 force-field/dry2d/combined
+runners, and `git diff --check` all passed.  The old production submission is
+confirmed stopped (`failed_or_interrupted`, PID 10471, exit code 2), with no A32
+process remaining and no RESP or dry2d stage started.  Its existing partial
+work directory can be deterministically regenerated by the same combined
+runner; no completed immutable A32 package exists to be accidentally reused.

@@ -255,6 +255,26 @@ def _owner_descriptor(
     if _is_special_interaction(descriptors):
         return None
     states = {str(row["state"]) for row in descriptors}
+    if len(states) > 1:
+        state_specific = [
+            row
+            for row in descriptors
+            if str(row["state"]).endswith(("_START", "_END", "_BRANCH"))
+        ]
+        if state_specific:
+            # A NORMAL residue cannot condition a +next/-previous RTP entry on
+            # whether its neighbour is START, END, or BRANCH.  Store such an
+            # interaction on the state-specific residue so chemically distinct
+            # boundary parameters retain distinct RTP identities.
+            preferred = (
+                state_specific
+                if kind == "bond"
+                else [row for row in descriptors[1:3] if row in state_specific]
+            )
+            candidates = preferred or state_specific
+            positioned = [row for row in candidates if row["position"] is not None]
+            if positioned:
+                return min(positioned, key=lambda row: row["position"])
     if kind == "angle":
         return descriptors[1]
     if kind == "improper":
@@ -638,7 +658,12 @@ def _merge_consensus(
         raise ValueError(
             "LigParGen overlap contexts disagree for "
             f"{record['kind']} {record['key_atom_refs']}: "
-            f"{prior['parameters']} != {record['parameters']}"
+            f"{prior['parameters']} != {record['parameters']}; "
+            f"prior_contexts={prior['contexts']} current_context={context} "
+            f"prior_state_atoms={prior.get('atom_refs')} "
+            f"current_state_atoms={record.get('atom_refs')} "
+            f"prior_source_atoms={prior.get('source_atoms')} "
+            f"current_source_atoms={record.get('source_atoms')}"
         )
     prior["contexts"].append(context)
 
