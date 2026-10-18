@@ -623,6 +623,129 @@ A B 0.140 200000
     assert text.count("3 4 5 6 3") == 1
 
 
+def _write_state_incompatible_neighbor_fixture(
+    tmp_path: Path, *, branch_rtp_contains_h: bool
+) -> tuple[Path, Path]:
+    branch_h = "H LP_H 0.0 1\n" if branch_rtp_contains_h else ""
+    rtp = tmp_path / "aminoacids.rtp"
+    rtp.write_text(
+        """[ bondedtypes ]
+1 1 3 4 1 3 1 0
+[ S00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+ [ bonds ]
+A B 0.140 200000
+B +A 0.150 205000
+ [ dihedrals ]
+A B +A +H 1 2 3 4 5 6
+[ B00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+"""
+        + branch_h
+        + """ [ bonds ]
+A B 0.140 200000
+-B A 0.150 205000
+B +A 0.150 205000
+[ E00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+ [ bonds ]
+A B 0.140 200000
+-B A 0.150 205000
+""",
+        encoding="ascii",
+    )
+    topology = tmp_path / "topol.top"
+    topology.write_text(
+        """[ atoms ]
+1 LP_A 1 S00 A 1 0.0 12.011
+2 LP_B 1 S00 B 1 0.0 12.011
+3 LP_A 2 B00 A 2 0.0 12.011
+4 LP_B 2 B00 B 2 0.0 12.011
+5 LP_A 3 E00 A 3 0.0 12.011
+6 LP_B 3 E00 B 3 0.0 12.011
+[ bonds ]
+1 2 1 0.140 200000
+2 3 1 0.150 205000
+3 4 1 0.140 200000
+4 5 1 0.150 205000
+5 6 1 0.140 200000
+[ pairs ]
+1 4 1
+2 5 1
+3 6 1
+""",
+        encoding="ascii",
+    )
+    return rtp, topology
+
+
+def test_explicit_topology_gate_skips_cross_residue_row_incompatible_with_branch_state(
+    tmp_path: Path,
+) -> None:
+    rtp, topology = _write_state_incompatible_neighbor_fixture(
+        tmp_path, branch_rtp_contains_h=False
+    )
+
+    audit = enforce_explicit_ligpargen_topology([topology], rtp_path=rtp)
+
+    assert audit["accepted"] is True
+    assert audit["state_incompatible_cross_residue_declaration_count"] == 1
+    normalization = audit["physical_interaction_normalization"][0]
+    skipped = normalization["state_incompatible_cross_residue_declarations"]
+    assert skipped == [
+        {
+            "topology": str(topology),
+            "reason": "cross_residue_reference_not_in_actual_neighbor_state",
+            "residue_index": 1,
+            "residue": "S00",
+            "kind": "proper",
+            "atom_refs": ["A", "B", "+A", "+H"],
+            "missing_atom_ref": "+H",
+            "target_residue_index": 2,
+            "target_residue": "B00",
+            "target_rtp_atom_count": 2,
+            "target_topology_atom_count": 2,
+        }
+    ]
+    equivalence = audit["rtp_topology_equivalence"][0]
+    assert equivalence["state_incompatible_cross_residue_declaration_count"] == 1
+    assert equivalence["expected_counts"].get("proper", 0) == 0
+
+
+def test_explicit_topology_gate_rejects_missing_neighbor_atom_declared_by_branch_rtp(
+    tmp_path: Path,
+) -> None:
+    rtp, topology = _write_state_incompatible_neighbor_fixture(
+        tmp_path, branch_rtp_contains_h=True
+    )
+    audit_path = tmp_path / "audit.json"
+
+    with pytest.raises(RuntimeError, match="parameter provenance"):
+        enforce_explicit_ligpargen_topology(
+            [topology], rtp_path=rtp, audit_path=audit_path
+        )
+
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert audit["accepted"] is False
+    assert audit["state_incompatible_cross_residue_declaration_count"] == 0
+    assert audit["failures"] == [
+        {
+            "topology": str(topology),
+            "reason": "rtp_atom_reference_absent_from_topology",
+            "residue_index": 1,
+            "residue": "S00",
+            "kind": "proper",
+            "atom_ref": "+H",
+        }
+    ]
+
+
 def test_explicit_topology_gate_rejects_same_priority_rtp_conflict(
     tmp_path: Path,
 ) -> None:

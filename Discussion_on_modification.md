@@ -18965,3 +18965,34 @@ work in the development tree. The existing A32 portable chemistry package can
 therefore be reused; rerunning the normal A32 submit script should rebuild the
 failed first-dry topology staging under the corrected gate rather than repeat
 the completed RESP parameterization.
+
+After the user resubmitted A32, an initial process check from the isolated
+command sandbox incorrectly appeared to show that the recorded host PID was
+absent. A host-namespace process inspection confirmed that the pipeline was
+still running normally: the parent submit pipeline, `dry2d-build`,
+`make_dry_cleanup`, Open MPI launcher, and eight LAMMPS ranks were all alive.
+The corrected strict direct-BOSS topology gate had already passed with zero
+failures, 160 overlapping RTP declarations resolved, and 110 duplicate proper
+rows removed. The workflow had advanced to the pre-anneal initial packed-source
+LAMMPS cleanup and reached approximately step 7750 of 200000 with no Lost atoms,
+NaN, or new runtime error. Process state for nohup jobs must therefore be
+checked in the host PID namespace rather than inferred from the tool sandbox.
+## 2026-10-18 A32 resubmission runtime check
+
+The resubmitted A32 PBI/PDBX M-state pipeline was checked at 2026-10-18 13:42 +08:00. The wrapper, `crosspargen dry2d-build`, and GROMACS processes were all still alive; the active calculation was the first-dry 11 ns annealing (`gmx mdrun -ntmpi 1 -ntomp 8`, GPU nonbonded/PME/bonded offload). The strict BOSS-direct topology gate and initial cleanup had already been passed. The local soft repair reduced the reported geometry to `bond fail=0`, `missing_params=0`, and `piercing_count=0`. The strict-topology traceback visible earlier in the cumulative nohup log belongs to the previous failed invocation and is not a failure of the current run.
+
+## 2026-10-18 A32 post-crosslink topology failure
+
+The resubmitted A32 pipeline exited with code 2 at 2026-10-18 17:06 +08:00. The first-dry annealing itself completed to 11000 ps, the pre-crosslink cleanup recovered to zero bond failures and zero ring piercings, and the selector produced an accepted 120-link plan. The actual primary failure was the post-crosslink strict direct-BOSS topology gate: five `S00` proper-dihedral declarations referenced `+H12`, but that referenced atom was absent from the corresponding final topology residues (`rtp_atom_reference_absent_from_topology`). `grompp_returncode=0` and `missing_params=0`; CrossParGen correctly failed closed because RTP/final-topology equivalence was not established. This is distinct from the previous 50-failure uncrosslinked topology issue.
+
+## 2026-10-18 Clarification of A32 completion wording
+
+For A32, “completed” must be qualified by stage. Only the uncrosslinked first-dry 11 ns annealing, pre-crosslink cleanup, and selector completed successfully. The complete dry2d membrane build did not complete: it exited with code 2 at the post-crosslink strict direct-BOSS topology gate, before post-crosslink cleanup, formal annealing, and final membrane acceptance. Future status reports should state “intermediate stage completed” rather than “task completed” unless `dry2d_completion_audit.json` has `accepted=true`.
+
+## 2026-10-18 Root cause of the A32 post-crosslink topology-gate failure
+
+The five A32 failures are a state-adjacency defect rather than missing BOSS parameters. The `S00` start residue contains a forward cross-residue proper dihedral that references `+H12` in the next residue. That declaration is valid for an `S00 -> N00` adjacency. In five chains, however, the selector converted the second residue to the reacted branch state `B00` (global residue pairs 151->152, 301->302, 751->752, 901->902, and 1051->1052). `B00` has 35 atoms and intentionally lacks `H12` and `H13`, whereas `N00` retains `H12`. The `S00` RTP interaction was not made state-aware or suppressed for `S00 -> B00`, so the strict gate found five stale `+H12` references. GROMACS `grompp` returned zero because it omitted an interaction whose referenced atom was absent, but CrossParGen's direct-BOSS equivalence gate correctly rejected that silent loss. The needed correction is state-aware cross-residue interaction projection for start/normal/end-to-branch adjacencies, not adding a fictitious hydrogen or weakening the gate.
+
+## 2026-10-18 State-aware cross-residue RTP projection repair
+
+The direct-BOSS strict topology implementation now distinguishes an inapplicable cross-residue declaration from a damaged topology. A declaration is omitted only when the missing reference is external (`+` or `-`), the actual adjacent residue exists, that residue's own RTP atom set explicitly excludes the referenced atom, and the complete adjacent topology atom set exactly matches its RTP state. Every omission is recorded as `cross_residue_reference_not_in_actual_neighbor_state`. Local missing atoms and atoms declared by the adjacent RTP but missing from the topology still fail closed. On the real A32 post-crosslink topology, the read-only expansion classified exactly the five `S00 -> B00` `+H12` propers this way with zero construction errors. A full strict-gate run on a `/tmp` topology copy passed with zero RTP-equivalence and 1-4-pair failures. Focused tests passed (`66 passed, 1 skipped`), and the complete suite passed (`752 passed, 8 skipped`); compileall and `git diff --check` also passed.

@@ -1517,6 +1517,14 @@ def enforce_explicit_ligpargen_topology(
             int(row.get("replaced_topology_parameter_count", 0))
             for row in normalization_audits
         ),
+        "state_incompatible_cross_residue_declaration_count": sum(
+            int(
+                row.get(
+                    "state_incompatible_cross_residue_declaration_count", 0
+                )
+            )
+            for row in normalization_audits
+        ),
         "stock_gromacs_bonded_fallback_used": False,
         "exact_bonded_registry": str(bonded_path) if bonded_path else None,
         "atom_projection_registry": (
@@ -1584,6 +1592,39 @@ def _parse_explicit_rtp(path: Path) -> tuple[dict[str, int], dict[str, dict[str,
                 }
             )
     return functions, residues
+
+
+def _parse_explicit_rtp_atom_names(path: Path) -> dict[str, set[str]]:
+    """Return the declared atom-name set for every explicit RTP state."""
+
+    section = ""
+    residue = ""
+    atoms: dict[str, set[str]] = {}
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        stripped = raw.split(";", 1)[0].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            label = stripped.strip("[] ")
+            lower = label.lower()
+            if lower == "bondedtypes" or lower in {
+                "atoms",
+                "bonds",
+                "angles",
+                "dihedrals",
+                "impropers",
+            }:
+                section = lower
+            else:
+                residue = label
+                atoms.setdefault(residue, set())
+                section = ""
+            continue
+        if residue and section == "atoms":
+            fields = stripped.split()
+            if fields:
+                atoms[residue].add(fields[0])
+    return atoms
 
 
 def _interaction_signature(
@@ -1677,12 +1718,14 @@ def _expand_explicit_rtp_expectations(
     """Resolve overlapping residue-relative RTP declarations once per site."""
 
     _functions, rtp_residues = _parse_explicit_rtp(rtp_path)
+    rtp_atom_names = _parse_explicit_rtp_atom_names(rtp_path)
     atoms = atoms if atoms is not None else _topology_atom_layout(topology_path)
     atom_by_residue_name = {
         (row["residue_occurrence"], row["atom_name"]): row["index"]
         for row in atoms
     }
     residue_occurrences: dict[int, str] = {}
+    topology_atom_names: dict[int, set[str]] = defaultdict(set)
     for row in atoms:
         occurrence = int(row["residue_occurrence"])
         prior = residue_occurrences.setdefault(occurrence, row["residue"])
@@ -1691,14 +1734,18 @@ def _expand_explicit_rtp_expectations(
                 f"Topology residue occurrence {occurrence} has names {prior} and "
                 f"{row['residue']}"
             )
+        topology_atom_names[occurrence].add(str(row["atom_name"]))
 
     candidates: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     construction_errors: list[dict[str, Any]] = []
+    state_incompatible_declarations: list[dict[str, Any]] = []
+    raw_declaration_count = 0
     for residue_index, residue_name in residue_occurrences.items():
         if residue_name not in rtp_residues:
             continue
         for kind, entries in rtp_residues[residue_name].items():
             for entry in entries:
+                raw_declaration_count += 1
                 indices = []
                 for atom_ref in entry["atom_refs"]:
                     offset = (
@@ -1711,6 +1758,42 @@ def _expand_explicit_rtp_expectations(
                     atom_name = atom_ref[1:] if offset else atom_ref
                     key = (residue_index + offset, atom_name)
                     if key not in atom_by_residue_name:
+                        target_occurrence = residue_index + offset
+                        target_residue = residue_occurrences.get(
+                            target_occurrence
+                        )
+                        target_rtp_atoms = rtp_atom_names.get(target_residue or "")
+                        target_topology_atoms = topology_atom_names.get(
+                            target_occurrence, set()
+                        )
+                        if (
+                            offset != 0
+                            and target_residue is not None
+                            and target_rtp_atoms is not None
+                            and atom_name not in target_rtp_atoms
+                            and target_topology_atoms == target_rtp_atoms
+                        ):
+                            state_incompatible_declarations.append(
+                                {
+                                    "topology": str(topology_path),
+                                    "reason": (
+                                        "cross_residue_reference_not_in_actual_"
+                                        "neighbor_state"
+                                    ),
+                                    "residue_index": residue_index,
+                                    "residue": residue_name,
+                                    "kind": kind,
+                                    "atom_refs": list(entry["atom_refs"]),
+                                    "missing_atom_ref": atom_ref,
+                                    "target_residue_index": target_occurrence,
+                                    "target_residue": target_residue,
+                                    "target_rtp_atom_count": len(target_rtp_atoms),
+                                    "target_topology_atom_count": len(
+                                        target_topology_atoms
+                                    ),
+                                }
+                            )
+                            break
                         construction_errors.append(
                             {
                                 "topology": str(topology_path),
@@ -1826,7 +1909,10 @@ def _expand_explicit_rtp_expectations(
         "overlaps": overlaps,
         "precedence_selections": precedence_selections,
         "conflicts": conflicts,
-        "raw_declaration_count": sum(len(rows) for rows in candidates.values()),
+        "state_incompatible_cross_residue_declarations": (
+            state_incompatible_declarations
+        ),
+        "raw_declaration_count": raw_declaration_count,
     }
 
 
@@ -1854,6 +1940,12 @@ def _normalize_topology_against_explicit_rtp(
             "conflicts": expansion["conflicts"],
             "removed_topology_duplicate_count": 0,
             "replaced_topology_parameter_count": 0,
+            "state_incompatible_cross_residue_declaration_count": len(
+                expansion["state_incompatible_cross_residue_declarations"]
+            ),
+            "state_incompatible_cross_residue_declarations": expansion[
+                "state_incompatible_cross_residue_declarations"
+            ],
             "failures": expansion["construction_errors"],
         }
 
@@ -1985,6 +2077,12 @@ def _normalize_topology_against_explicit_rtp(
         "removed_topology_duplicates": removed,
         "replaced_topology_parameter_count": len(replaced),
         "replaced_topology_parameters": replaced,
+        "state_incompatible_cross_residue_declaration_count": len(
+            expansion["state_incompatible_cross_residue_declarations"]
+        ),
+        "state_incompatible_cross_residue_declarations": expansion[
+            "state_incompatible_cross_residue_declarations"
+        ],
         "failures": [],
         "policy": (
             "One numerical topology row per physical RTP interaction; "
@@ -2143,6 +2241,12 @@ def _audit_topology_against_explicit_rtp(
         "state_specific_precedence_selection_count": len(
             expansion["precedence_selections"]
         ),
+        "state_incompatible_cross_residue_declaration_count": len(
+            expansion["state_incompatible_cross_residue_declarations"]
+        ),
+        "state_incompatible_cross_residue_declarations": expansion[
+            "state_incompatible_cross_residue_declarations"
+        ],
         "mismatches": mismatches,
     }
 
