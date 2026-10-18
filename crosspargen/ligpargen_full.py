@@ -1230,13 +1230,18 @@ def enforce_explicit_ligpargen_topology(
         str | Path, list[dict[str, Any]]
     ] | None = None,
 ) -> dict[str, Any]:
-    """Reject type lookups and remove only provable pdb2gmx proper duplicates.
+    """Publish and audit a one-row-per-interaction explicit topology.
 
     pdb2gmx can emit one lookup-only proper for a central bond even when an RTP
     entry spanning both the previous and next residue supplied the numerical RB
     term. The duplicate is removed only when the same atom quartet also has an
     explicit numerical function-3 row. Every other lookup-only bonded row fails
     closed, because resolving it would permit an undeclared parameter source.
+
+    Adjacent RTP residues can also both declare the same physical boundary
+    interaction. Those declarations are resolved with chemistry-state-specific
+    ownership and the numerical topology is normalized to one row before the
+    exact RTP/topology and graph-distance-three pair audits run.
     """
 
     files = [Path(path).resolve() for path in topology_paths]
@@ -1447,6 +1452,19 @@ def enforce_explicit_ligpargen_topology(
         )
 
     lookup_only_failure_count = len(unresolved)
+    normalization_audits: list[dict[str, Any]] = []
+    if rtp_path is not None and not unresolved:
+        for index, path in enumerate(files):
+            normalization = _normalize_topology_against_explicit_rtp(
+                path,
+                Path(rtp_path),
+                allowed_non_rtp=materialized_allowed_by_file[index],
+            )
+            normalization_audits.append(normalization)
+            per_file[index]["physical_interaction_normalization"] = normalization
+            if not normalization["accepted"]:
+                unresolved.extend(normalization["failures"])
+
     equivalence_audits = []
     if rtp_path is not None and not unresolved:
         equivalence_audits = [
@@ -1486,6 +1504,19 @@ def enforce_explicit_ligpargen_topology(
         "failures": unresolved,
         "files": per_file,
         "rtp_topology_equivalence": equivalence_audits,
+        "physical_interaction_normalization": normalization_audits,
+        "duplicate_rtp_declaration_count": sum(
+            int(row.get("duplicate_rtp_declaration_count", 0))
+            for row in normalization_audits
+        ),
+        "removed_topology_duplicate_count": sum(
+            int(row.get("removed_topology_duplicate_count", 0))
+            for row in normalization_audits
+        ),
+        "replaced_topology_parameter_count": sum(
+            int(row.get("replaced_topology_parameter_count", 0))
+            for row in normalization_audits
+        ),
         "stock_gromacs_bonded_fallback_used": False,
         "exact_bonded_registry": str(bonded_path) if bonded_path else None,
         "atom_projection_registry": (
@@ -1570,6 +1601,399 @@ def _interaction_signature(
     return atoms, function, tuple(round(value, 8) for value in parameters)
 
 
+def _interaction_identity(
+    kind: str,
+    atoms: tuple[int, ...],
+    function: int,
+) -> tuple[Any, ...]:
+    """Identify one physical bonded interaction independently of parameters."""
+
+    if kind in {"bond", "angle", "proper", "improper"}:
+        atoms = min(atoms, tuple(reversed(atoms)))
+    return kind, atoms, function
+
+
+def _topology_atom_layout(topology_path: Path) -> list[dict[str, Any]]:
+    section = ""
+    atoms: list[dict[str, Any]] = []
+    residue_occurrence = 0
+    previous_residue_token: tuple[int, str] | None = None
+    current_residue_atom_names: set[str] = set()
+    for raw in topology_path.read_text(
+        encoding="utf-8", errors="ignore"
+    ).splitlines():
+        stripped = raw.split(";", 1)[0].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped.strip("[] ").lower()
+            continue
+        if section != "atoms" or stripped.startswith("#"):
+            continue
+        fields = stripped.split()
+        if len(fields) < 5:
+            continue
+        residue_token = (int(fields[2]), fields[3])
+        atom_name = fields[4]
+        if (
+            residue_token != previous_residue_token
+            or atom_name in current_residue_atom_names
+        ):
+            residue_occurrence += 1
+            previous_residue_token = residue_token
+            current_residue_atom_names = set()
+        current_residue_atom_names.add(atom_name)
+        atoms.append(
+            {
+                "index": int(fields[0]),
+                "residue_index": int(fields[2]),
+                "residue_occurrence": residue_occurrence,
+                "residue": fields[3],
+                "atom_name": atom_name,
+            }
+        )
+    return atoms
+
+
+def _rtp_residue_priority(residue_name: str) -> int:
+    """Prefer chemistry-state-specific RTP rows over reusable NORMAL rows."""
+
+    prefix = residue_name[:1].upper()
+    if residue_name.upper() == "XLK" or prefix == "B":
+        return 30
+    if prefix in {"S", "E"}:
+        return 20
+    if prefix == "N":
+        return 10
+    return 0
+
+
+def _expand_explicit_rtp_expectations(
+    topology_path: Path,
+    rtp_path: Path,
+    *,
+    atoms: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Resolve overlapping residue-relative RTP declarations once per site."""
+
+    _functions, rtp_residues = _parse_explicit_rtp(rtp_path)
+    atoms = atoms if atoms is not None else _topology_atom_layout(topology_path)
+    atom_by_residue_name = {
+        (row["residue_occurrence"], row["atom_name"]): row["index"]
+        for row in atoms
+    }
+    residue_occurrences: dict[int, str] = {}
+    for row in atoms:
+        occurrence = int(row["residue_occurrence"])
+        prior = residue_occurrences.setdefault(occurrence, row["residue"])
+        if prior != row["residue"]:
+            raise ValueError(
+                f"Topology residue occurrence {occurrence} has names {prior} and "
+                f"{row['residue']}"
+            )
+
+    candidates: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    construction_errors: list[dict[str, Any]] = []
+    for residue_index, residue_name in residue_occurrences.items():
+        if residue_name not in rtp_residues:
+            continue
+        for kind, entries in rtp_residues[residue_name].items():
+            for entry in entries:
+                indices = []
+                for atom_ref in entry["atom_refs"]:
+                    offset = (
+                        -1
+                        if atom_ref.startswith("-")
+                        else 1
+                        if atom_ref.startswith("+")
+                        else 0
+                    )
+                    atom_name = atom_ref[1:] if offset else atom_ref
+                    key = (residue_index + offset, atom_name)
+                    if key not in atom_by_residue_name:
+                        construction_errors.append(
+                            {
+                                "topology": str(topology_path),
+                                "reason": "rtp_atom_reference_absent_from_topology",
+                                "residue_index": residue_index,
+                                "residue": residue_name,
+                                "kind": kind,
+                                "atom_ref": atom_ref,
+                            }
+                        )
+                        break
+                    indices.append(atom_by_residue_name[key])
+                else:
+                    atom_ids = tuple(indices)
+                    function = int(entry["function"])
+                    parameters = tuple(entry["parameters"])
+                    identity = _interaction_identity(kind, atom_ids, function)
+                    candidates[identity].append(
+                        {
+                            "kind": kind,
+                            "atom_ids": atom_ids,
+                            "function": function,
+                            "parameters": parameters,
+                            "residue": residue_name,
+                            "residue_occurrence": residue_index,
+                            "atom_refs": tuple(entry["atom_refs"]),
+                            "priority": _rtp_residue_priority(residue_name),
+                        }
+                    )
+
+    selected: dict[tuple[Any, ...], dict[str, Any]] = {}
+    overlaps: list[dict[str, Any]] = []
+    precedence_selections: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+    for identity, rows in candidates.items():
+        highest_priority = max(int(row["priority"]) for row in rows)
+        preferred = [row for row in rows if int(row["priority"]) == highest_priority]
+        parameter_sets = {
+            tuple(round(float(value), 8) for value in row["parameters"])
+            for row in preferred
+        }
+        if len(parameter_sets) != 1:
+            kind, atom_ids, function = identity
+            conflict = {
+                "topology": str(topology_path),
+                "reason": "conflicting_same_priority_explicit_rtp_interactions",
+                "kind": kind,
+                "atom_indices": list(atom_ids),
+                "function": function,
+                "priority": highest_priority,
+                "candidates": [
+                    {
+                        "residue": row["residue"],
+                        "residue_occurrence": row["residue_occurrence"],
+                        "atom_refs": list(row["atom_refs"]),
+                        "parameters": list(row["parameters"]),
+                    }
+                    for row in preferred
+                ],
+            }
+            conflicts.append(conflict)
+            construction_errors.append(conflict)
+            continue
+        chosen = sorted(
+            preferred,
+            key=lambda row: (
+                str(row["residue"]),
+                int(row["residue_occurrence"]),
+                tuple(row["atom_refs"]),
+            ),
+        )[0]
+        selected[identity] = chosen
+        if len(rows) > 1:
+            overlap = {
+                "kind": chosen["kind"],
+                "atom_indices": list(identity[1]),
+                "function": chosen["function"],
+                "declaration_count": len(rows),
+                "selected_residue": chosen["residue"],
+                "selected_residue_occurrence": chosen["residue_occurrence"],
+                "selected_parameters": list(chosen["parameters"]),
+                "candidate_residues": [
+                    {
+                        "residue": row["residue"],
+                        "residue_occurrence": row["residue_occurrence"],
+                        "priority": row["priority"],
+                        "parameters": list(row["parameters"]),
+                    }
+                    for row in rows
+                ],
+            }
+            overlaps.append(overlap)
+            if any(int(row["priority"]) < highest_priority for row in rows):
+                precedence_selections.append(overlap)
+
+    expected: Counter[tuple[Any, ...]] = Counter()
+    expected_counts = Counter()
+    for row in selected.values():
+        signature = _interaction_signature(
+            row["kind"],
+            tuple(row["atom_ids"]),
+            int(row["function"]),
+            tuple(row["parameters"]),
+        )
+        expected[signature] = 1
+        expected_counts[row["kind"]] += 1
+    return {
+        "atoms": atoms,
+        "expected": expected,
+        "expected_counts": expected_counts,
+        "selected": selected,
+        "construction_errors": construction_errors,
+        "overlaps": overlaps,
+        "precedence_selections": precedence_selections,
+        "conflicts": conflicts,
+        "raw_declaration_count": sum(len(rows) for rows in candidates.values()),
+    }
+
+
+def _normalize_topology_against_explicit_rtp(
+    topology_path: Path,
+    rtp_path: Path,
+    *,
+    allowed_non_rtp: Counter[tuple[Any, ...]] | None = None,
+) -> dict[str, Any]:
+    """Publish one explicit topology row per physical RTP interaction."""
+
+    expansion = _expand_explicit_rtp_expectations(topology_path, rtp_path)
+    if expansion["construction_errors"]:
+        return {
+            "topology": str(topology_path),
+            "accepted": False,
+            "duplicate_rtp_declaration_count": sum(
+                max(0, int(row["declaration_count"]) - 1)
+                for row in expansion["overlaps"]
+            ),
+            "overlapping_rtp_interactions": expansion["overlaps"],
+            "state_specific_precedence_selections": expansion[
+                "precedence_selections"
+            ],
+            "conflicts": expansion["conflicts"],
+            "removed_topology_duplicate_count": 0,
+            "replaced_topology_parameter_count": 0,
+            "failures": expansion["construction_errors"],
+        }
+
+    allowed_non_rtp = allowed_non_rtp or Counter()
+    lines = topology_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    section = ""
+    records_by_identity: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for line_index, raw in enumerate(lines):
+        stripped = raw.split(";", 1)[0].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped.strip("[] ").lower()
+            continue
+        if (
+            section not in {"bonds", "angles", "dihedrals"}
+            or not stripped
+            or stripped.startswith("#")
+        ):
+            continue
+        fields = stripped.split()
+        atom_count = 2 if section == "bonds" else 3 if section == "angles" else 4
+        try:
+            atom_ids = tuple(int(value) for value in fields[:atom_count])
+            function = int(fields[atom_count])
+            parameters = tuple(float(value) for value in fields[atom_count + 1 :])
+        except (ValueError, IndexError):
+            continue
+        kind = (
+            "bond"
+            if section == "bonds"
+            else "angle"
+            if section == "angles"
+            else "proper"
+            if function == 3
+            else "improper"
+            if function == 4
+            else "unsupported"
+        )
+        identity = _interaction_identity(kind, atom_ids, function)
+        if identity not in expansion["selected"]:
+            continue
+        signature = _interaction_signature(kind, atom_ids, function, parameters)
+        records_by_identity[identity].append(
+            {
+                "line_index": line_index,
+                "raw": raw,
+                "atom_ids": atom_ids,
+                "function": function,
+                "signature": signature,
+                "allowed_non_rtp": allowed_non_rtp[signature] > 0,
+            }
+        )
+
+    remove_indices: set[int] = set()
+    replacements: dict[int, str] = {}
+    removed: list[dict[str, Any]] = []
+    replaced: list[dict[str, Any]] = []
+    for identity, selected in expansion["selected"].items():
+        records = records_by_identity.get(identity, [])
+        if not records:
+            continue
+        selected_signature = _interaction_signature(
+            selected["kind"],
+            tuple(selected["atom_ids"]),
+            int(selected["function"]),
+            tuple(selected["parameters"]),
+        )
+        managed = [row for row in records if not row["allowed_non_rtp"]]
+        if not managed:
+            continue
+        exact = [row for row in managed if row["signature"] == selected_signature]
+        keeper = exact[0] if exact else managed[0]
+        if keeper["signature"] != selected_signature:
+            comment = (
+                " ; normalized explicit RTP interaction; selected owner "
+                f"{selected['residue']}:{selected['residue_occurrence']}"
+            )
+            replacements[int(keeper["line_index"])] = (
+                " ".join(str(value) for value in keeper["atom_ids"])
+                + f" {int(selected['function'])} "
+                + _format_values(tuple(selected["parameters"]))
+                + comment
+            )
+            replaced.append(
+                {
+                    "line_number": int(keeper["line_index"]) + 1,
+                    "kind": selected["kind"],
+                    "atom_indices": list(identity[1]),
+                    "old_signature": list(keeper["signature"][-1]),
+                    "selected_parameters": list(selected["parameters"]),
+                    "selected_residue": selected["residue"],
+                }
+            )
+        for row in managed:
+            if row is keeper:
+                continue
+            remove_indices.add(int(row["line_index"]))
+            removed.append(
+                {
+                    "line_number": int(row["line_index"]) + 1,
+                    "kind": selected["kind"],
+                    "atom_indices": list(identity[1]),
+                    "parameters": list(row["signature"][-1]),
+                    "reason": "duplicate_physical_explicit_rtp_interaction",
+                }
+            )
+
+    if remove_indices or replacements:
+        output = [
+            replacements.get(index, raw)
+            for index, raw in enumerate(lines)
+            if index not in remove_indices
+        ]
+        topology_path.write_text("\n".join(output) + "\n", encoding="utf-8")
+    return {
+        "topology": str(topology_path),
+        "accepted": True,
+        "raw_rtp_declaration_count": expansion["raw_declaration_count"],
+        "selected_physical_interaction_count": len(expansion["selected"]),
+        "duplicate_rtp_declaration_count": sum(
+            max(0, int(row["declaration_count"]) - 1)
+            for row in expansion["overlaps"]
+        ),
+        "overlapping_rtp_interactions": expansion["overlaps"],
+        "state_specific_precedence_selections": expansion[
+            "precedence_selections"
+        ],
+        "conflicts": [],
+        "removed_topology_duplicate_count": len(removed),
+        "removed_topology_duplicates": removed,
+        "replaced_topology_parameter_count": len(replaced),
+        "replaced_topology_parameters": replaced,
+        "failures": [],
+        "policy": (
+            "One numerical topology row per physical RTP interaction; "
+            "BRANCH/XLINK > START/END > NORMAL; same-priority parameter "
+            "conflicts fail closed."
+        ),
+    }
+
+
 def _audit_topology_against_explicit_rtp(
     topology_path: Path,
     rtp_path: Path,
@@ -1578,16 +2002,12 @@ def _audit_topology_against_explicit_rtp(
 ) -> dict[str, Any]:
     """Expand residue-relative RTP rows and compare them with one topology."""
 
-    _functions, rtp_residues = _parse_explicit_rtp(rtp_path)
     section = ""
-    atoms: list[dict[str, Any]] = []
+    atoms = _topology_atom_layout(topology_path)
     actual: Counter[tuple[Any, ...]] = Counter()
     actual_counts = Counter()
     actual_pairs: Counter[tuple[int, int]] = Counter()
     topology_bonds: set[tuple[int, int]] = set()
-    residue_occurrence = 0
-    previous_residue_token: tuple[int, str] | None = None
-    current_residue_atom_names: set[str] = set()
     for raw in topology_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         stripped = raw.split(";", 1)[0].strip()
         if not stripped:
@@ -1598,26 +2018,7 @@ def _audit_topology_against_explicit_rtp(
         if stripped.startswith("#"):
             continue
         fields = stripped.split()
-        if section == "atoms" and len(fields) >= 5:
-            residue_token = (int(fields[2]), fields[3])
-            atom_name = fields[4]
-            if (
-                residue_token != previous_residue_token
-                or atom_name in current_residue_atom_names
-            ):
-                residue_occurrence += 1
-                previous_residue_token = residue_token
-                current_residue_atom_names = set()
-            current_residue_atom_names.add(atom_name)
-            atoms.append(
-                {
-                    "index": int(fields[0]),
-                    "residue_index": int(fields[2]),
-                    "residue_occurrence": residue_occurrence,
-                    "residue": fields[3],
-                    "atom_name": atom_name,
-                }
-            )
+        if section == "atoms":
             continue
         if section not in {"bonds", "angles", "dihedrals"}:
             if section == "pairs" and len(fields) >= 3:
@@ -1658,55 +2059,12 @@ def _audit_topology_against_explicit_rtp(
             "mismatches": [],
         }
 
-    atom_by_residue_name = {
-        (row["residue_occurrence"], row["atom_name"]): row["index"]
-        for row in atoms
-    }
-    residue_occurrences: dict[int, str] = {}
-    for row in atoms:
-        occurrence = int(row["residue_occurrence"])
-        prior = residue_occurrences.setdefault(occurrence, row["residue"])
-        if prior != row["residue"]:
-            raise ValueError(
-                f"Topology residue occurrence {occurrence} has names {prior} and "
-                f"{row['residue']}"
-            )
-
-    expected: Counter[tuple[Any, ...]] = Counter()
-    expected_counts = Counter()
-    construction_errors: list[dict[str, Any]] = []
-    for residue_index, residue_name in residue_occurrences.items():
-        if residue_name not in rtp_residues:
-            continue
-        for kind, entries in rtp_residues[residue_name].items():
-            for entry in entries:
-                indices = []
-                for atom_ref in entry["atom_refs"]:
-                    offset = -1 if atom_ref.startswith("-") else 1 if atom_ref.startswith("+") else 0
-                    atom_name = atom_ref[1:] if offset else atom_ref
-                    key = (residue_index + offset, atom_name)
-                    if key not in atom_by_residue_name:
-                        construction_errors.append(
-                            {
-                                "topology": str(topology_path),
-                                "reason": "rtp_atom_reference_absent_from_topology",
-                                "residue_index": residue_index,
-                                "residue": residue_name,
-                                "kind": kind,
-                                "atom_ref": atom_ref,
-                            }
-                        )
-                        break
-                    indices.append(atom_by_residue_name[key])
-                else:
-                    signature = _interaction_signature(
-                        kind,
-                        tuple(indices),
-                        int(entry["function"]),
-                        tuple(entry["parameters"]),
-                    )
-                    expected[signature] += 1
-                    expected_counts[kind] += 1
+    expansion = _expand_explicit_rtp_expectations(
+        topology_path, rtp_path, atoms=atoms
+    )
+    expected = expansion["expected"]
+    expected_counts = expansion["expected_counts"]
+    construction_errors = expansion["construction_errors"]
 
     allowed_non_rtp = allowed_non_rtp or Counter()
     missing = expected - actual
@@ -1777,6 +2135,14 @@ def _audit_topology_against_explicit_rtp(
         "extra_pair_count": sum(extra_pairs.values()),
         "pair_policy": "LigParGen gen-pairs=yes; unique graph separation 3",
         "construction_error_count": len(construction_errors),
+        "raw_rtp_declaration_count": expansion["raw_declaration_count"],
+        "duplicate_rtp_declaration_count": sum(
+            max(0, int(row["declaration_count"]) - 1)
+            for row in expansion["overlaps"]
+        ),
+        "state_specific_precedence_selection_count": len(
+            expansion["precedence_selections"]
+        ),
         "mismatches": mismatches,
     }
 

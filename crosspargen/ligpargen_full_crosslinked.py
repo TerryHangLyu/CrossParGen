@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import permutations
 from pathlib import Path
 from typing import Any, Callable
@@ -148,6 +148,137 @@ def _descriptor_map(
             "component_id": component,
         }
     return result
+
+
+def _normal_normal_context_audit(
+    package_dir: Path,
+    projection: list[dict[str, str]],
+    *,
+    component_count: int,
+    ordered_multiblock: bool,
+) -> dict[str, Any]:
+    """Prove that repeatable NORMAL states have a real internal interface."""
+
+    ordinary_rows = [
+        row
+        for row in projection
+        if str(row["target_state"]).endswith("_NORMAL")
+        and str(row["source_model"]).startswith("ordinary_cru_neighborhood")
+    ]
+    models = sorted({str(row["source_model"]) for row in ordinary_rows})
+    interfaces: list[dict[str, Any]] = []
+    projected_residue_indices: set[int] = set()
+    internal_projection_failures: list[dict[str, Any]] = []
+    for model in models:
+        graph = read_json(_graph_path(package_dir, model))
+        nodes = {str(row["mol2_name"]): row for row in graph["nodes"]}
+        descriptors = _descriptor_map(
+            graph,
+            model=model,
+            component_count=component_count,
+        )
+        model_rows = [row for row in ordinary_rows if row["source_model"] == model]
+        selected_residues = {
+            int(nodes[str(row["source_atom"])]["residue_index"])
+            for row in model_rows
+        }
+        projected_residue_indices.update(selected_residues)
+        normal_residues = sorted(
+            {
+                int(node["residue_index"])
+                for source, node in nodes.items()
+                if str(descriptors[source]["state"]).endswith("_NORMAL")
+            }
+        )
+        if not ordered_multiblock:
+            for residue_index in sorted(selected_residues):
+                if not (
+                    any(value < residue_index for value in normal_residues)
+                    and any(value > residue_index for value in normal_residues)
+                ):
+                    internal_projection_failures.append(
+                        {
+                            "model": model,
+                            "projected_residue_index": residue_index,
+                            "normal_residue_indices": normal_residues,
+                            "reason": "projected_normal_is_not_bracketed_by_normal_residues",
+                        }
+                    )
+        for edge in graph["edges"]:
+            left = str(edge["a"])
+            right = str(edge["b"])
+            left_node = nodes[left]
+            right_node = nodes[right]
+            left_descriptor = descriptors[left]
+            right_descriptor = descriptors[right]
+            if not (
+                str(left_descriptor["state"]).endswith("_NORMAL")
+                and str(right_descriptor["state"]).endswith("_NORMAL")
+            ):
+                continue
+            left_residue = int(left_node["residue_index"])
+            right_residue = int(right_node["residue_index"])
+            if left_residue == right_residue:
+                continue
+            interfaces.append(
+                {
+                    "model": model,
+                    "left_atom": left,
+                    "right_atom": right,
+                    "left_state": left_descriptor["state"],
+                    "right_state": right_descriptor["state"],
+                    "left_residue_index": left_residue,
+                    "right_residue_index": right_residue,
+                }
+            )
+    accepted = bool(ordinary_rows and interfaces) and not internal_projection_failures
+    return {
+        "phase": "crosslinked_normal_normal_parameterization_context",
+        "accepted": accepted,
+        "ordered_multiblock": ordered_multiblock,
+        "ordinary_source_models": models,
+        "projected_normal_atom_count": len(ordinary_rows),
+        "projected_normal_residue_indices": sorted(projected_residue_indices),
+        "normal_normal_cross_residue_interface_count": len(interfaces),
+        "normal_normal_cross_residue_interfaces": interfaces,
+        "internal_projection_failures": internal_projection_failures,
+    }
+
+
+def _normal_normal_interaction_closure_audit(
+    interactions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Require the reusable NORMAL interface to carry its bonded shell."""
+
+    rows = [
+        row
+        for row in interactions
+        if row.get("storage") == "explicit_numerical_rtp_entry"
+        and str(row.get("owner_state", "")).endswith("_NORMAL")
+        and any(
+            str(ref).startswith(("+", "-"))
+            for ref in row.get("atom_refs", ())
+        )
+    ]
+    counts = Counter(str(row["kind"]) for row in rows)
+    required = ("bond", "angle", "proper")
+    missing = [kind for kind in required if counts[kind] == 0]
+    return {
+        "phase": "crosslinked_normal_normal_interaction_closure",
+        "accepted": not missing,
+        "required_interaction_kinds": list(required),
+        "optional_interaction_kinds": ["improper"],
+        "interaction_counts": {
+            kind: counts[kind]
+            for kind in ("bond", "angle", "proper", "improper")
+        },
+        "missing_required_interaction_kinds": missing,
+        "one_four_policy": (
+            "gen-pairs=yes with nrexcl=3; every accepted cross-residue proper "
+            "defines its graph-distance-three 1-4 pair, verified by the strict "
+            "topology equivalence gate"
+        ),
+    }
 
 
 def _canonical_rtp_name_registry(
@@ -673,6 +804,35 @@ def _type_name(state: str, atom_name: str, *, prefix: str = "LP") -> str:
     return f"{prefix}_{residue}_{atom_name}"
 
 
+def _audited_prior_forcefield(
+    package_dir: Path,
+    *,
+    force_field_backend: str,
+) -> Path | None:
+    """Resolve only a prior force field owned by this backend and package."""
+
+    backend_root = package_dir / backend_root_name(force_field_backend)
+    audit_path = backend_root / f"{backend_root.name}_audit.json"
+    if not audit_path.is_file():
+        return None
+    audit = read_json(audit_path)
+    raw_path = audit.get("forcefield_dir")
+    if not raw_path:
+        return None
+    candidate = Path(str(raw_path))
+    if not candidate.is_absolute():
+        candidate = package_dir / candidate
+    candidate = candidate.resolve()
+    generated_root = (package_dir / "generated_forcefield").resolve()
+    if (
+        candidate.suffix != ".ff"
+        or not candidate.is_dir()
+        or not candidate.is_relative_to(generated_root)
+    ):
+        return None
+    return candidate
+
+
 def _write_crosslinked_forcefield(
     ff_dir: Path,
     *,
@@ -979,6 +1139,7 @@ def generate_crosslinked_ligpargen_full_package(
         raise ValueError("No projected branching state was found")
     if not any(state == "XLINK" for state, _model in occurrences):
         raise ValueError("No projected XLINK state was found")
+    component_count = len(normalized["ordered_CU"])
 
     executable = (
         _resolve_executable(ligpargen_command)
@@ -992,7 +1153,6 @@ def generate_crosslinked_ligpargen_full_package(
         raise FileNotFoundError("BOSSdir is unset or incomplete")
     environment = dict(os.environ)
     environment["BOSSdir"] = str(boss)
-    component_count = len(normalized["ordered_CU"])
     canonical_rtp_names = _canonical_rtp_name_registry(
         package_dir,
         projection,
@@ -1003,9 +1163,30 @@ def generate_crosslinked_ligpargen_full_package(
         for (state, _component, _component_atom_id), rtp_name
         in canonical_rtp_names.items()
     }
+    prior_forcefield = _audited_prior_forcefield(
+        package_dir,
+        force_field_backend=force_field_backend,
+    )
     root = package_dir / backend_root_name(force_field_backend)
     if root.exists():
         shutil.rmtree(root)
+    root.mkdir(parents=True, exist_ok=True)
+    normal_context_audit = _normal_normal_context_audit(
+        package_dir,
+        projection,
+        component_count=component_count,
+        ordered_multiblock=(
+            (normalized.get("architecture") or {}).get("mode")
+            == "ordered_multiblock"
+        ),
+    )
+    normal_context_audit["created_at"] = utc_timestamp()
+    write_json(root / "normal_normal_context_audit.json", normal_context_audit)
+    if not normal_context_audit["accepted"]:
+        raise ValueError(
+            "Crosslinked OPLS backend lacks a genuine internal NORMAL-NORMAL "
+            "parameterization context; regenerate CU-state typing contexts."
+        )
     fragment_root = root / "crosslinked_overlapping_fragments"
     fragment_root.mkdir(parents=True, exist_ok=True)
     fragment_audits: list[dict[str, Any]] = []
@@ -1294,6 +1475,18 @@ def generate_crosslinked_ligpargen_full_package(
         interaction["parameter_source"] = backend_parameter_source(
             force_field_backend
         )
+    normal_closure_audit = _normal_normal_interaction_closure_audit(interactions)
+    normal_closure_audit["created_at"] = utc_timestamp()
+    write_json(
+        root / "normal_normal_interaction_closure_audit.json",
+        normal_closure_audit,
+    )
+    if not normal_closure_audit["accepted"]:
+        raise ValueError(
+            "Crosslinked OPLS backend did not publish the complete reusable "
+            "NORMAL-NORMAL bonded shell: missing "
+            + ", ".join(normal_closure_audit["missing_required_interaction_kinds"])
+        )
     if not any(row["storage"] == "exact_special_bonded_type_lookup" for row in interactions):
         raise ValueError("No OPLS cross-special-bond interactions were projected")
     generated_root = package_dir / "generated_forcefield"
@@ -1309,6 +1502,17 @@ def generate_crosslinked_ligpargen_full_package(
         backend_root=root,
         parameter_source=backend_parameter_source(force_field_backend),
     )
+    retired_prior_forcefield = None
+    if (
+        prior_forcefield is not None
+        and prior_forcefield != ff_dir.resolve()
+        and prior_forcefield.is_dir()
+    ):
+        # The new force field is complete before the prior audited derivative
+        # is retired, so an interrupted regeneration never destroys the last
+        # usable result. Untracked *.ff directories remain fail-closed.
+        retired_prior_forcefield = str(prior_forcefield)
+        shutil.rmtree(prior_forcefield)
     # pdb2gmx searches specbond.dat at the GMXLIB root, not only inside the
     # selected *.ff directory.  Keep the conventional in-forcefield copy and
     # install the same audited file at the generated-forcefield root.
@@ -1333,11 +1537,18 @@ def generate_crosslinked_ligpargen_full_package(
         "scope": "crosslinked_overlapping_cu_state_and_special_bond_fragments",
         "parameter_source": backend_parameter_source(force_field_backend),
         "forcefield_dir": str(ff_dir),
+        "retired_prior_forcefield": retired_prior_forcefield,
         "state_count": len(state_rows),
         "projected_atom_count": sum(len(rows) for rows in state_rows.values()),
         "interaction_count": len(interactions),
         "special_bond_interaction_count": forcefield_audit["special_bond_parameter_count"],
         "overlap_consensus": str(root / "crosslinked_overlapping_fragment_audit.json"),
+        "normal_normal_context_audit": str(
+            root / "normal_normal_context_audit.json"
+        ),
+        "normal_normal_interaction_closure_audit": str(
+            root / "normal_normal_interaction_closure_audit.json"
+        ),
         "forcefield": forcefield_audit,
         "foyer_used_for_parameterization": False,
         "stock_gromacs_parameters_used": False,

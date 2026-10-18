@@ -240,6 +240,7 @@ def _project_ordinary(
     output_rows: list[dict[str, Any]],
     *,
     last_cu_index: int,
+    normal_residue_index: int | None = None,
 ) -> None:
     typed = _typed_by_name(typing_audit or {})
     for row in _read_rows(provenance_path):
@@ -269,8 +270,17 @@ def _project_ordinary(
             target_state = f"CU{last_cu_index}_END"
             source_role = "CRU_end_rightmost_CU"
         elif residue_state.endswith("_CRU_NORMAL"):
+            if (
+                normal_residue_index is not None
+                and int(row["residue_index"]) != normal_residue_index
+            ):
+                continue
             target_state = f"CU{cu_index}_NORMAL"
-            source_role = "CRU_normal_CU"
+            source_role = (
+                "CRU_internal_center_normal_CU"
+                if normal_residue_index is not None
+                else "CRU_normal_CU"
+            )
         else:
             continue
         atom_type = typed.get(row["mol2_name"], "")
@@ -1208,9 +1218,14 @@ def write_cu_state_typing_contexts(
         str(ending_cap_input), component_id="ending_cap"
     )
 
+    crosslinked_five_cru_context = (
+        normalized.get("polymer_mode") == "crosslinked_polymer" and not multiblock
+    )
+    ordinary_cru_copies = 5 if crosslinked_five_cru_context else 3
     instances, connections, _projections = _ordinary_instances(
         name,
         components,
+        cru_copies=ordinary_cru_copies,
         chain_cu_sequence=chain_sequence if multiblock else None,
         starting_cap_component=starting_cap_component,
         ending_cap_component=ending_cap_component,
@@ -1312,6 +1327,7 @@ def write_cu_state_typing_contexts(
         foyer_audits.get("ordinary"),
         projected_rows,
         last_cu_index=len(components) - 1,
+        normal_residue_index=3 if crosslinked_five_cru_context else None,
     )
     for key, branch_audit in branch_model_by_key.items():
         _project_branch(
@@ -1388,6 +1404,10 @@ def write_cu_state_typing_contexts(
             else None
         ),
         "multiblock_consensus_conflict_count": len(projection_conflicts),
+        "ordinary_parameterization_cru_copies": ordinary_cru_copies,
+        "normal_projection_residue_index": (
+            3 if crosslinked_five_cru_context else None
+        ),
         "production_ready": analog_audit["production_ready"],
         "target_states": sorted({row["target_state"] for row in projected_rows}),
         "projection_csv": str(projection_csv),
@@ -1412,6 +1432,10 @@ def write_cu_state_typing_contexts(
         "created_at": utc_timestamp(),
         "phase": "cru_neighborhood_atom_typing_contexts",
         "ordinary_model": ordinary_audit,
+        "ordinary_parameterization_cru_copies": ordinary_cru_copies,
+        "normal_projection_residue_index": (
+            3 if crosslinked_five_cru_context else None
+        ),
         "branch_models": list(branch_model_by_key.values()),
         "branch_neighborhood_equivalence_audit": str(
             typing_dir / "branch_neighborhood_equivalence_audit.json"

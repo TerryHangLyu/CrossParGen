@@ -530,6 +530,151 @@ A B 0.15 200000
     assert audit["rtp_topology_equivalence"][0]["expected_counts"]["bond"] == 2
 
 
+def test_explicit_topology_gate_collapses_overlapping_terminal_rtp_rows(
+    tmp_path: Path,
+) -> None:
+    rtp = tmp_path / "aminoacids.rtp"
+    rtp.write_text(
+        """[ bondedtypes ]
+1 1 3 4 1 3 1 0
+[ S00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+ [ bonds ]
+A B 0.140 200000
+B +A 0.151 210000
+ [ angles ]
+A B +A 111.0 410.0
+ [ dihedrals ]
+A B +A +B 1 2 3 4 5 6
+[ N00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+ [ bonds ]
+A B 0.140 200000
+-B A 0.150 205000
+B +A 0.150 205000
+ [ angles ]
+-A -B A 110.0 405.0
+A B +A 110.0 405.0
+ [ dihedrals ]
+-A -B A B 6 5 4 3 2 1
+A B +A +B 6 5 4 3 2 1
+[ E00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+ [ bonds ]
+A B 0.140 200000
+-B A 0.152 220000
+ [ angles ]
+-A -B A 112.0 420.0
+ [ dihedrals ]
+-A -B A B 7 8 9 10 11 12
+""",
+        encoding="ascii",
+    )
+    topology = tmp_path / "topol.top"
+    topology.write_text(
+        """[ atoms ]
+1 LP_A 1 S00 A 1 0.0 12.011
+2 LP_B 1 S00 B 1 0.0 12.011
+3 LP_A 2 N00 A 2 0.0 12.011
+4 LP_B 2 N00 B 2 0.0 12.011
+5 LP_A 3 E00 A 3 0.0 12.011
+6 LP_B 3 E00 B 3 0.0 12.011
+[ bonds ]
+1 2 1 0.140 200000
+2 3 1 0.150 205000
+3 4 1 0.140 200000
+4 5 1 0.150 205000
+5 6 1 0.140 200000
+[ angles ]
+1 2 3 1 110.0 405.0
+3 4 5 1 110.0 405.0
+[ dihedrals ]
+1 2 3 4 3 1 2 3 4 5 6
+1 2 3 4 3 6 5 4 3 2 1
+3 4 5 6 3 6 5 4 3 2 1
+3 4 5 6 3 7 8 9 10 11 12
+[ pairs ]
+1 4 1
+2 5 1
+3 6 1
+""",
+        encoding="ascii",
+    )
+
+    audit = enforce_explicit_ligpargen_topology([topology], rtp_path=rtp)
+
+    assert audit["accepted"] is True
+    assert audit["duplicate_rtp_declaration_count"] == 6
+    assert audit["removed_topology_duplicate_count"] == 2
+    assert audit["replaced_topology_parameter_count"] == 4
+    normalization = audit["physical_interaction_normalization"][0]
+    assert len(normalization["state_specific_precedence_selections"]) == 6
+    text = topology.read_text(encoding="ascii")
+    assert "2 3 1 0.151 210000" in text
+    assert "1 2 3 4 3 1 2 3 4 5 6" in text
+    assert "4 5 1 0.152 220000" in text
+    assert text.count("1 2 3 4 3") == 1
+    assert text.count("3 4 5 6 3") == 1
+
+
+def test_explicit_topology_gate_rejects_same_priority_rtp_conflict(
+    tmp_path: Path,
+) -> None:
+    rtp = tmp_path / "aminoacids.rtp"
+    rtp.write_text(
+        """[ bondedtypes ]
+1 1 3 4 1 3 1 0
+[ N00 ]
+ [ atoms ]
+A LP_A 0.0 1
+B LP_B 0.0 1
+ [ bonds ]
+-B A 0.150 205000
+B +A 0.160 205000
+""",
+        encoding="ascii",
+    )
+    topology = tmp_path / "topol.top"
+    topology.write_text(
+        """[ atoms ]
+1 LP_A 1 S00 A 1 0.0 12.011
+2 LP_B 1 S00 B 1 0.0 12.011
+3 LP_A 2 N00 A 2 0.0 12.011
+4 LP_B 2 N00 B 2 0.0 12.011
+5 LP_A 3 N00 A 3 0.0 12.011
+6 LP_B 3 N00 B 3 0.0 12.011
+7 LP_A 4 E00 A 4 0.0 12.011
+8 LP_B 4 E00 B 4 0.0 12.011
+[ bonds ]
+4 5 1 0.150 205000
+""",
+        encoding="ascii",
+    )
+    audit_path = tmp_path / "audit.json"
+
+    try:
+        enforce_explicit_ligpargen_topology(
+            [topology], rtp_path=rtp, audit_path=audit_path
+        )
+    except RuntimeError as error:
+        assert "parameter provenance" in str(error)
+    else:
+        raise AssertionError("Conflicting same-priority RTP rows were accepted")
+
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert audit["accepted"] is False
+    assert any(
+        row["reason"] == "conflicting_same_priority_explicit_rtp_interactions"
+        for row in audit["failures"]
+    )
+
+
 def _write_explicit_rtp_equivalence_fixture(tmp_path: Path) -> tuple[Path, Path]:
     rtp = tmp_path / "aminoacids.rtp"
     rtp.write_text(

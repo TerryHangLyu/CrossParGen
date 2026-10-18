@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
 import pytest
 
 from crosspargen.ligpargen_full_crosslinked import (
+    _audited_prior_forcefield,
     _canonical_rtp_name_registry,
     _descriptor_map,
     _merge_consensus,
+    _normal_normal_context_audit,
+    _normal_normal_interaction_closure_audit,
     _normalized_parameter_record,
     _parameter_disagreements,
     _write_crosslinked_forcefield,
 )
+from crosspargen.copolymer_input import write_copolymer_input_package
+from crosspargen.cu_state_typing import write_cu_state_typing_contexts
 
 
 def _proper(parameters: tuple[float, ...], atom: str = "OX2") -> dict[str, object]:
@@ -193,6 +199,146 @@ def test_cross_residue_proper_is_owned_by_state_specific_neighbour() -> None:
     _merge_consensus(registry, branch, context="normal-to-branch")
     _merge_consensus(registry, end, context="normal-to-end")
     assert len(registry) == 2
+
+
+def test_crosslinked_typing_projects_a_genuine_internal_normal_context(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "crosslinked"
+    write_copolymer_input_package(
+        package,
+        name="PVA_TEST",
+        cru=["[*:1]CC(O)[*:2]"],
+        branching_residue="[*:1]CC(O[*:3])[*:2]",
+        branching_index=0,
+        crosslinker="[*:1]CC[*:2]",
+        cu_charge=[0],
+        crosslinker_charge=0,
+    )
+
+    plan = write_cu_state_typing_contexts(package)
+    projection = list(
+        csv.DictReader(
+            (package / "cu_state_projected_atom_types.csv").open(
+                encoding="utf-8", newline=""
+            )
+        )
+    )
+    normal_rows = [
+        row
+        for row in projection
+        if row["target_state"] == "CU0_NORMAL"
+        and row["source_model"] == "ordinary_cru_neighborhood_typing_model"
+    ]
+    context = _normal_normal_context_audit(
+        package,
+        projection,
+        component_count=1,
+        ordered_multiblock=False,
+    )
+
+    assert plan["ordinary_parameterization_cru_copies"] == 5
+    assert plan["normal_projection_residue_index"] == 3
+    assert plan["ordinary_model"]["residue_instance_count"] == 5
+    assert {row["source_residue_instance"] for row in normal_rows} == {"R2_CRU"}
+    assert {row["source_role"] for row in normal_rows} == {
+        "CRU_internal_center_normal_CU"
+    }
+    assert context["accepted"] is True
+    assert context["projected_normal_residue_indices"] == [3]
+    assert context["normal_normal_cross_residue_interface_count"] == 2
+    assert context["internal_projection_failures"] == []
+
+
+def test_legacy_three_cru_context_fails_normal_normal_preflight(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "ordinary"
+    write_copolymer_input_package(
+        package,
+        name="PVA_TEST",
+        cru=["[*:1]CC(O)[*:2]"],
+        cu_charge=[0],
+    )
+    write_cu_state_typing_contexts(package)
+    projection = list(
+        csv.DictReader(
+            (package / "cu_state_projected_atom_types.csv").open(
+                encoding="utf-8", newline=""
+            )
+        )
+    )
+
+    context = _normal_normal_context_audit(
+        package,
+        projection,
+        component_count=1,
+        ordered_multiblock=False,
+    )
+
+    assert context["accepted"] is False
+    assert context["normal_normal_cross_residue_interface_count"] == 0
+    assert context["internal_projection_failures"]
+
+
+def test_normal_normal_closure_requires_bond_angle_and_proper() -> None:
+    def interaction(kind: str) -> dict[str, object]:
+        atom_refs = {
+            "bond": ("CPR", "+CPL"),
+            "angle": ("C01", "CPR", "+CPL"),
+            "proper": ("C01", "CPR", "+CPL", "+C01"),
+        }[kind]
+        return {
+            "storage": "explicit_numerical_rtp_entry",
+            "kind": kind,
+            "owner_state": "CU0_NORMAL",
+            "atom_refs": atom_refs,
+        }
+
+    accepted = _normal_normal_interaction_closure_audit(
+        [interaction("bond"), interaction("angle"), interaction("proper")]
+    )
+    incomplete = _normal_normal_interaction_closure_audit(
+        [interaction("bond"), interaction("angle")]
+    )
+
+    assert accepted["accepted"] is True
+    assert accepted["missing_required_interaction_kinds"] == []
+    assert incomplete["accepted"] is False
+    assert incomplete["missing_required_interaction_kinds"] == ["proper"]
+
+
+def test_prior_backend_forcefield_is_resolved_only_from_its_audit(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    backend = package / "boss_direct_full"
+    forcefield = package / "generated_forcefield/A32_OLD_BOSS_DIRECT.ff"
+    unrelated = package / "generated_forcefield/UNTRACKED.ff"
+    forcefield.mkdir(parents=True)
+    unrelated.mkdir()
+    backend.mkdir()
+    (backend / "boss_direct_full_audit.json").write_text(
+        json.dumps({"forcefield_dir": str(forcefield)}),
+        encoding="utf-8",
+    )
+
+    assert _audited_prior_forcefield(
+        package,
+        force_field_backend="boss-direct",
+    ) == forcefield.resolve()
+
+    (backend / "boss_direct_full_audit.json").write_text(
+        json.dumps({"forcefield_dir": str(tmp_path / "foreign.ff")}),
+        encoding="utf-8",
+    )
+    assert (
+        _audited_prior_forcefield(
+            package,
+            force_field_backend="boss-direct",
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(
