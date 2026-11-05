@@ -27,6 +27,7 @@ from .audit import (
     write_csv_rows,
     write_json,
 )
+from .boss_linear_nitrile_topology import suppress_boss_linear_nitrile_dihedrals
 from .cu_state_bonded_coverage import write_cu_state_bonded_coverage
 from .effective_central_bond_topology import (
     install_effective_central_bond_parameters,
@@ -366,7 +367,12 @@ def _stage_optimized_resp_geometries(
             candidates.extend(parent / source_geometry for parent in source.parents)
             candidates.extend(
                 source_audit.parent / backend / "optimized.xyz"
-                for backend in ("gpu4pyscf", "pyscf_cpu", "pyscf")
+                for backend in (
+                    "gpu4pyscf",
+                    "gpu4pyscf_ao_direct",
+                    "pyscf_cpu",
+                    "pyscf",
+                )
             )
         source_geometry = next(
             (candidate.resolve() for candidate in candidates if candidate.is_file()),
@@ -772,7 +778,20 @@ def build_uncrosslinked_dry_membrane(
 
         normalized = read_json(package_dir / "normalized_chemical_input.json")
         cu_count_per_cru = len(normalized["ordered_CU"])
-        source_sequence = [str(value) for value in source_audit.get("sequence", [])]
+        residue_sequence = source_audit.get("residue_sequence")
+        legacy_sequence = source_audit.get("sequence")
+        if (
+            residue_sequence is not None
+            and legacy_sequence is not None
+            and residue_sequence != legacy_sequence
+        ):
+            raise ValueError("Validated chain audit has conflicting residue sequences")
+        source_sequence = [
+            str(value)
+            for value in (
+                residue_sequence if residue_sequence is not None else legacy_sequence or []
+            )
+        ]
         if len(source_sequence) != cus_per_chain:
             raise ValueError("Validated chain audit does not contain one residue state per CU")
 
@@ -1485,6 +1504,21 @@ def write_first_relaxation_plan(
         "none",
     ]
     pdb2gmx_rc = _run_logged(pdb2gmx_cmd, out_dir, out_dir / "pdb2gmx.log", env=env)
+    linear_nitrile_filter: dict[str, Any] = {
+        "applied": False,
+        "reason": "not_boss_direct_or_pdb2gmx_failed",
+    }
+    normalized_input_path = package_dir / "normalized_chemical_input.json"
+    if (
+        pdb2gmx_rc == 0
+        and normalized_input_path.is_file()
+        and read_json(normalized_input_path).get("force_field_backend") == "boss-direct"
+    ):
+        linear_nitrile_filter = suppress_boss_linear_nitrile_dihedrals(
+            [out_dir / "topol.top", *sorted(out_dir.glob("topol_*.itp"))],
+            out_dir / "boss_linear_nitrile_torsion_audit.json",
+        )
+        linear_nitrile_filter["applied"] = True
     if pdb2gmx_rc == 0 and (out_dir / "uncrosslinked_pdb2gmx.gro").is_file():
         _set_gro_box_from_audit(out_dir / "uncrosslinked_pdb2gmx.gro", unlinked_audit["box_A"])
     if (
@@ -1686,6 +1720,7 @@ def write_first_relaxation_plan(
             "log": str(out_dir / "pdb2gmx.log"),
         },
         "academic_opls_explicit_topology_gate": ligpargen_topology_gate,
+        "boss_linear_nitrile_torsion_filter": linear_nitrile_filter,
         "effective_central_bond_parameter_installation": effective_installation,
         "wall_atomtype_overlay": wall_atomtype_overlay,
         "pre_annealing_packed_source_cleanup": initial_cleanup,
@@ -2172,6 +2207,21 @@ def _read_text_if_exists(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
+def _mdrun_fatal_health_signals(text: str) -> list[str]:
+    patterns = {
+        "lincs_warning": r"\bLINCS WARNING\b|Too many LINCS warnings",
+        "cuda_fault": r"CUDA error #(?:700|717)\b|cudaErrorIllegalAddress|"
+        r"illegal memory access|Freeing of the device buffer failed",
+        "fatal_error": r"\bFatal error:",
+        "nonfinite_state": r"\b(?:NaN|not finite)\b",
+    }
+    return [
+        name
+        for name, pattern in patterns.items()
+        if re.search(pattern, text, flags=re.IGNORECASE)
+    ]
+
+
 def _parse_last_mdrun_step(*paths: Path) -> int | None:
     steps: list[int] = []
     for path in paths:
@@ -2411,6 +2461,21 @@ def _run_formal_annealing_segmented(
             segment_records = [
                 record for record in existing_records if isinstance(record, dict)
             ]
+    prior_fatal_health_signals = sorted(
+        {
+            signal
+            for record in segment_records
+            if isinstance(record.get("segment"), int)
+            for signal in (
+                record.get("fatal_health_signals")
+                or _mdrun_fatal_health_signals(
+                    _read_text_if_exists(
+                        workdir / f"{deffnm}_segment{record['segment']:04d}_mdrun.stdout"
+                    )
+                )
+            )
+        }
+    )
     phase_duration_ps = _mdp_target_time_ps(mdp_path)
     input_checkpoint_time_ps = (
         _gmx_checkpoint_time_ps(gmx_executable, state_checkpoint_path, workdir)
@@ -2483,7 +2548,8 @@ def _run_formal_annealing_segmented(
     ]
     first_segment_number = max(completed_segment_numbers, default=0) + 1
 
-    if grompp_rc == 0:
+    fatal_health_signals = list(prior_fatal_health_signals)
+    if grompp_rc == 0 and not fatal_health_signals:
         for segment in range(
             first_segment_number,
             first_segment_number + max_segments,
@@ -2539,6 +2605,9 @@ def _run_formal_annealing_segmented(
                 command.extend(["-cpi", f"{deffnm}.cpt"])
             stdout_path = workdir / f"{deffnm}_segment{segment:04d}_mdrun.stdout"
             rc = _run_logged(command, workdir, stdout_path, env=env)
+            segment_health_signals = _mdrun_fatal_health_signals(
+                _read_text_if_exists(stdout_path)
+            )
             after_cpt = _checkpoint_record(cpt)
             after_time_ps = _gmx_checkpoint_time_ps(gmx_executable, cpt, workdir)
             after_step = _parse_last_mdrun_step(stdout_path)
@@ -2564,6 +2633,7 @@ def _run_formal_annealing_segmented(
                 "segment": segment,
                 "command": command,
                 "returncode": rc,
+                "fatal_health_signals": segment_health_signals,
                 "stdout_log": str(stdout_path),
                 "checkpoint_before": before_cpt,
                 "checkpoint_after": after_cpt,
@@ -2586,6 +2656,11 @@ def _run_formal_annealing_segmented(
             final_rc = rc
             if after_time_ps is not None and after_time_ps > last_checkpoint_time_ps:
                 last_checkpoint_time_ps = after_time_ps
+            if segment_health_signals:
+                fatal_health_signals = segment_health_signals
+                record["recovery_action"] = "stop_unhealthy_annealing_checkpoint"
+                write_json(segment_audit_path, {"segments": segment_records})
+                break
             if (
                 target_time_ps is not None
                 and last_checkpoint_time_ps >= target_time_ps - 1.0e-3
@@ -2673,6 +2748,7 @@ def _run_formal_annealing_segmented(
         grompp_rc == 0
         and (final_rc == 0 or target_reached)
         and (workdir / f"{deffnm}.gro").is_file()
+        and not fatal_health_signals
         and not non_cuda_bad_text
         and finite_force
     )
@@ -2704,6 +2780,8 @@ def _run_formal_annealing_segmented(
         "checkpoint": _checkpoint_record(cpt),
         "bad_text_detected": non_cuda_bad_text,
         "cuda_shutdown_fault_detected": cuda_shutdown_fault,
+        "fatal_health_signals": fatal_health_signals,
+        "unhealthy_checkpoint_reuse_blocked": bool(prior_fatal_health_signals),
         "checkpoint_to_gro": checkpoint_to_gro,
         "gpu_requested": request_gpu,
         "gpu_used": bool(re.search(r"GPU|CUDA|device #?0", combined_text, re.IGNORECASE)),
@@ -3605,6 +3683,16 @@ def run_cu_state_topology_gate(
         probe_dir / "pdb2gmx.log",
         env=env,
     )
+    linear_nitrile_filter: dict[str, Any] = {
+        "applied": False,
+        "reason": "not_boss_direct_or_pdb2gmx_failed",
+    }
+    if pdb2gmx_rc == 0 and academic_backend == "boss-direct":
+        linear_nitrile_filter = suppress_boss_linear_nitrile_dihedrals(
+            [top_path, *sorted(probe_dir.glob("topol_*.itp"))],
+            probe_dir / f"system{system}_boss_linear_nitrile_torsion_audit.json",
+        )
+        linear_nitrile_filter["applied"] = True
 
     specbond_summary: dict[str, Any] = {"passed": False, "reason": "pdb2gmx_not_run"}
     improper_augmentation: dict[str, Any] = {
@@ -3891,6 +3979,7 @@ def run_cu_state_topology_gate(
         "cross_special_bond_improper_augmentation": improper_augmentation,
         "improper_expected_vs_written": improper_written_audit,
         "academic_opls_explicit_topology_gate": ligpargen_topology_gate,
+        "boss_linear_nitrile_torsion_filter": linear_nitrile_filter,
         "hoco_14_pair_filter": hoco_pair_filter,
         "effective_central_bond_parameter_installation": effective_parameter_installation,
         "commands": {"pdb2gmx": pdb2gmx_cmd},

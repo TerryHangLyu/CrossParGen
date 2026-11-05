@@ -269,8 +269,12 @@ def build_local_model(
             break
     if not embedded:
         raise ValueError("RDKit could not embed the local LigParGen model")
+    optimization_iterations = 1200 if molecule.GetNumAtoms() >= 200 else 200
+    optimization_status = None
     try:
-        AllChem.UFFOptimizeMolecule(molecule, maxIters=200)
+        optimization_status = AllChem.UFFOptimizeMolecule(
+            molecule, maxIters=optimization_iterations
+        )
     except Exception:
         pass
     return molecule, source_to_local, {
@@ -287,6 +291,11 @@ def build_local_model(
         "source_atoms": ordered,
         "source_model_atom_count": len(nodes),
         "covers_complete_source_model": selected == set(nodes),
+        "conformer_optimization": {
+            "method": "UFF",
+            "max_iterations": optimization_iterations,
+            "converged": optimization_status == 0,
+        },
     }
 
 

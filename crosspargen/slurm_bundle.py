@@ -140,12 +140,22 @@ def _gromacs_build_metadata(executable: Path) -> dict[str, Any]:
         match = re.search(rf"^{re.escape(label)}:\s*(.+)$", output, re.MULTILINE)
         return match.group(1).strip() if match else None
 
+    cuda_flags = value("CUDA compiler flags") or ""
+    cuda_targets = re.findall(
+        r"--generate-code=arch=compute_\d+,code=(sm|compute)_(\d+)",
+        cuda_flags,
+    )
     return {
         "returncode": completed.returncode,
         "version": value("GROMACS version"),
         "simd": value("SIMD instructions"),
         "gpu_support": value("GPU support"),
         "cuda_runtime": value("CUDA runtime"),
+        "cuda_compiler_flags": cuda_flags or None,
+        "cuda_native_sm": sorted({int(arch) for kind, arch in cuda_targets if kind == "sm"}),
+        "cuda_ptx_compute": sorted(
+            {int(arch) for kind, arch in cuda_targets if kind == "compute"}
+        ),
     }
 
 
@@ -718,6 +728,12 @@ instruction set recorded in `bundle_manifest.json`, and have an NVIDIA driver
 new enough for the bundled CUDA 12 binaries. Run the included doctor on
 an allocated compute node before production work. A login node without a GPU
 is not sufficient for the GPU probe.
+
+For mixed RTX 4090/5090 nodes, inspect `gromacs_build.cuda_native_sm` in
+`bundle_manifest.json`: it should include both 89 and 120. CUDA support in
+`gmx --version` alone does not prove this. On each GPU type, run a short
+`gmx mdrun -s INPUT.tpr -deffnm gpu-smoke -nsteps 10 -nb gpu -pme cpu
+-bonded cpu -ntmpi 1 -ntomp 2` in a scratch directory before production.
 
 LigParGen/BOSS and ORCA are not bundled. They are licensed or separately
 managed tools. Either create the force-field package locally before upload, or

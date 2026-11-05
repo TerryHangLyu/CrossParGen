@@ -92,7 +92,11 @@ def run_non_crosslinked_final_annealing(
         membrane_qc = run_membrane_visual_geometry_qc(
             qc_dir,
             gro="conf.gro",
-            top="topol.top",
+            top=(
+                "topol_qc_expanded.top"
+                if (qc_dir / "topol_qc_expanded.top").is_file()
+                else "topol.top"
+            ),
             prefix=f"{system}_ordinary_best_observed_membrane_geometry_qc",
         )
     else:
@@ -104,6 +108,7 @@ def run_non_crosslinked_final_annealing(
         and _core_geometry_accepted(geometry_qc)
         and connectivity.get("accepted")
         and membrane_qc.get("accepted_membrane_geometry")
+        and int(membrane_qc.get("bond_count_checked", 0)) > 0
     )
     audit = {
         "created_at": utc_timestamp(),

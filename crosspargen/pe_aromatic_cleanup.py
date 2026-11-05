@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import csv
+import hashlib
 import importlib
 import json
 import os
@@ -11,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+from pe_cc_smoke.bond_length_param_qc import resolve_forcefield_parameter_paths
 
 from .audit import utc_timestamp, write_json
 from .cleanup_runtime import PACKAGE_ROOT, require_cleanup_runtime
@@ -96,23 +99,53 @@ def _forcefield_parameter_paths(workdir: Path, top: str = "topol.top") -> tuple[
     top_path = workdir / top
     if not top_path.is_file():
         return None
-    for raw in top_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        match = re.match(r'^\s*#include\s+"([^"]+/forcefield\.itp)"', raw)
-        if not match:
-            continue
-        forcefield = Path(match.group(1))
-        if not forcefield.is_absolute():
-            forcefield = (workdir / forcefield).resolve()
-        ff_dir = forcefield.parent
-        ffnonbonded = ff_dir / "ffnonbonded.itp"
-        ffbonded = ff_dir / "ffbonded.itp"
-        if ffnonbonded.is_file() and ffbonded.is_file():
-            return ffnonbonded, ffbonded
-    return None
+    try:
+        return resolve_forcefield_parameter_paths(workdir, top_path)
+    except FileNotFoundError:
+        return None
 
 
-def _qc(workdir: Path, gro: str, prefix: str, jobs: int) -> dict[str, Any]:
-    forcefield_paths = _forcefield_parameter_paths(workdir)
+def _resolve_qc_parameter_paths(
+    workdir: Path,
+    ffnonbonded: str | Path | None = None,
+    ffbonded: str | Path | None = None,
+) -> tuple[Path, Path, str]:
+    if (ffnonbonded is None) != (ffbonded is None):
+        raise ValueError("--qc-ffnonbonded and --qc-ffbonded must be provided together")
+    if ffnonbonded is not None:
+        paths = resolve_forcefield_parameter_paths(
+            workdir, workdir / "topol.top", ffnonbonded, ffbonded
+        )
+        return *paths, "explicit_cli"
+    paths = _forcefield_parameter_paths(workdir)
+    if paths is None:
+        raise RuntimeError(
+            "qc_forcefield_parameter_provenance_missing: no unique standard "
+            "forcefield.itp include; provide --qc-ffnonbonded and --qc-ffbonded"
+        )
+    return *paths, "standard_forcefield_include"
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _qc(
+    workdir: Path,
+    gro: str,
+    prefix: str,
+    jobs: int,
+    *,
+    ffnonbonded: str | Path | None = None,
+    ffbonded: str | Path | None = None,
+) -> dict[str, Any]:
+    ffnonbonded_path, ffbonded_path, parameter_source = _resolve_qc_parameter_paths(
+        workdir, ffnonbonded, ffbonded
+    )
     qc_topology = workdir / "topol_qc_expanded.top"
     qc_topology_audit = write_expanded_qc_topology(
         workdir / "topol.top", qc_topology
@@ -125,15 +158,25 @@ def _qc(workdir: Path, gro: str, prefix: str, jobs: int) -> dict[str, Any]:
             f"{qc_topology_audit['atom_count']} != {gro_atom_count}"
         )
     qc_topology_name = qc_topology.name
-    forcefield_args: list[str] = []
-    if forcefield_paths is not None:
-        ffnonbonded, ffbonded = forcefield_paths
-        forcefield_args = [
-            "--ffnonbonded",
-            str(ffnonbonded),
-            "--ffbonded",
-            str(ffbonded),
-        ]
+    forcefield_args = [
+        "--ffnonbonded",
+        str(ffnonbonded_path),
+        "--ffbonded",
+        str(ffbonded_path),
+    ]
+    parameter_provenance = {
+        "source": parameter_source,
+        "source_topology": str((workdir / "topol.top").resolve()),
+        "source_topology_sha256": _file_sha256(workdir / "topol.top"),
+        "ffnonbonded": str(ffnonbonded_path),
+        "ffnonbonded_sha256": _file_sha256(ffnonbonded_path),
+        "ffbonded": str(ffbonded_path),
+        "ffbonded_sha256": _file_sha256(ffbonded_path),
+        "expanded_topology": str(qc_topology.resolve()),
+        "expanded_topology_sha256": _file_sha256(qc_topology),
+        "gro": str((workdir / gro).resolve()),
+        "gro_sha256": _file_sha256(workdir / gro),
+    }
     bond_csv = f"{prefix}_bond_param_qc.csv"
     bond_json = f"{prefix}_bond_param_qc.json"
     bond_command = [
@@ -222,6 +265,15 @@ def _qc(workdir: Path, gro: str, prefix: str, jobs: int) -> dict[str, Any]:
         top=qc_topology_name,
         prefix=prefix,
     )
+    for key, path in (
+        ("source_topology_sha256", workdir / "topol.top"),
+        ("ffnonbonded_sha256", ffnonbonded_path),
+        ("ffbonded_sha256", ffbonded_path),
+        ("expanded_topology_sha256", qc_topology),
+        ("gro_sha256", workdir / gro),
+    ):
+        if _file_sha256(path) != parameter_provenance[key]:
+            raise RuntimeError(f"qc_input_changed_during_execution: {path}")
     accepted = (
         int(bond.get("missing_param_count", -1)) == 0
         and int(bond.get("fail_count", -1)) == 0
@@ -237,6 +289,7 @@ def _qc(workdir: Path, gro: str, prefix: str, jobs: int) -> dict[str, Any]:
         "angle": angle,
         "planarity": planarity,
         "qc_topology": qc_topology_audit,
+        "parameter_provenance": parameter_provenance,
         "accepted_geometry": accepted,
         "commands": {"bond": bond_command, "detect": detect_command, "angle": angle_command},
         "logs": {"bond": str(bond_log), "detect": str(detect_log), "angle": str(angle_log)},
@@ -466,6 +519,8 @@ def _repair_to_pre_em_clean(
     lammps_ranks: int = 8,
     max_rounds: int = 8,
     parallel_dry2d_lammps: bool = False,
+    ffnonbonded: str | Path | None = None,
+    ffbonded: str | Path | None = None,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     reference = _load_reference_cleanup_module()
     parallel_soft = pbc_dimensions == "xyz" or parallel_dry2d_lammps
@@ -485,6 +540,11 @@ def _repair_to_pre_em_clean(
     current_gro = start_gro
     current_qc = initial_qc
     audit_steps: list[dict[str, Any]] = []
+    qc_kwargs = (
+        {"ffnonbonded": ffnonbonded, "ffbonded": ffbonded}
+        if ffnonbonded is not None or ffbonded is not None
+        else {}
+    )
 
     for relief_round in range(PRE_EM_ANGLE_RELIEF_MAX_ROUNDS + 1):
         cleanup_prefix = (
@@ -508,6 +568,7 @@ def _repair_to_pre_em_clean(
             current_gro,
             f"{cleanup_prefix}_crosspargen_full_qc",
             jobs,
+            **qc_kwargs,
         )
         audit_steps.append(
             {
@@ -536,6 +597,7 @@ def _repair_to_pre_em_clean(
             relieved_gro,
             f"{prefix}_angle_round{relief_round + 1}_full_qc",
             jobs,
+            **qc_kwargs,
         )
         relief_audit["qc"] = relieved_qc
         relief_audit["accepted"] = bool(relieved_qc.get("accepted_geometry"))

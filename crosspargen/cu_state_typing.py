@@ -24,6 +24,7 @@ from .copolymer_input import (
     _rdkit,
     infer_branch_port_roles,
     mark_polymer_port_atoms,
+    normalize_backbone_component,
     normalize_branching_residue,
     normalize_physical_cap,
     normalize_ports,
@@ -137,7 +138,7 @@ def load_copolymer_specs(package_dir: Path) -> tuple[
     normalized = read_json(package_dir / "normalized_chemical_input.json")
     name = _package_name(package_dir)
     components = [
-        normalize_ports(row["input"], expected_ports=2, component_id=f"CU{row['index']}")
+        normalize_backbone_component(row["input"], component_id=f"CU{row['index']}")
         for row in normalized["ordered_CU"]
     ]
     branching_row = normalized.get("branching_residue")
@@ -1214,8 +1215,14 @@ def write_cu_state_typing_contexts(
     starting_cap_component = normalize_physical_cap(
         str(starting_cap_input), component_id="starting_cap"
     )
-    ending_cap_component = normalize_physical_cap(
-        str(ending_cap_input), component_id="ending_cap"
+    multi_edge_ending_fluoro = bool(
+        (normalized.get("backbone_interface") or {}).get("multi_edge")
+        and ending_cap_input == "F"
+    )
+    ending_cap_component = (
+        None
+        if multi_edge_ending_fluoro
+        else normalize_physical_cap(str(ending_cap_input), component_id="ending_cap")
     )
 
     crosslinked_five_cru_context = (
@@ -1229,6 +1236,7 @@ def write_cu_state_typing_contexts(
         chain_cu_sequence=chain_sequence if multiblock else None,
         starting_cap_component=starting_cap_component,
         ending_cap_component=ending_cap_component,
+        multi_edge_ending_cap="F" if multi_edge_ending_fluoro else "H",
     )
     ordinary_mol = _assemble_model_topology_only(
         instances,

@@ -8,6 +8,8 @@ compatibility.
 from __future__ import annotations
 
 import os
+import math
+import hashlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,9 +18,90 @@ from typing import Any, Callable
 from rdkit import Chem
 
 from .boss_backend import BossBackend
+from .audit import write_json
 
 
 SUPPORTED_ACADEMIC_OPLS_BACKENDS = ("ligpargen-full", "boss-direct")
+
+
+def _validate_si_os_lj(
+    molecule: Chem.Mol,
+    parsed: dict[str, Any],
+    backend_to_local: dict[int, int],
+    source: Path,
+    audit_path: Path,
+) -> dict[str, Any]:
+    atomtypes = {row["type"]: row for row in parsed["atomtypes"]}
+    rows = []
+    failures = []
+    for atom_row in parsed["atoms"]:
+        local_index = backend_to_local[int(atom_row["index"])]
+        atom = molecule.GetAtomWithIdx(local_index)
+        if atom.GetAtomicNum() != 14 and not (
+            atom.GetAtomicNum() == 8 and atom_row.get("class") == "OS"
+        ):
+            continue
+        atomtype = atomtypes[atom_row["type"]]
+        sigma = float(atomtype["sigma_nm"])
+        epsilon = float(atomtype["epsilon_kj_mol"])
+        valid = all(math.isfinite(value) and value > 0 for value in (sigma, epsilon))
+        row = {
+            "local_atom_index": local_index,
+            "backend_atom_index": atom_row["index"],
+            "element": atom.GetSymbol(),
+            "boss_class": atom_row.get("class"),
+            "atomtype": atom_row["type"],
+            "sigma_nm": sigma,
+            "epsilon_kj_mol": epsilon,
+            "accepted": valid,
+        }
+        rows.append(row)
+        if not valid:
+            failures.append(row)
+    audit = {
+        "source": str(source.resolve()),
+        "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "atom_count": len(rows),
+        "atoms": rows,
+        "failures": failures,
+        "accepted": not failures,
+        "scope": "Si and siloxane-class OS LJ only; molecular charges are unchanged",
+    }
+    write_json(audit_path, audit)
+    if failures:
+        raise ValueError(f"si_os_lj_validation_failed: see {audit_path}")
+    return audit
+
+
+def _require_siloxane_scientific_evidence(
+    molecule: Chem.Mol, work: Path, *, backend: str,
+    direct_audit: dict[str, Any] | None = None,
+) -> None:
+    bridging = [
+        atom.GetIdx() for atom in molecule.GetAtoms()
+        if atom.GetAtomicNum() == 8
+        and sum(neighbor.GetAtomicNum() == 14 for neighbor in atom.GetNeighbors()) == 2
+    ]
+    if not bridging:
+        return
+    known_parameter_blocker = bool(direct_audit and direct_audit.get("production_blocked"))
+    audit = {
+        "backend": backend,
+        "bridging_oxygen_indices": bridging,
+        "boss_direct_term_audit": direct_audit,
+        "accepted": False,
+        "scientific_validation_status": "not_established",
+        "reason": (
+            "tentative_or_zero_siloxane_torsions"
+            if known_parameter_blocker else
+            "bonded_source_and_physical_validation_not_established"
+        ),
+    }
+    audit_path = work / "siloxane_scientific_validation_audit.json"
+    write_json(audit_path, audit)
+    raise ValueError(
+        f"siloxane_scientific_validation_blocked: see {audit_path}"
+    )
 
 
 def backend_root_name(backend: str) -> str:
@@ -89,6 +172,15 @@ def parameterize_opls_fragment(
         # The parser writes atom indices in the caller's RDKit order, so the
         # backend-to-local projection is intentionally the identity map.
         mapping = {index: index for index in range(molecule.GetNumAtoms())}
+        _validate_si_os_lj(
+            molecule, result, mapping,
+            direct_work / "typeqlj_resolved.out",
+            work / "si_os_lj_validation_audit.json",
+        )
+        _require_siloxane_scientific_evidence(
+            molecule, work, backend=backend,
+            direct_audit=result["siloxane_forcefield_audit"],
+        )
         return {
             "parsed": result,
             "backend_to_local": mapping,
@@ -154,9 +246,15 @@ def parameterize_opls_fragment(
     parsed = parse_ligpargen_itp(work / f"{run_name}.gmx.itp")
     if parsed["defaults"] != DEFAULTS_REQUIRED:
         raise ValueError(f"LigParGen OPLS defaults mismatch: {parsed['defaults']}")
+    mapping = map_ligpargen_to_molecule(molecule, parsed)
+    _validate_si_os_lj(
+        molecule, parsed, mapping, work / f"{run_name}.gmx.itp",
+        work / "si_os_lj_validation_audit.json",
+    )
+    _require_siloxane_scientific_evidence(molecule, work, backend=backend)
     return {
         "parsed": parsed,
-        "backend_to_local": map_ligpargen_to_molecule(molecule, parsed),
+        "backend_to_local": mapping,
         "command": command,
         "log": str(log_path),
         "work_dir": str(work),

@@ -117,6 +117,12 @@ def _find_complete_aromatic_like_rings(
         for atom_id, atom in top_atoms.items()
         if _element(atom.get("atom_name", ""), atom.get("atom_type", "")) in {"C", "N"}
         and len(graph.get(atom_id, set())) >= 2
+        # Explicit tetra-coordinate carbon cannot be an aromatic sp2 center.
+        # This only filters planarity candidates; piercing checks use all rings.
+        and not (
+            _element(atom.get("atom_name", ""), atom.get("atom_type", "")) == "C"
+            and len(graph.get(atom_id, set())) >= 4
+        )
     }
     rings: set[tuple[int, ...]] = set()
     for ring_size in ring_sizes:

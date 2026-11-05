@@ -92,6 +92,7 @@ from .academic_opls_parameterization import (
 )
 from .portable_package import (
     export_cpgpkg,
+    finalize_parameter_readiness,
     normalize_forcefield_directory,
     resolve_build_package,
     validate_cpgpkg,
@@ -422,6 +423,15 @@ def _finalize_portable_chemistry_package(
         raise RuntimeError(
             "The PolyConf chain pdb2gmx/grompp topology probe did not pass"
         )
+
+    readiness = finalize_parameter_readiness(package_dir)
+    pipeline_audit["stages"].append(
+        {
+            "stage": "final_parameter_readiness",
+            "accepted": readiness["production_ready"],
+            "audit": str(package_dir / "parameter_readiness_audit.json"),
+        }
+    )
 
     requested_output = getattr(args, "portable_package_out", None)
     exported = export_cpgpkg(
@@ -858,6 +868,7 @@ def _run_copolymer_input_auto_resp(
                     "production_ready": full["production_ready"],
                     "forcefield_dir": full["forcefield_dir"],
                     "qm_resp_performed": False,
+                    "readiness_phase": "before_resp_charge_projection",
                     "audit": str(
                         package_dir
                         / backend_root
@@ -1383,6 +1394,48 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if getattr(args, "chain_type", None):
+        from .multispecies_blend import run_blend_build
+
+        if args.crosslinks not in (None, 0) or args.chains is not None or args.cus_per_chain is not None:
+            print("error: blend chain counts/CUs belong to each --chain-type; crosslinks must be zero", file=sys.stderr)
+            return 2
+        if args.candidate_count not in (1, 5) or args.candidate_index != 0:
+            print("error: non-crosslinked blends do not use selector candidates", file=sys.stderr)
+            return 2
+        if args.execute_formal_annealing or args.anneal_until_energy_saturated:
+            print("error: multi-species formal annealing is not yet validated", file=sys.stderr)
+            return 2
+        try:
+            blend = run_blend_build(
+                entries=args.chain_type,
+                run_dir=run_dir,
+                geometry_mode=geometry_mode,
+                box_nm=tuple(args.box_nm) if args.box_nm is not None else None,
+                box_height_nm=(
+                    float(args.box_height_nm) if args.box_height_nm is not None
+                    else float(args.box_nm[2]) if args.box_nm is not None else 10.0
+                ),
+                gmx=args.gmx_command or os.environ.get("CROSSPARGEN_GMX", "gmx"),
+                execute_cleanup=args.execute_cleanup,
+                system_label=args.system_label,
+                cleanup_options={
+                    "ntomp": runtime_resources["effective_gromacs_ntomp"],
+                    "lammps_ranks": runtime_resources["effective_lammps_ranks"],
+                    "request_gpu": not args.cpu_only,
+                    "lammps_command": args.lammps_command,
+                    "lammps_cpu_command": args.lammps_cpu_command,
+                    "mpiexec_command": args.mpiexec_command or "mpiexec",
+                    "lammps_acceleration": args.lammps_acceleration,
+                    "lammps_gpu_id": args.lammps_gpu_id,
+                    "lammps_gpu_architecture": args.lammps_gpu_architecture,
+                },
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(f"accepted={blend['accepted']} phase={blend['completed_phase']} audit={run_dir / 'package' / 'multispecies_blend_audit.json'}")
+        return 0 if blend["accepted"] else 2
     try:
         source_package, portable = resolve_build_package(
             package_dir=getattr(args, "package_dir", None),
@@ -2537,11 +2590,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     copolymer.add_argument(
         "--qm-backend",
-        choices=("auto", "gpu4pyscf", "pyscf", "orca"),
+        choices=("auto", "gpu4pyscf", "gpu4pyscf-aodirect", "pyscf", "orca"),
         default="auto",
         help=(
-            "RESP QM backend. auto uses xTB preoptimization, attempts GPU4PySCF, "
-            "and falls back to PySCF CPU with an explicit audit."
+            "RESP QM backend. auto selects GPU4PySCF density fitting when VRAM "
+            "permits, otherwise uses lower-memory GPU AO-direct, then falls back "
+            "to PySCF CPU with an explicit audit. gpu4pyscf preserves the original "
+            "density-fitting route; gpu4pyscf-aodirect forces AO-direct."
         ),
     )
     copolymer.add_argument("--qm-python", default=None, help="Managed QM-sidecar Python executable.")
@@ -2768,6 +2823,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--chemistry-package",
         help="Immutable, cross-machine .cpgpkg produced by CrossParGen.",
     )
+    dry2d_source.add_argument(
+        "--chain-type", action="append", nargs=3, default=None,
+        metavar=("PACKAGE", "CHAINS", "CUS"),
+        help="Repeat for each non-crosslinked blend species: package, chain count, CUs per chain.",
+    )
     dry2d_build.add_argument("--run-dir", required=True)
     dry2d_build.add_argument("--system-label", default=None)
     dry2d_build.add_argument(
@@ -2961,6 +3021,11 @@ def build_parser() -> argparse.ArgumentParser:
     bulk3d_source.add_argument(
         "--chemistry-package",
         help="Immutable, cross-machine .cpgpkg produced by CrossParGen.",
+    )
+    bulk3d_source.add_argument(
+        "--chain-type", action="append", nargs=3, default=None,
+        metavar=("PACKAGE", "CHAINS", "CUS"),
+        help="Repeat for each non-crosslinked blend species: package, chain count, CUs per chain.",
     )
     bulk3d_build.add_argument("--run-dir", required=True)
     bulk3d_build.add_argument("--system-label", default=None)
@@ -3258,7 +3323,7 @@ def build_parser() -> argparse.ArgumentParser:
     cu_state_resp.add_argument("--orca", default="orca")
     cu_state_resp.add_argument(
         "--qm-backend",
-        choices=("auto", "gpu4pyscf", "pyscf", "orca"),
+        choices=("auto", "gpu4pyscf", "gpu4pyscf-aodirect", "pyscf", "orca"),
         default="auto",
     )
     cu_state_resp.add_argument("--qm-python", default=None)

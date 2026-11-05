@@ -280,7 +280,7 @@ def _gpu_preflight(
                     None
                     if memory_estimate_within_free
                     else "Estimated GPU memory exceeds currently free memory; "
-                    "runtime failure will fall back to CPU PySCF in auto mode."
+                    "auto mode will select the lower-memory GPU AO-direct route."
                 ),
             }
         )
@@ -303,6 +303,7 @@ def _worker_command(
     threads: int,
     memory_mb: int,
     run_frequency: bool,
+    integral_algorithm: str = "density-fitting",
     density_checkpoint: Path | None = None,
     resp_single_point_only: bool = False,
 ) -> list[str]:
@@ -315,6 +316,8 @@ def _worker_command(
         str(out_dir),
         "--engine",
         engine,
+        "--integral-algorithm",
+        integral_algorithm,
         "--charge",
         str(charge),
         "--multiplicity",
@@ -338,12 +341,20 @@ def _worker_command(
 
 
 def _completed_attempt(
-    path: Path, *, run_frequency: bool
+    path: Path, *, run_frequency: bool, integral_algorithm: str
 ) -> dict[str, Any] | None:
     audit_path = path / "audit.json"
     if not audit_path.exists():
         return None
     audit = _read_json(audit_path)
+    recorded_algorithm = str(
+        audit.get(
+            "integral_algorithm",
+            "density_fitting" if audit.get("density_fitting", True) else "ao_direct",
+        )
+    ).replace("-", "_")
+    if recorded_algorithm != integral_algorithm.replace("-", "_"):
+        return None
     raw = Path(str(audit.get("raw_resp_charges", "")))
     optimized = path / "optimized.xyz"
     frequency_compatible = (
@@ -368,6 +379,11 @@ def _normalized_run(model_id: str, audit: dict[str, Any], attempts: list[dict[st
         "model_id": model_id,
         "protocol_version": "xpoly_resp_gas_b3lyp_pyscf_v1",
         "backend": audit.get("backend"),
+        "integral_algorithm": audit.get(
+            "integral_algorithm",
+            "density_fitting" if audit.get("density_fitting", True) else "ao_direct",
+        ),
+        "density_fitting": bool(audit.get("density_fitting", True)),
         "output": audit.get("raw_resp_charges"),
         "raw_resp_charges": audit.get("raw_resp_charges"),
         "exists": True,
@@ -410,13 +426,22 @@ def run_pyscf_resp_model(
     attempts: list[dict[str, Any]] = []
 
     completed_candidates = {
-        "auto": ("gpu4pyscf", "pyscf_cpu"),
-        "gpu4pyscf": ("gpu4pyscf",),
-        "pyscf": ("pyscf_cpu",),
+        "auto": (
+            ("gpu4pyscf", "density-fitting"),
+            ("gpu4pyscf_ao_direct", "ao-direct"),
+            ("pyscf_cpu", "density-fitting"),
+        ),
+        "gpu4pyscf": (("gpu4pyscf", "density-fitting"),),
+        "gpu4pyscf-aodirect": (("gpu4pyscf_ao_direct", "ao-direct"),),
+        "pyscf": (("pyscf_cpu", "density-fitting"),),
     }[backend]
-    for attempt_name in completed_candidates:
+    for attempt_name, integral_algorithm in completed_candidates:
         completed = (
-            _completed_attempt(root / attempt_name, run_frequency=run_frequency)
+            _completed_attempt(
+                root / attempt_name,
+                run_frequency=run_frequency,
+                integral_algorithm=integral_algorithm,
+            )
             if skip_completed
             else None
         )
@@ -447,41 +472,13 @@ def run_pyscf_resp_model(
     if xtb_audit.get("success"):
         geometry = Path(xtb_audit["optimized_xyz"])
 
-    gpu_requested = backend in {"auto", "gpu4pyscf"}
-    gpu_allowed = gpu_requested
+    gpu_requested = backend in {"auto", "gpu4pyscf", "gpu4pyscf-aodirect"}
     fallback_reason: str | None = None
-    gpu_dir = root / "gpu4pyscf"
-    prior_gpu_audit = (
-        _read_json(gpu_dir / "audit.json")
-        if skip_completed and (gpu_dir / "audit.json").exists()
-        else None
-    )
-    gpu_density_checkpoint = None
-    gpu_resp_single_point_only = False
-    if skip_completed:
-        for candidate in (gpu_dir / "optimized.xyz", gpu_dir / "optimization_checkpoint.xyz"):
-            if candidate.exists():
-                geometry = candidate
-                gpu_resp_single_point_only = (
-                    candidate.name == "optimized.xyz" and not run_frequency
-                )
-                if (gpu_dir / "optimization_density.npy").exists():
-                    gpu_density_checkpoint = gpu_dir / "optimization_density.npy"
-                break
-    if backend == "auto" and prior_gpu_audit and not prior_gpu_audit.get("success"):
-        attempts.append(
-            {
-                "backend": "GPU4PySCF",
-                "stage": "prior_failed_attempt",
-                "status": "not_repeated_in_auto_mode",
-                "result": prior_gpu_audit,
-                "elapsed_seconds": 0.0,
-            }
-        )
-        gpu_allowed = False
-        fallback_reason = "prior_gpu_attempt_failed"
-    if gpu_allowed:
-        gpu_dir.mkdir(parents=True, exist_ok=True)
+    fallback_history: list[str] = []
+    failed_gpu_attempts = 0
+    if gpu_requested:
+        preflight_dir = root / "gpu_preflight"
+        preflight_dir.mkdir(parents=True, exist_ok=True)
         preflight = _gpu_preflight(
             qm_python=qm_python,
             xyz=geometry,
@@ -490,43 +487,143 @@ def run_pyscf_resp_model(
             basis=resp_basis,
             threads=threads,
             memory_mb=memory_mb,
-            out_dir=gpu_dir,
+            out_dir=preflight_dir,
             gpu_headroom_mb=gpu_headroom_mb,
         )
         attempts.append({"backend": "GPU4PySCF", "stage": "preflight", **preflight})
         if preflight.get("accepted"):
-            command = _worker_command(
-                qm_python=qm_python,
-                engine="gpu",
-                xyz=geometry,
-                out_dir=gpu_dir,
-                charge=charge,
-                multiplicity=multiplicity,
-                opt_basis=opt_basis,
-                resp_basis=resp_basis,
-                threads=threads,
-                memory_mb=memory_mb,
-                run_frequency=run_frequency,
-                density_checkpoint=gpu_density_checkpoint,
-                resp_single_point_only=gpu_resp_single_point_only,
-            )
-            execution = _run_command(command, cwd=gpu_dir, output=gpu_dir / "worker.out")
-            gpu_audit = _read_json(gpu_dir / "audit.json") if (gpu_dir / "audit.json").exists() else {"success": False}
-            attempts.append({"backend": "GPU4PySCF", "stage": "calculation", **execution, "result": gpu_audit})
-            if gpu_audit.get("success"):
-                result = _normalized_run(model_id, gpu_audit, attempts)
-                result["xtb_preoptimization"] = xtb_audit
-                result["fallback_used"] = False
-                write_json(root / "model_execution_audit.json", result)
-                return result
-            fallback_reason = f"gpu_runtime_{gpu_audit.get('error_type', 'failure')}"
-            for candidate in (gpu_dir / "optimized.xyz", gpu_dir / "optimization_checkpoint.xyz"):
-                if candidate.exists():
-                    geometry = candidate
-                    break
+            if backend == "gpu4pyscf":
+                gpu_modes = (("density-fitting", "gpu4pyscf"),)
+            elif backend == "gpu4pyscf-aodirect":
+                gpu_modes = (("ao-direct", "gpu4pyscf_ao_direct"),)
+            elif preflight.get("memory_estimate_within_free") is False:
+                gpu_modes = (("ao-direct", "gpu4pyscf_ao_direct"),)
+                attempts.append(
+                    {
+                        "backend": "GPU4PySCF",
+                        "gpu_execution_mode": "density_fitting",
+                        "stage": "selection",
+                        "status": "skipped_df_estimate_exceeds_free_vram",
+                        "elapsed_seconds": 0.0,
+                    }
+                )
+            else:
+                gpu_modes = (
+                    ("density-fitting", "gpu4pyscf"),
+                    ("ao-direct", "gpu4pyscf_ao_direct"),
+                )
+
+            for integral_algorithm, directory_name in gpu_modes:
+                gpu_dir = root / directory_name
+                prior_gpu_audit = (
+                    _read_json(gpu_dir / "audit.json")
+                    if skip_completed and (gpu_dir / "audit.json").exists()
+                    else None
+                )
+                gpu_density_checkpoint = None
+                gpu_resp_single_point_only = False
+                if skip_completed:
+                    for candidate in (
+                        gpu_dir / "optimized.xyz",
+                        gpu_dir / "optimization_checkpoint.xyz",
+                    ):
+                        if candidate.exists():
+                            geometry = candidate
+                            gpu_resp_single_point_only = (
+                                candidate.name == "optimized.xyz" and not run_frequency
+                            )
+                            for density_name in (
+                                "optimized_density.npy",
+                                "optimization_density.npy",
+                            ):
+                                density_candidate = gpu_dir / density_name
+                                if density_candidate.exists():
+                                    gpu_density_checkpoint = density_candidate
+                                    break
+                            break
+                mode_name = integral_algorithm.replace("-", "_")
+                if (
+                    backend == "auto"
+                    and prior_gpu_audit
+                    and not prior_gpu_audit.get("success")
+                ):
+                    reason = f"prior_gpu_{mode_name}_attempt_failed"
+                    fallback_reason = fallback_reason or reason
+                    fallback_history.append(reason)
+                    failed_gpu_attempts += 1
+                    attempts.append(
+                        {
+                            "backend": "GPU4PySCF",
+                            "gpu_execution_mode": mode_name,
+                            "stage": "prior_failed_attempt",
+                            "status": "not_repeated_in_auto_mode",
+                            "result": prior_gpu_audit,
+                            "elapsed_seconds": 0.0,
+                        }
+                    )
+                    continue
+
+                gpu_dir.mkdir(parents=True, exist_ok=True)
+                command = _worker_command(
+                    qm_python=qm_python,
+                    engine="gpu",
+                    integral_algorithm=integral_algorithm,
+                    xyz=geometry,
+                    out_dir=gpu_dir,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    opt_basis=opt_basis,
+                    resp_basis=resp_basis,
+                    threads=threads,
+                    memory_mb=memory_mb,
+                    run_frequency=run_frequency,
+                    density_checkpoint=gpu_density_checkpoint,
+                    resp_single_point_only=gpu_resp_single_point_only,
+                )
+                execution = _run_command(
+                    command, cwd=gpu_dir, output=gpu_dir / "worker.out"
+                )
+                gpu_audit = (
+                    _read_json(gpu_dir / "audit.json")
+                    if (gpu_dir / "audit.json").exists()
+                    else {"success": False}
+                )
+                attempts.append(
+                    {
+                        "backend": "GPU4PySCF",
+                        "gpu_execution_mode": mode_name,
+                        "stage": "calculation",
+                        **execution,
+                        "result": gpu_audit,
+                    }
+                )
+                if gpu_audit.get("success"):
+                    result = _normalized_run(model_id, gpu_audit, attempts)
+                    result["xtb_preoptimization"] = xtb_audit
+                    result["gpu_execution_mode"] = mode_name
+                    result["fallback_used"] = failed_gpu_attempts > 0
+                    result["fallback_reason"] = fallback_reason
+                    result["fallback_history"] = fallback_history
+                    write_json(root / "model_execution_audit.json", result)
+                    return result
+                reason = (
+                    f"gpu_{mode_name}_runtime_"
+                    f"{gpu_audit.get('error_type', 'failure')}"
+                )
+                fallback_reason = fallback_reason or reason
+                fallback_history.append(reason)
+                failed_gpu_attempts += 1
+                for candidate in (
+                    gpu_dir / "optimized.xyz",
+                    gpu_dir / "optimization_checkpoint.xyz",
+                ):
+                    if candidate.exists():
+                        geometry = candidate
+                        break
         else:
             fallback_reason = str(preflight.get("decision", "gpu_preflight_rejected"))
-        if backend == "gpu4pyscf":
+            fallback_history.append(fallback_reason)
+        if backend in {"gpu4pyscf", "gpu4pyscf-aodirect"}:
             failure = {
                 "model_id": model_id,
                 "backend": "GPU4PySCF",
@@ -542,6 +639,8 @@ def run_pyscf_resp_model(
                 "attempts": attempts,
                 "xtb_preoptimization": xtb_audit,
                 "fallback_used": False,
+                "fallback_reason": fallback_reason,
+                "fallback_history": fallback_history,
             }
             write_json(root / "model_execution_audit.json", failure)
             return failure
@@ -578,6 +677,7 @@ def run_pyscf_resp_model(
         threads=threads,
         memory_mb=memory_mb,
         run_frequency=run_frequency,
+        integral_algorithm="density-fitting",
         density_checkpoint=cpu_density_checkpoint,
         resp_single_point_only=cpu_resp_single_point_only,
     )
@@ -601,6 +701,7 @@ def run_pyscf_resp_model(
     result["xtb_preoptimization"] = xtb_audit
     result["fallback_used"] = gpu_requested
     result["fallback_reason"] = fallback_reason if gpu_requested else None
+    result["fallback_history"] = fallback_history if gpu_requested else []
     write_json(root / "model_execution_audit.json", result)
     return result
 
@@ -633,6 +734,19 @@ def write_qm_runtime_audit(
         "xtb": xtb,
         "model_count": len(runs),
         "gpu_success_count": sum(row.get("backend") == "GPU4PySCF" and row.get("terminated_normally") for row in runs.values()),
+        "gpu_density_fitting_success_count": sum(
+            row.get("backend") == "GPU4PySCF"
+            and row.get("integral_algorithm", "density_fitting")
+            == "density_fitting"
+            and row.get("terminated_normally")
+            for row in runs.values()
+        ),
+        "gpu_ao_direct_success_count": sum(
+            row.get("backend") == "GPU4PySCF"
+            and row.get("integral_algorithm") == "ao_direct"
+            and row.get("terminated_normally")
+            for row in runs.values()
+        ),
         "cpu_fallback_success_count": sum(row.get("backend") == "PySCF" and row.get("terminated_normally") for row in runs.values()),
         "fallback_count": sum(bool(row.get("fallback_used")) for row in runs.values()),
         "models": list(runs.values()),

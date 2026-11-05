@@ -221,11 +221,15 @@ def _fit_hyperbolic_resp(
     }
 
 
-def _build_method(mol, *, engine: str, grid_level: int, density_fitting: bool):
+def _build_method(
+    mol, *, engine: str, grid_level: int, integral_algorithm: str
+):
     from pyscf import dft
 
+    if integral_algorithm not in {"density-fitting", "ao-direct"}:
+        raise ValueError(f"Unknown integral algorithm: {integral_algorithm}")
     method = dft.UKS(mol) if mol.spin else dft.RKS(mol)
-    if density_fitting:
+    if integral_algorithm == "density-fitting":
         method = method.density_fit()
     method.xc = "b3lyp"
     method.grids.level = grid_level
@@ -237,6 +241,25 @@ def _build_method(mol, *, engine: str, grid_level: int, density_fitting: bool):
 
         method = method.to_gpu()
     return method
+
+
+def _record_method_runtime(
+    audit: dict, *, stage: str, method, integral_algorithm: str
+) -> None:
+    module = type(method).__module__
+    runtime = {
+        "class": f"{module}.{type(method).__name__}",
+        "integral_algorithm": integral_algorithm.replace("-", "_"),
+        "with_df": getattr(method, "with_df", None) is not None,
+    }
+    if integral_algorithm == "ao-direct" and (
+        ".df." in module or runtime["with_df"]
+    ):
+        raise RuntimeError(
+            "AO-direct invariant failed: method retained density fitting "
+            f"at stage {stage}: {runtime['class']}"
+        )
+    audit.setdefault("method_runtime", {})[stage] = runtime
 
 
 def _gpu_probe() -> dict:
@@ -304,7 +327,8 @@ def _run(args) -> int:
         "resp_basis": args.resp_basis,
         "phase": "gas",
         "solvent_model": None,
-        "density_fitting": True,
+        "integral_algorithm": args.integral_algorithm.replace("-", "_"),
+        "density_fitting": args.integral_algorithm == "density-fitting",
         "threads": args.threads,
         "memory_mb": args.memory_mb,
         "input_xyz": str(args.xyz.resolve()),
@@ -344,7 +368,22 @@ def _run(args) -> int:
             )
             audit.update({"atom_count": mol.natm, "opt_basis_functions": mol.nao_nr()})
             method = _build_method(
-                mol, engine=args.engine, grid_level=args.grid_level, density_fitting=True
+                mol,
+                engine=args.engine,
+                grid_level=args.grid_level,
+                integral_algorithm=args.integral_algorithm,
+            )
+            _record_method_runtime(
+                audit,
+                stage="initial_optimization_scf",
+                method=method,
+                integral_algorithm=args.integral_algorithm,
+            )
+            _record_method_runtime(
+                audit,
+                stage="optimization_gradient",
+                method=method.nuc_grad_method(),
+                integral_algorithm=args.integral_algorithm,
             )
             initial_density = None
             if args.density_checkpoint and args.density_checkpoint.exists():
@@ -399,7 +438,13 @@ def _run(args) -> int:
                 optimized_mol,
                 engine=args.engine,
                 grid_level=args.grid_level,
-                density_fitting=True,
+                integral_algorithm=args.integral_algorithm,
+            )
+            _record_method_runtime(
+                audit,
+                stage="final_optimization_scf",
+                method=final_method,
+                integral_algorithm=args.integral_algorithm,
             )
             final_energy = final_method.kernel()
             if not final_method.converged:
@@ -411,7 +456,14 @@ def _run(args) -> int:
             np.save(args.out_dir / "optimized_density.npy", np.asarray(final_density))
 
             if args.freq == "yes":
-                hessian = np.asarray(final_method.Hessian().kernel())
+                hessian_method = final_method.Hessian()
+                _record_method_runtime(
+                    audit,
+                    stage="hessian",
+                    method=hessian_method,
+                    integral_algorithm=args.integral_algorithm,
+                )
+                hessian = np.asarray(hessian_method.kernel())
                 np.save(args.out_dir / "hessian.npy", hessian)
                 analysis = thermo.harmonic_analysis(
                     optimized_mol, hessian, imaginary_freq=True
@@ -449,7 +501,13 @@ def _run(args) -> int:
                 esp_mol,
                 engine=args.engine,
                 grid_level=args.grid_level,
-                density_fitting=True,
+                integral_algorithm=args.integral_algorithm,
+            )
+            _record_method_runtime(
+                audit,
+                stage="resp_scf",
+                method=esp_method,
+                integral_algorithm=args.integral_algorithm,
             )
             esp_energy = esp_method.kernel()
             if not esp_method.converged:
@@ -540,7 +598,8 @@ def _run_resp_single_point(args) -> int:
         "resp_basis": args.resp_basis,
         "phase": "gas",
         "solvent_model": None,
-        "density_fitting": True,
+        "integral_algorithm": args.integral_algorithm.replace("-", "_"),
+        "density_fitting": args.integral_algorithm == "density-fitting",
         "threads": args.threads,
         "memory_mb": args.memory_mb,
         "input_xyz": str(args.xyz.resolve()),
@@ -595,7 +654,13 @@ def _run_resp_single_point(args) -> int:
                 esp_mol,
                 engine=args.engine,
                 grid_level=args.grid_level,
-                density_fitting=True,
+                integral_algorithm=args.integral_algorithm,
+            )
+            _record_method_runtime(
+                audit,
+                stage="resp_scf",
+                method=esp_method,
+                integral_algorithm=args.integral_algorithm,
             )
             esp_energy = esp_method.kernel()
             if not esp_method.converged:
@@ -806,6 +871,16 @@ def main() -> int:
     parser.add_argument("--basis", default="6-31G(d,p)")
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--engine", choices=("gpu", "cpu"), default="gpu")
+    parser.add_argument(
+        "--integral-algorithm",
+        choices=("density-fitting", "ao-direct"),
+        default="density-fitting",
+        help=(
+            "Electron-repulsion integral route. density-fitting preserves the "
+            "original fast GPU/CPU protocol; ao-direct avoids DF intermediates "
+            "for lower GPU-memory use."
+        ),
+    )
     parser.add_argument("--opt-basis", default="6-31G(d,p)")
     parser.add_argument("--resp-basis", default="6-311++G(d,p)")
     parser.add_argument("--threads", type=int, default=16)

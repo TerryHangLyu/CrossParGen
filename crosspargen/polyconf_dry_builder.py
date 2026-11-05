@@ -17,7 +17,11 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .audit import read_json, utc_timestamp, write_json
+from .backbone_ports import derive_backbone_interface
+from .boss_linear_nitrile_topology import suppress_boss_linear_nitrile_dihedrals
+from .copolymer_input import normalize_backbone_component
 from .cu_state_forcefield import state_to_gromacs_residue
+from .multi_edge_chain import build_multi_edge_chain
 from .polymer_architecture import architecture_cu_sequence
 from .port_naming import polymer_port_name
 from .periodic_geometry import mic_delta, periodic_axes, wrap_coordinates
@@ -551,6 +555,30 @@ def materialize_uncrosslinked_chain_source(
     forcefield = _select_generated_forcefield(package_dir)
     rtp_path = forcefield / "aminoacids.rtp"
     active_rtp_sha256 = _sha256(rtp_path)
+    normalized_path = package_dir / "normalized_chemical_input.json"
+    normalized = read_json(normalized_path) if normalized_path.is_file() else None
+    cached_components = (
+        [
+            normalize_backbone_component(
+                row["input"], component_id=f"CU{row['index']}"
+            )
+            for row in normalized["ordered_CU"]
+        ]
+        if normalized is not None
+        else []
+    )
+    cached_interface_widths = {
+        derive_backbone_interface(component.port_count).width
+        for component in cached_components
+    }
+    if len(cached_interface_widths) > 1:
+        raise ValueError(
+            "Chain materialization found incompatible backbone-interface widths: "
+            f"{sorted(cached_interface_widths)}"
+        )
+    requested_interface_width = (
+        next(iter(cached_interface_widths)) if cached_interface_widths else None
+    )
     if contract_path.is_file():
         try:
             existing = load_uncrosslinked_chain_source(package_dir)
@@ -559,6 +587,13 @@ def materialize_uncrosslinked_chain_source(
                 == cus_per_chain
                 and existing.get("active_forcefield") == forcefield.name
                 and existing.get("active_rtp_sha256") == active_rtp_sha256
+                and existing.get("physical_ending_cap", "H")
+                    == ((normalized or {}).get("physical_caps") or {}).get("ending", {}).get("input", "H")
+                and (
+                    requested_interface_width is None
+                    or int(existing.get("backbone_interface_width", 1))
+                    == requested_interface_width
+                )
             ):
                 return existing
         except (FileNotFoundError, RuntimeError, ValueError, KeyError):
@@ -567,7 +602,14 @@ def materialize_uncrosslinked_chain_source(
     resp_audit = read_json(package_dir / "cu_state_resp_fit_audit.json")
     if not resp_audit.get("production_ready"):
         raise RuntimeError("PolyConf source generation requires production-ready CU/state RESP")
-    normalized = read_json(package_dir / "normalized_chemical_input.json")
+    if normalized is None:
+        normalized = read_json(normalized_path)
+        cached_components = [
+            normalize_backbone_component(
+                row["input"], component_id=f"CU{row['index']}"
+            )
+            for row in normalized["ordered_CU"]
+        ]
     cu_count = len(normalized["ordered_CU"])
     architecture_sequence = architecture_cu_sequence(normalized)
     if (normalized.get("architecture") or {}).get("mode") == "legacy_single_cru":
@@ -584,6 +626,111 @@ def materialize_uncrosslinked_chain_source(
         raise ValueError("--cus-per-chain must be an integer multiple of the CRU CU count")
 
     rtp_orders = read_rtp_atom_order(rtp_path)
+    components = cached_components
+    interface_widths = {
+        derive_backbone_interface(component.port_count).width
+        for component in components
+    }
+    if len(interface_widths) != 1:
+        raise ValueError(
+            "Chain materialization found incompatible backbone-interface widths: "
+            f"{sorted(interface_widths)}"
+        )
+    interface_width = next(iter(interface_widths))
+    if interface_width > 1:
+        if normalized.get("polymer_mode") != "ordinary_polymer":
+            raise ValueError(
+                "multi_edge_backbone_with_crosslinking_not_supported: chain "
+                "materialization accepts ordinary polymers only."
+            )
+        component_sequence = (
+            list(architecture_sequence)
+            if architecture_sequence
+            else [index % cu_count for index in range(cus_per_chain)]
+        )
+        residue_states = [
+            f"CU{component_index}_NORMAL"
+            for component_index in component_sequence
+        ]
+        residue_states[0] = f"CU{component_sequence[0]}_START"
+        residue_states[-1] = f"CU{component_sequence[-1]}_END"
+        residue_names = [
+            state_to_gromacs_residue(state) for state in residue_states
+        ]
+        source_dir.mkdir(parents=True, exist_ok=True)
+        chain_pdb = source_dir / "chain.pdb"
+        chain_audit = build_multi_edge_chain(
+            components=components,
+            component_sequence=component_sequence,
+            residue_names=residue_names,
+            rtp_atom_orders=rtp_orders,
+            output_pdb=chain_pdb,
+            random_seed=random_seed,
+            ending_cap=str(
+                (normalized.get("physical_caps") or {}).get("ending", {}).get("input", "H")
+            ),
+        )
+        chain_audit_path = chain_pdb.with_suffix(".audit.json")
+        template_audit_path = source_dir / "template_generation_audit.json"
+        template_payload = {
+            "accepted": True,
+            "phase": "multi_edge_direct_chain_generation",
+            "selection_policy": (
+                "Multi-edge ordinary backbones are assembled from the mapped "
+                "CRU graph and generated RTP atom contract; PolyConf is not used."
+            ),
+            "rtp": str(rtp_path.resolve()),
+            "interface_width": interface_width,
+            "templates": [],
+        }
+        write_json(template_audit_path, template_payload)
+        contract = {
+            "schema": CHAIN_SOURCE_SCHEMA,
+            "accepted": bool(chain_audit.get("accepted")),
+            "phase": "package_local_uncrosslinked_chain_source",
+            "source_role": "portable_single_chain_geometry",
+            "system": system,
+            "chain_pdb": chain_pdb.name,
+            "chain_audit": chain_audit_path.name,
+            "template_audit": template_audit_path.name,
+            "chain_pdb_sha256": _sha256(chain_pdb),
+            "chain_audit_sha256": _sha256(chain_audit_path),
+            "cus_per_chain": cus_per_chain,
+            "architecture_mode": (normalized.get("architecture") or {}).get("mode"),
+            "residue_sequence": residue_names,
+            "chain_generation_context": {
+                "legacy_box_nm": list(box_nm),
+                "note": (
+                    "Retained only as chain-generation context; not a dry2d or "
+                    "bulk3d packing default."
+                ),
+            },
+            "box_provenance": {
+                "source": "chain_materialization_context",
+                "geometry_mode": "single_chain_generation",
+                "chain_count": 1,
+                "calculation_method": "rdkit_multi_edge_graph_axis_folded_2d_layout",
+                "usable_as_build_default": False,
+            },
+            "geometry_sources": ["rdkit_multi_edge_graph_axis_folded_2d_layout"],
+            "active_forcefield": forcefield.name,
+            "active_rtp_sha256": active_rtp_sha256,
+            "physical_ending_cap": (
+                (normalized.get("physical_caps") or {}).get("ending", {}).get("input", "H")
+            ),
+            "backbone_interface_width": interface_width,
+            "geometry_provenance": (
+                "The full ordinary-chain graph was assembled from mapped CRU "
+                "ports and reconciled against generated RTP atom names/order."
+            ),
+        }
+        write_json(contract_path, contract)
+        if not contract["accepted"]:
+            raise RuntimeError(
+                f"Generated multi-edge chain source was not accepted: {contract_path}"
+            )
+        return load_uncrosslinked_chain_source(package_dir)
+
     mature_data_root, mature_registry = _mature_polyconf_registry()
 
     with (package_dir / "cu_state_residue_charge_table.csv").open(
@@ -811,6 +958,7 @@ def materialize_uncrosslinked_chain_source(
         "geometry_sources": geometry_sources,
         "active_forcefield": forcefield.name,
         "active_rtp_sha256": active_rtp_sha256,
+        "backbone_interface_width": 1,
         "geometry_provenance": (
             "Template-level provenance is recorded in template_generation_audit.json. "
             "Exact normalized-CU/state-role matches use graph-projected, validated "
@@ -957,6 +1105,15 @@ def run_polyconf_topology_probe(
     pdb2gmx_returncode = completed.returncode
 
     topology_paths = [work / "topol.top", *sorted(work.glob("topol_*.itp"))]
+    linear_nitrile_filter: dict[str, Any] = {
+        "applied": False,
+        "reason": "not_boss_direct_or_pdb2gmx_failed",
+    }
+    if pdb2gmx_returncode == 0 and normalized.get("force_field_backend") == "boss-direct":
+        linear_nitrile_filter = suppress_boss_linear_nitrile_dihedrals(
+            topology_paths, work / "boss_linear_nitrile_torsion_audit.json"
+        )
+        linear_nitrile_filter["applied"] = True
     parsed = [
         (path, *_parse_molecule_topology(path))
         for path in topology_paths
@@ -1009,6 +1166,9 @@ def run_polyconf_topology_probe(
         for row in chain_atoms
     }
     chain_audit = source["chain_audit_payload"]
+    junction_rows = chain_audit.get("cross_residue_bonds")
+    if junction_rows is None:
+        junction_rows = chain_audit.get("junctions", [])
     expected_junctions = {
         tuple(
             sorted(
@@ -1018,8 +1178,10 @@ def run_polyconf_topology_probe(
                 )
             )
         )
-        for row in chain_audit["junctions"]
+        for row in junction_rows
     }
+    interface_width = int(chain_audit.get("interface_width", 1))
+    expected_junction_count = interface_width * (requested_cus - 1)
     missing_junctions = sorted(expected_junctions - topology_bonds)
     expected_identity = [
         (int(row["residue_number"]), str(row["residue_name"]), str(row["name"]))
@@ -1114,7 +1276,7 @@ def run_polyconf_topology_probe(
         and editconf_returncode == 0
         and len(topology_atoms) == len(chain_atoms)
         and observed_identity == expected_identity
-        and len(expected_junctions) == requested_cus - 1
+        and len(expected_junctions) == expected_junction_count
         and not missing_junctions
         and integer_charge
         and grompp_returncode == 0
@@ -1131,6 +1293,7 @@ def run_polyconf_topology_probe(
         "chain_source": source["contract"],
         "chain_pdb": source["chain_pdb_path"],
         "forcefield": str(forcefield),
+        "boss_linear_nitrile_torsion_filter": linear_nitrile_filter,
         "molecule_topology": str(molecule_path),
         "pdb2gmx": {
             "command": pdb2gmx_command,
@@ -1149,6 +1312,8 @@ def run_polyconf_topology_probe(
         "expected_atom_count": len(chain_atoms),
         "atom_and_residue_order_matches": observed_identity == expected_identity,
         "expected_inter_residue_bond_count": len(expected_junctions),
+        "backbone_interface_width": interface_width,
+        "required_inter_residue_bond_count": expected_junction_count,
         "written_inter_residue_bond_count": len(expected_junctions - set(missing_junctions)),
         "missing_inter_residue_bonds": [list(pair) for pair in missing_junctions],
         "chain_charge": charge,

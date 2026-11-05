@@ -16,9 +16,10 @@ from typing import Any
 from . import __version__
 from .academic_opls_parameterization import (
     SUPPORTED_ACADEMIC_OPLS_BACKENDS,
+    backend_forcefield_name,
     backend_root_name,
 )
-from .audit import read_json
+from .audit import read_json, write_json
 
 
 CPGPKG_SCHEMA = "crosspargen.cpgpkg/v1"
@@ -90,6 +91,16 @@ def _single_forcefield(package_dir: Path) -> Path:
     return candidates[0]
 
 
+def _forcefield_tree_sha256(directory: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(item for item in directory.rglob("*") if item.is_file()):
+        digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(sha256_file(path).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def normalize_forcefield_directory(
     package_dir: Path,
     *,
@@ -101,14 +112,73 @@ def normalize_forcefield_directory(
     normalized = read_json(package_dir / "normalized_chemical_input.json")
     backend = str(normalized.get("force_field_backend") or "generated-opls")
     name = system_name or infer_package_system_name(package_dir)
-    source = _single_forcefield(package_dir)
-    target = source.with_name(forcefield_directory_name(name, backend))
+    generated_root = package_dir / "generated_forcefield"
+    target = generated_root / forcefield_directory_name(name, backend)
+    candidates = sorted(path for path in generated_root.glob("*.ff") if path.is_dir())
+    source_contract = package_dir / "uncrosslinked_chain_source/source.json"
+    retry_migration = False
+    if len(candidates) == 2 and backend in SUPPORTED_ACADEMIC_OPLS_BACKENDS:
+        source = generated_root / backend_forcefield_name(backend)
+        contract = read_json(source_contract) if source_contract.is_file() else {}
+        audit_path = package_dir / backend_root_name(backend) / (
+            f"{backend_root_name(backend)}_audit.json"
+        )
+        parameterization = read_json(audit_path) if audit_path.is_file() else {}
+        retry_migration = bool(
+            source in candidates
+            and target in candidates
+            and source != target
+            and contract.get("active_forcefield") == target.name
+            and Path(str(parameterization.get("forcefield_dir") or "")).name
+            == source.name
+        )
+        if not retry_migration:
+            raise RuntimeError(
+                "Force-field retry has untrusted extra directories: "
+                f"{[path.name for path in candidates]}"
+            )
+    else:
+        source = _single_forcefield(package_dir)
+
     if source != target:
         if target.exists():
-            raise FileExistsError(target)
-        source.rename(target)
+            if not retry_migration:
+                raise FileExistsError(target)
+            backup_root = (
+                package_dir.parent / ".crosspargen_forcefield_backups" / package_dir.name
+            )
+            backup_root.mkdir(parents=True, exist_ok=True)
+            backup_container = Path(
+                tempfile.mkdtemp(prefix=f"{target.name}.stale_", dir=backup_root)
+            )
+            backup = backup_container / target.name
+            migration_audit_path = package_dir / "forcefield_retry_migration_audit.json"
+            migration = {
+                "accepted": False,
+                "applied": False,
+                "reason": "current_backend_parameterization_supersedes_prior_named_forcefield",
+                "backend": backend,
+                "source_forcefield": str(source),
+                "source_tree_sha256": _forcefield_tree_sha256(source),
+                "prior_forcefield": str(target),
+                "prior_tree_sha256": _forcefield_tree_sha256(target),
+                "prior_active_forcefield_contract": str(source_contract),
+                "prior_forcefield_backup": str(backup),
+            }
+            write_json(migration_audit_path, migration)
+            target.rename(backup)
+            try:
+                source.rename(target)
+            except Exception:
+                backup.rename(target)
+                raise
+            migration["accepted"] = True
+            migration["applied"] = True
+            migration["published_tree_sha256"] = _forcefield_tree_sha256(target)
+            write_json(migration_audit_path, migration)
+        else:
+            source.rename(target)
 
-    source_contract = package_dir / "uncrosslinked_chain_source/source.json"
     if source_contract.is_file():
         payload = read_json(source_contract)
         payload["active_forcefield"] = target.name
@@ -236,6 +306,19 @@ def audit_parameterized_package(
         isolation = backend_audit.get("source_isolation_gate", {})
         if not isolation.get("accepted"):
             failures.append(f"{backend} source-isolation gate is not accepted")
+        if (
+            backend == "boss-direct"
+            and (normalized.get("physical_caps") or {}).get("ending", {}).get("input")
+            == "F"
+            and not (
+                backend_audit.get("parameterization_model", {})
+                .get("state_contract", {})
+                .get("accepted")
+            )
+        ):
+            failures.append(
+                "boss-direct F-ending parameterization state contract is missing or failed"
+            )
         # Academic OPLS backends deliberately bypass the historical Foyer
         # projection audit. Their complete fragment-assignment audit is the
         # authoritative atom-typing gate.
@@ -254,6 +337,13 @@ def audit_parameterized_package(
         ]
         if missing:
             failures.append(f"force field is missing files: {', '.join(missing)}")
+        elif backend == "boss-direct":
+            nonbonded = forcefield / "ffnonbonded.itp"
+            failures.extend(
+                _boss_direct_zero_lj_failures(
+                    nonbonded.read_text(encoding="ascii"), str(nonbonded)
+                )
+            )
     except RuntimeError as exc:
         failures.append(str(exc))
 
@@ -283,6 +373,44 @@ def audit_parameterized_package(
         ),
         "failures": failures,
     }
+
+
+def finalize_parameter_readiness(package_dir: Path) -> dict[str, Any]:
+    """Record final readiness from authoritative, completed parameter gates."""
+
+    gate = audit_parameterized_package(package_dir, require_topology_probe=True)
+    if not gate["accepted"]:
+        raise RuntimeError(
+            "Final parameter readiness blocked: " + "; ".join(gate["failures"])
+        )
+    path = package_dir / "parameter_readiness_audit.json"
+    previous = read_json(path) if path.is_file() else {}
+    probe = read_json(package_dir / "polyconf_topology_probe_audit.json")
+    payload = {
+        **previous,
+        "stage": "final_parameterized_package",
+        "finalized_at": previous.get("finalized_at") or probe.get("created_at") or "not-recorded",
+        "production_ready": True,
+        "bonded_parameter_completeness": "verified_by_strict_coverage_gate",
+        "gromacs_parameter_completeness": "verified_by_pdb2gmx_grompp_probe",
+        "atom_typing_complete": gate["atom_typing_accepted"],
+        "projected_residue_types_complete": gate["atom_typing_accepted"],
+        "atom_typing_source": gate["force_field_backend"],
+        "final_gates": {
+            key: gate[key]
+            for key in (
+                "atom_typing_accepted",
+                "resp_production_ready",
+                "coverage_accepted",
+                "topology_probe_accepted",
+                "source_isolation_accepted",
+            )
+        },
+    }
+    if not previous.get("atom_typing_requested"):
+        payload["foyer_status"] = "not_requested"
+    write_json(path, payload)
+    return payload
 
 
 def _payload_entries(payload_dir: Path) -> list[dict[str, Any]]:
@@ -359,6 +487,7 @@ def export_cpgpkg(
         (payload / "rtp_forcefield_reuse_audit.json").unlink(missing_ok=True)
         forcefield = normalize_forcefield_directory(payload, system_name=name)
         normalize_portable_chain_source_contract(payload)
+        finalize_parameter_readiness(payload)
 
         entries = _payload_entries(payload)
         normalized = read_json(payload / "normalized_chemical_input.json")
@@ -468,6 +597,27 @@ def chain_source_portability_warnings(contract: dict[str, Any]) -> list[str]:
     return warnings
 
 
+def _boss_direct_zero_lj_failures(text: str, member: str) -> list[str]:
+    failures: list[str] = []
+    for line_number, line in enumerate(text.splitlines(), 1):
+        fields = line.split(";", 1)[0].split()
+        if not fields or not fields[0].startswith("BD"):
+            continue
+        if len(fields) < 7:
+            failures.append(f"malformed BOSS-direct atomtype at {member}:{line_number}")
+            continue
+        try:
+            mass = float(fields[2])
+            sigma = float(fields[-2])
+            epsilon = float(fields[-1])
+        except ValueError:
+            failures.append(f"malformed BOSS-direct atomtype at {member}:{line_number}")
+            continue
+        if mass > 3.0 and (sigma <= 0.0 or epsilon <= 0.0):
+            failures.append(f"zero_lj_nonhydrogen: {fields[0]} at {member}:{line_number}")
+    return failures
+
+
 def validate_cpgpkg(path: Path) -> dict[str, Any]:
     path = path.resolve()
     failures: list[str] = []
@@ -525,6 +675,19 @@ def validate_cpgpkg(path: Path) -> dict[str, Any]:
             calculated_id = _package_id(metadata, manifest.get("files", []))
             if calculated_id != manifest.get("package_id"):
                 failures.append("package_id does not match manifest content")
+            if manifest.get("force_field_backend") == "boss-direct":
+                nonbonded = (
+                    "payload/generated_forcefield/"
+                    f"{manifest.get('forcefield_directory')}/ffnonbonded.itp"
+                )
+                if nonbonded not in names:
+                    failures.append(f"missing BOSS-direct nonbonded parameters: {nonbonded}")
+                else:
+                    failures.extend(
+                        _boss_direct_zero_lj_failures(
+                            archive.read(nonbonded).decode("ascii"), nonbonded
+                        )
+                    )
     except (OSError, zipfile.BadZipFile, json.JSONDecodeError, KeyError, TypeError) as exc:
         failures.append(f"{type(exc).__name__}: {exc}")
     return {

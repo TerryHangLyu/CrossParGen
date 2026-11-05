@@ -26,6 +26,8 @@ from typing import Any, Callable, Iterable, Sequence
 import networkx as nx
 import numpy as np
 from rdkit import Chem
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
 
 
 OPLS_DEFAULTS = {
@@ -65,10 +67,10 @@ _MISSING_BOND_SYNONYM = re.compile(
     re.IGNORECASE,
 )
 _MISSING_ANGLE_SYNONYM = re.compile(
-    r"Missing Angle Bend Parameters\s*-\s*Type:\s*(\S+)\s+Seeking Synonym",
+    r"Missing Angle Bend Parameters\s*-\s*Type:\s*(.*?)\s+Seeking Synonym",
     re.IGNORECASE,
 )
-_USING_SYNONYM = re.compile(r"Using Synonym:\s*(\S+)", re.IGNORECASE)
+_USING_SYNONYM = re.compile(r"Using Synonym:\s*([^\r\n]+)$", re.IGNORECASE)
 _TORSION_USING_SYNONYM = re.compile(
     r"^\s*For\s+(.+?)\s+Using\s+(.+?)\s+Type:\s*(\d+)\s*$",
     re.IGNORECASE,
@@ -293,7 +295,7 @@ def _write_json(path: Path, value: Any) -> None:
 
 
 def _audit_boss_potential_problems(
-    out_lines: Sequence[str], improper_count: int
+    out_lines: Sequence[str], improper_count: int, *, graph_coverage_accepted: bool = False
 ) -> dict[str, Any]:
     excess = []
     not_bonded = []
@@ -320,8 +322,9 @@ def _audit_boss_potential_problems(
         if match:
             reported_count = int(match.group(1))
     expected_notice_count = len(excess) + len(not_bonded)
+    deficits = [row for row in excess if row["found"] < row["expected"]]
     accepted = (
-        all(row["found"] > row["expected"] for row in excess)
+        (not deficits or graph_coverage_accepted)
         and len(not_bonded) == improper_count
         and reported_count == expected_notice_count
     )
@@ -334,7 +337,12 @@ def _audit_boss_potential_problems(
         )
     return {
         "accepted": True,
-        "classification": "benign_boss_improper_accounting_notice",
+        "classification": (
+            "boss_notice_with_independently_verified_graph_coverage"
+            if deficits else "benign_boss_improper_accounting_notice"
+        ),
+        "graph_coverage_accepted": graph_coverage_accepted,
+        "torsion_count_deficits": deficits,
         "improper_count": improper_count,
         "expected_notice_count": expected_notice_count,
         "reported_notice_count": reported_count,
@@ -449,6 +457,276 @@ def parse_typeqlj(path: Path) -> list[dict[str, Any]]:
     if any(abs(float(row["temporary_charge"])) > 1.0e-12 for row in rows):
         raise BossBackendError("typeQLJ no-QM run returned nonzero charges")
     return rows
+
+
+def _phthalimide_typing_targets(molecule: Chem.Mol) -> tuple[dict[int, tuple[int, str, int]], int]:
+    """Identify five-membered phthalimide rings with N-aryl or N-H substitution."""
+
+    targets: dict[int, tuple[int, str, int]] = {}
+    motif_count = 0
+    for nitrogen in molecule.GetAtoms():
+        if (
+            nitrogen.GetAtomicNum() != 7
+            or nitrogen.GetFormalCharge() != 0
+            or nitrogen.GetHybridization() != Chem.HybridizationType.SP2
+            or nitrogen.GetDegree() != 3
+            or nitrogen.GetIsAromatic()
+        ):
+            continue
+        carbonyls: list[tuple[Chem.Atom, Chem.Atom]] = []
+        for carbon in nitrogen.GetNeighbors():
+            bond = molecule.GetBondBetweenAtoms(nitrogen.GetIdx(), carbon.GetIdx())
+            if carbon.GetAtomicNum() != 6 or carbon.GetDegree() != 3 or bond.GetBondType() != Chem.BondType.SINGLE:
+                continue
+            oxygens = [
+                other for other in carbon.GetNeighbors()
+                if other.GetAtomicNum() == 8
+                and molecule.GetBondBetweenAtoms(carbon.GetIdx(), other.GetIdx()).GetBondType()
+                == Chem.BondType.DOUBLE
+            ]
+            fused = [
+                other for other in carbon.GetNeighbors()
+                if other.GetAtomicNum() == 6 and other.GetIsAromatic()
+            ]
+            if len(oxygens) == 1 and len(fused) == 1:
+                carbonyls.append((carbon, fused[0]))
+        if len(carbonyls) != 2 or carbonyls[0][1].GetIdx() == carbonyls[1][1].GetIdx():
+            continue
+        fused_bond = molecule.GetBondBetweenAtoms(
+            carbonyls[0][1].GetIdx(), carbonyls[1][1].GetIdx()
+        )
+        if fused_bond is None or not fused_bond.GetIsAromatic():
+            continue
+        third = [
+            other for other in nitrogen.GetNeighbors()
+            if other.GetIdx() not in {carbonyls[0][0].GetIdx(), carbonyls[1][0].GetIdx()}
+        ]
+        if len(third) != 1:
+            continue
+        if third[0].GetAtomicNum() == 1:
+            nitrogen_type = 251
+        elif third[0].GetAtomicNum() == 6 and third[0].GetIsAromatic():
+            nitrogen_type = 4178
+        else:
+            continue
+        motif_count += 1
+        claims = [(nitrogen.GetIdx(), nitrogen_type, "imide_n")]
+        for carbon, fused_carbon in carbonyls:
+            claims.extend(
+                [(carbon.GetIdx(), 4179, "imide_carbonyl_c"),
+                 (fused_carbon.GetIdx(), 4180, "imide_fused_c")]
+            )
+        for atom_index, opls_type, role in claims:
+            if atom_index in targets:
+                raise BossBackendError("phthalimide_typing_conflict: overlapping motifs")
+            targets[atom_index] = (opls_type, role, nitrogen.GetIdx())
+    return targets, motif_count
+
+
+def _phthalimide_opls_records(path: Path) -> dict[int, dict[str, Any]]:
+    expected = {
+        251: ("07", "N", "in imide"),
+        4178: ("7", "N", "N-phenylphthalimide"),
+        4179: ("6", "C", "N-phenylphthalimide"),
+        4180: ("6", "CB", "N-phenylphthalimide"),
+        4181: ("6", "CB", "N-phenylphthalimide"),
+        4182: ("6", "C", "N-phenylphthalimide"),
+    }
+    if not path.is_file():
+        raise BossBackendError("phthalimide_typing_conflict: BOSS oplsaa.par is missing")
+    records: dict[int, dict[str, Any]] = {}
+    source_hash = _sha256(path)
+    for line_number, raw in enumerate(path.read_text(encoding="ascii", errors="replace").splitlines(), 1):
+        if "The following are the Fourier coefficients" in raw:
+            break
+        fields = raw.split()
+        if not fields or not fields[0].isdigit() or int(fields[0]) not in expected:
+            continue
+        opls_type = int(fields[0])
+        if opls_type in records or len(fields) < 7:
+            raise BossBackendError(f"phthalimide_typing_conflict: invalid type {opls_type} record")
+        atomic_number, atom_class, description = expected[opls_type]
+        if (int(fields[1]), fields[2]) != (int(atomic_number), atom_class) or description not in raw:
+            raise BossBackendError(f"phthalimide_typing_conflict: type {opls_type} identity changed")
+        try:
+            sigma, epsilon = float(fields[4]), float(fields[5])
+        except ValueError as exc:
+            raise BossBackendError(f"phthalimide_typing_conflict: invalid type {opls_type} LJ") from exc
+        if not all(math.isfinite(value) and value > 0 for value in (sigma, epsilon)):
+            raise BossBackendError(f"phthalimide_typing_conflict: invalid type {opls_type} LJ")
+        records[opls_type] = {
+            "opls_type": opls_type,
+            "class": atom_class,
+            "sigma_angstrom": sigma,
+            "epsilon_kcal_mol": epsilon,
+            "source_file": str(path.resolve()),
+            "source_file_sha256": source_hash,
+            "source_line": line_number,
+            "source_record": raw.rstrip(),
+        }
+    if set(records) != set(expected):
+        raise BossBackendError(
+            f"phthalimide_typing_conflict: missing BOSS types {sorted(set(expected) - set(records))}"
+        )
+    for left, right in ((251, 4178), (4179, 4182), (4180, 4181)):
+        if (
+            records[left]["class"] != records[right]["class"]
+            or any(
+                not math.isclose(records[left][key], records[right][key], abs_tol=1e-6)
+                for key in ("sigma_angstrom", "epsilon_kcal_mol")
+            )
+        ):
+            raise BossBackendError(f"phthalimide_typing_conflict: symmetric type {left}/{right} LJ differs")
+    return records
+
+
+def resolve_typeqlj_nonbonded(
+    molecule: Chem.Mol,
+    boss_to_source: dict[int, int],
+    raw_path: Path,
+    output_path: Path,
+    audit_path: Path,
+    oplsaa_par_path: Path,
+) -> dict[str, Any]:
+    """Resolve verified contextual typing and missing LJ before BOSS runs."""
+
+    rows = parse_typeqlj(raw_path)
+    if len(rows) != molecule.GetNumAtoms() or set(boss_to_source) != set(range(len(rows))):
+        raise BossBackendError("typeQLJ atom mapping is incomplete")
+    if set(boss_to_source.values()) != set(range(molecule.GetNumAtoms())):
+        raise BossBackendError("typeQLJ atom mapping is not one-to-one")
+
+    targets, motif_count = _phthalimide_typing_targets(molecule)
+    opls_records = _phthalimide_opls_records(oplsaa_par_path) if targets else {}
+    generic_rows = {
+        "imide_n": ("NX", 3.25, 0.17),
+        "imide_carbonyl_c": ("C", 3.55, 0.07),
+        "imide_fused_c": ("CS", 3.55, 0.07),
+    }
+    resolved_rows: list[dict[str, Any]] = []
+    repairs: list[dict[str, Any]] = []
+    typing_corrections: list[dict[str, Any]] = []
+    silicon_oxygen_lj: list[dict[str, Any]] = []
+    for boss_index, row in enumerate(rows):
+        source_index = boss_to_source[boss_index]
+        typed_row = dict(row)
+        if source_index in targets:
+            opls_type, role, motif_nitrogen = targets[source_index]
+            record = opls_records[opls_type]
+            current = (
+                str(row["class"]),
+                float(row["sigma_angstrom"]),
+                float(row["epsilon_kcal_mol"]),
+            )
+            expected = (
+                record["class"],
+                record["sigma_angstrom"],
+                record["epsilon_kcal_mol"],
+            )
+            generic = ("NA", 3.25, 0.17) if role == "imide_n" and opls_type == 251 else generic_rows[role]
+            matches = lambda values: current[0] == values[0] and all(
+                math.isclose(actual, reference, abs_tol=1e-5, rel_tol=0)
+                for actual, reference in zip(current[1:], values[1:])
+            )
+            if not matches(expected) and not matches(generic):
+                raise BossBackendError(
+                    "phthalimide_typing_conflict: unexpected typeQLJ row "
+                    f"for source atom {source_index}: {current}"
+                )
+            if not matches(expected):
+                typed_row.update(
+                    {
+                        "class": record["class"],
+                        "sigma_angstrom": record["sigma_angstrom"],
+                        "epsilon_kcal_mol": record["epsilon_kcal_mol"],
+                    }
+                )
+                typing_corrections.append(
+                    {
+                        "boss_output_id": row["boss_output_id"],
+                        "source_atom_index": source_index,
+                        "motif_nitrogen_source_atom_index": motif_nitrogen,
+                        "role": role,
+                        "before": current,
+                        "after": expected,
+                        "boss_opls_type": opls_type,
+                        "parameter_source": record,
+                    }
+                )
+        sigma, epsilon, repair = _resolve_boss_zero_lj(
+            molecule.GetAtomWithIdx(source_index),
+            str(typed_row["class"]),
+            float(typed_row["sigma_angstrom"]),
+            float(typed_row["epsilon_kcal_mol"]),
+            oplsaa_par_path,
+        )
+        resolved_rows.append({**typed_row, "sigma_angstrom": sigma, "epsilon_kcal_mol": epsilon})
+        atom = molecule.GetAtomWithIdx(source_index)
+        if atom.GetAtomicNum() == 14 or (atom.GetAtomicNum() == 8 and typed_row["class"] == "OS"):
+            silicon_oxygen_lj.append(
+                {
+                    "source_atom_index": source_index,
+                    "boss_output_id": row["boss_output_id"],
+                    "element": atom.GetSymbol(),
+                    "boss_class": typed_row["class"],
+                    "boss_custom_type": None,
+                    "boss_parent_type": repair.get("boss_parent_type") if repair else None,
+                    "raw_typeqlj": {
+                        "sigma_angstrom": row["sigma_angstrom"],
+                        "epsilon_kcal_mol": row["epsilon_kcal_mol"],
+                    },
+                    "resolved": {
+                        "sigma_angstrom": sigma,
+                        "epsilon_kcal_mol": epsilon,
+                        "sigma_nm": sigma / 10.0,
+                        "epsilon_kj_mol": epsilon * 4.184,
+                    },
+                    "parameter_source": (
+                        repair if repair else {
+                            "policy": "boss_typeqlj_nonzero_lj_v1",
+                            "source_file": str(raw_path.resolve()),
+                            "source_file_sha256": _sha256(raw_path),
+                        }
+                    ),
+                }
+            )
+        if repair is not None:
+            repairs.append(
+                {
+                    "boss_output_id": row["boss_output_id"],
+                    "source_atom_index": source_index,
+                    **repair,
+                }
+            )
+
+    output_path.write_text(
+        " Atom   Type      Q         Sigma      Epsilon\n"
+        + "".join(
+            f"{row['boss_output_id']:5d} {row['class']:>5s} "
+            f"{row['temporary_charge']:12.5f} "
+            f"{row['sigma_angstrom']:10.4f} {row['epsilon_kcal_mol']:10.4f}\n"
+            for row in resolved_rows
+        ),
+        encoding="ascii",
+    )
+    audit = {
+        "policy": "boss_typeqlj_pre_zmat_contextual_resolution_v2",
+        "matched_phthalimide_motif_count": motif_count,
+        "typing_corrections": typing_corrections,
+        "typing_policy": "boss_phthalimide_verified_oplsaa_v1",
+        "charge_policy": "typeQLJ temporary charges remain zero; RESP is attached separately",
+        "raw_typeqlj_path": str(raw_path),
+        "raw_typeqlj_sha256": _sha256(raw_path),
+        "resolved_typeqlj_path": str(output_path),
+        "resolved_typeqlj_sha256": _sha256(output_path),
+        "oplsaa_par_sha256": _sha256(oplsaa_par_path),
+        "atom_count": len(rows),
+        "repairs": repairs,
+        "silicon_oxygen_lj": silicon_oxygen_lj,
+        "accepted": True,
+    }
+    _write_json(audit_path, audit)
+    return audit
 
 
 def filter_zmat_variable_torsions(path: Path, audit_path: Path) -> dict[str, Any]:
@@ -637,6 +915,27 @@ def _required_boss_impropers(
                 "Z-N-X-Y",
                 161,
                 f"BOSS class {atom_class} three-coordinate planar nitrogen center",
+            )
+        elif (
+            atom.GetSymbol() == "N"
+            and atom_class == "NX"
+            and not atom.GetIsAromatic()
+            and atom.GetHybridization() == Chem.HybridizationType.SP2
+            and all(neighbor.GetAtomicNum() == 6 for neighbor in atom.GetNeighbors())
+            and sum(
+                any(
+                    other.GetAtomicNum() == 8
+                    and molecule.GetBondBetweenAtoms(neighbor.GetIdx(), other.GetIdx()).GetBondType()
+                    == Chem.BondType.DOUBLE
+                    for other in neighbor.GetNeighbors()
+                )
+                for neighbor in atom.GetNeighbors()
+            ) == 2
+        ):
+            outer = neighbors
+            family, interaction_type, basis = (
+                "Z-N-X-Y", 161,
+                "BOSS type-161 planar N term for NX imide N bonded to two carbonyl carbons",
             )
         else:
             raise BossBackendError(
@@ -849,6 +1148,11 @@ def _audit_boss_parameter_synonyms(
         selected = tuple(
             value.strip() for value in synonym_match.group(1).split("-")
         )
+        if len(selected) != (2 if kind == "bond" else 3) or any(not value for value in selected):
+            row["failure"] = "malformed_explicit_using_synonym_record"
+            failures.append(row)
+            resolutions.append(row)
+            continue
         row.update(
             {
                 "synonym_classes": list(selected),
@@ -940,6 +1244,60 @@ def _parse_boss_torsion_records(oplsaa_par: Path) -> list[dict[str, Any]]:
             }
         )
     return records
+
+
+def _stage_boss_torsion_collision_overlay(oplsaa_par: Path, work_dir: Path) -> Path:
+    """Give the two distinct BOSS type-133 torsions separate IDs per run."""
+
+    records = _parse_boss_torsion_records(oplsaa_par)
+    colliding = [row for row in records if row["boss_interaction_type"] == 133]
+    if len(colliding) < 2:
+        return oplsaa_par
+    signatures = {
+        (tuple(row["classes"]), tuple(row["opls_fourier_kcal_mol"]))
+        for row in colliding
+    }
+    expected = {
+        (("Cl", "CT", "CT", "Cl"), (-0.25, 0.0, 0.0, 0.0)),
+        (("CT", "CT", "CA", "CA"), (0.0, 0.15, 0.0, 0.0)),
+    }
+    if signatures != expected or len(colliding) != 2:
+        raise BossBackendError(
+            "BOSS torsion type 133 has an unrecognized parameter collision"
+        )
+    replacement = max(row["boss_interaction_type"] for row in records) + 1
+    if replacement > 999:
+        raise BossBackendError("No available three-digit BOSS torsion type")
+    changed = next(
+        row for row in colliding if tuple(row["classes"]) == ("CT", "CT", "CA", "CA")
+    )
+    original = oplsaa_par.read_text(encoding="ascii")
+    lines = original.splitlines(keepends=True)
+    line_number = changed["source_line"] - 1
+    raw = lines[line_number]
+    if not raw.startswith("133"):
+        raise BossBackendError("BOSS torsion collision source line changed")
+    lines[line_number] = f"{replacement:03d}" + raw[3:]
+    work_dir.mkdir(parents=True, exist_ok=True)
+    overlay = work_dir / "oplsaa_torsion_collision_overlay.par"
+    overlay.write_text("".join(lines), encoding="ascii")
+    _write_json(
+        work_dir / "oplsaa_torsion_collision_overlay_audit.json",
+        {
+            "accepted": True,
+            "reason": "BOSS type 133 aliases chemically distinct torsion coefficients",
+            "source_file": str(oplsaa_par),
+            "source_sha256": _sha256(oplsaa_par),
+            "overlay_file": str(overlay),
+            "overlay_sha256": _sha256(overlay),
+            "source_line": changed["source_line"],
+            "classes": changed["classes"],
+            "coefficients_kcal_mol": changed["opls_fourier_kcal_mol"],
+            "old_type": 133,
+            "new_type": replacement,
+        },
+    )
+    return overlay
 
 
 def _audit_boss_torsion_synonyms(
@@ -1226,12 +1584,13 @@ def inject_boss_improper_topology(
     lines[additional_header + 1 : domain_header] = ["AUTO", *emitted]
     zmat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     audit = {
-        "policy": "boss51_graph_star_v3_na_planarity",
+        "policy": "boss51_graph_star_v4_imide_nx_planarity",
         "aromatic_planarity_policy": (
             "retain BOSS ring proper torsions; add type-162 graph-star terms to "
             "aromatic carbon centers independent of their specialized BOSS class; "
             "add the BOSS type-161 Z-N-X-Y graph-star term to planar N and NA "
-            "centers; omit the reference type-0 NS graph-star term"
+            "centers and verified NX imide centers; omit the reference type-0 "
+            "NS graph-star term"
         ),
         "improper_count": len(audit_rows),
         "impropers": audit_rows,
@@ -1302,40 +1661,101 @@ def map_boss_atoms_to_molecule(
     boss_elements, boss_bonds, boss_coordinates = _read_pdb_graph(zmat_order_pdb)
     if len(source_elements) != len(boss_elements):
         raise BossBackendError("Source/BOSS atom-count mismatch during atom mapping")
-    matcher = nx.algorithms.isomorphism.GraphMatcher(
-        _heavy_graph(source_elements, source_bonds),
-        _heavy_graph(boss_elements, boss_bonds),
-        node_match=lambda left, right: left == right,
-    )
     source_coordinates = np.asarray(molecule.GetConformer().GetPositions(), dtype=float)
-    best: dict[int, int] | None = None
-    best_score = float("inf")
-    candidate_count = 0
-    truncated = False
-    for source_to_boss in matcher.isomorphisms_iter():
-        candidate_count += 1
-        source_ids = sorted(source_to_boss)
-        boss_ids = [source_to_boss[index] for index in source_ids]
-        source_distances = np.linalg.norm(
-            source_coordinates[source_ids, None, :] - source_coordinates[None, source_ids, :],
-            axis=2,
+    source_graph = _heavy_graph(source_elements, source_bonds)
+    boss_graph = _heavy_graph(boss_elements, boss_bonds)
+    source_ids = list(source_graph)
+    boss_ids = list(boss_graph)
+
+    def labels(graph: nx.Graph, ids: list[int]) -> dict[tuple[Any, ...], list[int]]:
+        groups: dict[tuple[Any, ...], list[int]] = defaultdict(list)
+        for offset, atom_id in enumerate(ids):
+            node = graph.nodes[atom_id]
+            groups[(node["element"], node["heavy_degree"], node["hydrogen_count"])].append(offset)
+        return groups
+
+    source_groups = labels(source_graph, source_ids)
+    boss_groups = labels(boss_graph, boss_ids)
+    if {key: len(value) for key, value in source_groups.items()} != {
+        key: len(value) for key, value in boss_groups.items()
+    }:
+        raise BossBackendError("BOSS and source heavy-atom graphs are not isomorphic: labels differ")
+
+    def fingerprints(ids: list[int], elements: list[str], coords: np.ndarray) -> np.ndarray:
+        distances = cdist(coords[ids], coords[ids])
+        return np.concatenate(
+            [np.sort(distances[:, [offset for offset, atom_id in enumerate(ids)
+                                   if elements[atom_id] == element]], axis=1)
+             for element in sorted({elements[atom_id] for atom_id in ids})],
+            axis=1,
         )
-        boss_distances = np.linalg.norm(
-            boss_coordinates[boss_ids, None, :] - boss_coordinates[None, boss_ids, :],
-            axis=2,
+
+    source_fp = fingerprints(source_ids, source_elements, source_coordinates)
+    boss_fp = fingerprints(boss_ids, boss_elements, boss_coordinates)
+    fast: dict[int, int] = {}
+    for key, source_offsets in source_groups.items():
+        boss_offsets = boss_groups[key]
+        cost = cdist(source_fp[source_offsets], boss_fp[boss_offsets])
+        source_rows, boss_cols = linear_sum_assignment(cost)
+        for source_row, boss_col in zip(source_rows, boss_cols):
+            fast[boss_ids[boss_offsets[boss_col]]] = source_ids[source_offsets[source_row]]
+    source_heavy_bonds = {
+        tuple(sorted(pair)) for pair in source_bonds
+        if source_elements[pair[0]] != "H" and source_elements[pair[1]] != "H"
+    }
+    mapped_heavy_bonds = {
+        tuple(sorted((fast[left], fast[right]))) for left, right in boss_bonds
+        if boss_elements[left] != "H" and boss_elements[right] != "H"
+    }
+    source_to_boss_fast = {source: boss for boss, source in fast.items()}
+    ordered_boss = [source_to_boss_fast[atom_id] for atom_id in source_ids]
+    source_distances = cdist(source_coordinates[source_ids], source_coordinates[source_ids])
+    boss_distances = cdist(boss_coordinates[ordered_boss], boss_coordinates[ordered_boss])
+    fast_score = float(np.sqrt(np.mean((source_distances - boss_distances) ** 2)))
+    fast_valid = mapped_heavy_bonds == source_heavy_bonds and fast_score <= 0.01
+
+    if fast_valid:
+        best = fast
+        best_score = fast_score
+        candidate_count = 1
+        truncated = False
+        mapping_method = "element_distance_fingerprint_hungarian_verified_graph"
+    else:
+        if len(source_ids) > 100:
+            raise BossBackendError(
+                "BOSS/source geometry-assisted atom mapping failed graph or 0.01-A "
+                f"distance validation (rmsd={fast_score:.6g} A); refusing an "
+                "unbounded large-molecule graph-isomorphism search"
+            )
+        mapping_method = "heavy_graph_isomorphism_then_attached_hydrogen_mapping"
+        matcher = nx.algorithms.isomorphism.GraphMatcher(
+            source_graph, boss_graph, node_match=lambda left, right: left == right,
         )
-        score = float(np.sqrt(np.mean((source_distances - boss_distances) ** 2)))
-        candidate = {boss: source for source, boss in source_to_boss.items()}
-        if score < best_score - 1.0e-10 or (
-            abs(score - best_score) <= 1.0e-10
-            and tuple(sorted(candidate.items())) < tuple(sorted((best or {}).items()))
-        ):
-            best, best_score = candidate, score
-        if candidate_count >= max_heavy_isomorphisms:
-            truncated = True
-            break
+        best = None
+        best_score = float("inf")
+        candidate_count = 0
+        truncated = False
+        for source_to_boss in matcher.isomorphisms_iter():
+            candidate_count += 1
+            ordered_boss = [source_to_boss[index] for index in source_ids]
+            boss_distances = cdist(boss_coordinates[ordered_boss], boss_coordinates[ordered_boss])
+            score = float(np.sqrt(np.mean((source_distances - boss_distances) ** 2)))
+            candidate = {boss: source for source, boss in source_to_boss.items()}
+            if score < best_score - 1.0e-10 or (
+                abs(score - best_score) <= 1.0e-10
+                and tuple(sorted(candidate.items())) < tuple(sorted((best or {}).items()))
+            ):
+                best, best_score = candidate, score
+            if candidate_count >= max_heavy_isomorphisms:
+                truncated = True
+                break
     if best is None:
         raise BossBackendError("BOSS and source heavy-atom graphs are not isomorphic")
+    if best_score > 0.01:
+        raise BossBackendError(
+            "BOSS/source heavy-atom mapping failed 0.01-A pair-distance validation "
+            f"(rmsd={best_score:.6g} A)"
+        )
     source_adjacency = {index: set() for index in range(len(source_elements))}
     boss_adjacency = {index: set() for index in range(len(boss_elements))}
     for left, right in source_bonds:
@@ -1344,6 +1764,12 @@ def map_boss_atoms_to_molecule(
     for left, right in boss_bonds:
         boss_adjacency[left].add(right)
         boss_adjacency[right].add(left)
+    source_all_fp = fingerprints(
+        list(range(len(source_elements))), source_elements, source_coordinates
+    )
+    boss_all_fp = fingerprints(
+        list(range(len(boss_elements))), boss_elements, boss_coordinates
+    )
     for boss_heavy, source_heavy in list(best.items()):
         source_h = sorted(
             index for index in source_adjacency[source_heavy] if source_elements[index] == "H"
@@ -1353,7 +1779,11 @@ def map_boss_atoms_to_molecule(
         )
         if len(source_h) != len(boss_h):
             raise BossBackendError("Hydrogen counts differ after heavy-atom mapping")
-        best.update(zip(boss_h, source_h))
+        if source_h:
+            costs = cdist(source_all_fp[source_h], boss_all_fp[boss_h])
+            source_rows, boss_cols = linear_sum_assignment(costs)
+            best.update({boss_h[boss_col]: source_h[source_row]
+                         for source_row, boss_col in zip(source_rows, boss_cols)})
     if len(best) != molecule.GetNumAtoms():
         raise BossBackendError("BOSS/source atom mapping does not cover every atom")
     mapped_bonds = {
@@ -1361,11 +1791,24 @@ def map_boss_atoms_to_molecule(
     }
     if mapped_bonds != {tuple(sorted(pair)) for pair in source_bonds}:
         raise BossBackendError("BOSS/source atom mapping does not preserve all bonds")
+    source_to_boss = {source: boss for boss, source in best.items()}
+    mapped_boss_ids = [source_to_boss[index] for index in range(len(source_elements))]
+    all_atom_score = float(np.sqrt(np.mean((
+        cdist(source_coordinates, source_coordinates)
+        - cdist(boss_coordinates[mapped_boss_ids], boss_coordinates[mapped_boss_ids])
+    ) ** 2)))
+    if all_atom_score > 0.01:
+        raise BossBackendError(
+            "BOSS/source all-atom mapping failed 0.01-A pair-distance validation "
+            f"(rmsd={all_atom_score:.6g} A)"
+        )
     audit = {
-        "method": "heavy_graph_isomorphism_then_attached_hydrogen_mapping",
+        "method": mapping_method,
         "heavy_graph_candidate_count": candidate_count,
         "candidate_search_truncated": truncated,
         "best_pair_distance_rmsd_angstrom": best_score,
+        "all_atom_pair_distance_rmsd_angstrom": all_atom_score,
+        "hydrogen_mapping_method": "element_distance_fingerprint_hungarian_per_parent",
         "ambiguity_policy": "deterministic choice; graph-equivalent atoms may permute",
     }
     return best, audit
@@ -1474,11 +1917,22 @@ def _enumerate_source_graph(
         for offset, left in enumerate(sorted(neighbors))
         for right in sorted(neighbors)[offset + 1 :]
     }
+    linear_centers = {
+        atom.GetIdx()
+        for atom in molecule.GetAtoms()
+        if atom.GetHybridization() == Chem.HybridizationType.SP
+        and len(adjacency[atom.GetIdx()]) == 2
+    }
     propers = {
         _canonical((outer_left, left, right, outer_right))
         for left, right in bonds
         for outer_left in adjacency[left] - {right}
         for outer_right in adjacency[right] - {left}
+    }
+    required_propers = {
+        proper
+        for proper in propers
+        if proper[1] not in linear_centers and proper[2] not in linear_centers
     }
     impropers = {
         tuple(row["atoms"])
@@ -1498,8 +1952,267 @@ def _enumerate_source_graph(
         "bonds": bonds,
         "angles": angles,
         "propers": propers,
+        "required_propers": required_propers,
         "impropers": impropers,
         "pairs": pairs,
+    }
+
+
+def _resolve_boss_zero_lj(
+    atom: Chem.Atom,
+    boss_class: str,
+    sigma_angstrom: float,
+    epsilon_kcal_mol: float,
+    oplsaa_par_path: Path | None,
+) -> tuple[float, float, dict[str, Any] | None]:
+    if atom.GetAtomicNum() == 14:
+        verified_sigma, verified_epsilon, repair = _recover_organosilicon_lj(
+            atom, boss_class, oplsaa_par_path
+        )
+        if sigma_angstrom == 0 and epsilon_kcal_mol == 0:
+            return verified_sigma, verified_epsilon, repair
+        if not (
+            math.isclose(sigma_angstrom, verified_sigma, abs_tol=1e-6)
+            and math.isclose(epsilon_kcal_mol, verified_epsilon, abs_tol=1e-6)
+        ):
+            raise BossBackendError(
+                "silicon_lj_conflicts_with_authorized_oplsaa: "
+                f"typeQLJ=({sigma_angstrom},{epsilon_kcal_mol}) "
+                f"authorized=({verified_sigma},{verified_epsilon})"
+            )
+        return sigma_angstrom, epsilon_kcal_mol, None
+    if sigma_angstrom > 0 and epsilon_kcal_mol > 0:
+        return sigma_angstrom, epsilon_kcal_mol, None
+    if atom.GetAtomicNum() == 1 and sigma_angstrom == 0 and epsilon_kcal_mol == 0:
+        return sigma_angstrom, epsilon_kcal_mol, None
+    aromatic_f = (
+        atom.GetAtomicNum() == 9
+        and boss_class == "F"
+        and atom.GetDegree() == 1
+        and atom.GetNeighbors()[0].GetAtomicNum() == 6
+        and atom.GetNeighbors()[0].GetIsAromatic()
+    )
+    cf3_f = False
+    if atom.GetAtomicNum() == 9 and boss_class == "F" and atom.GetDegree() == 1:
+        carbon = atom.GetNeighbors()[0]
+        carbon_neighbors = [
+            neighbor for neighbor in carbon.GetNeighbors() if neighbor.GetAtomicNum() == 6
+        ]
+        cf3_f = (
+            carbon.GetAtomicNum() == 6
+            and not carbon.GetIsAromatic()
+            and carbon.GetDegree() == 4
+            and sum(neighbor.GetAtomicNum() == 9 for neighbor in carbon.GetNeighbors()) == 3
+            and len(carbon_neighbors) == 1
+            and not carbon_neighbors[0].GetIsAromatic()
+        )
+    if not (aromatic_f or cf3_f) or sigma_angstrom != 0 or epsilon_kcal_mol != 0:
+        raise BossBackendError(
+            f"zero_lj_nonhydrogen: element={atom.GetSymbol()} class={boss_class} "
+            f"sigma_A={sigma_angstrom} epsilon_kcal_mol={epsilon_kcal_mol}"
+        )
+    opls_type = 719 if aromatic_f else 965
+    environment = "aromatic_f" if aromatic_f else "cf3_f"
+    if oplsaa_par_path is None or not oplsaa_par_path.is_file():
+        raise BossBackendError(
+            f"zero_lj_{environment}: BOSS oplsaa.par is required for a verified parameter"
+        )
+    records = [
+        (line_number, line.split())
+        for line_number, line in enumerate(
+            oplsaa_par_path.read_text(encoding="ascii", errors="replace").splitlines(), 1
+        )
+        if line.split()[:1] == [str(opls_type)]
+    ]
+    if len(records) != 1 or len(records[0][1]) < 6:
+        raise BossBackendError(
+            f"zero_lj_{environment}: expected one OPLS type {opls_type} row"
+        )
+    line_number, fields = records[0]
+    if fields[1:3] != ["09", "F"]:
+        raise BossBackendError(f"zero_lj_{environment}: OPLS type {opls_type} is not fluorine")
+    if cf3_f and "perfluoroalkanes" not in " ".join(fields[6:]).lower():
+        raise BossBackendError(f"zero_lj_{environment}: OPLS type {opls_type} environment label changed")
+    sigma, epsilon = float(fields[4]), float(fields[5])
+    if not math.isfinite(sigma) or not math.isfinite(epsilon) or sigma <= 0 or epsilon <= 0:
+        raise BossBackendError(f"zero_lj_{environment}: invalid OPLS type {opls_type} LJ values")
+    return sigma, epsilon, {
+        "policy": f"boss_opls_{environment}_{opls_type}_zero_lj_repair_v1",
+        "environment": environment,
+        "scope_note": (
+            "OPLS CF3 F LJ used for a matching local environment; "
+            "RESP charge is retained, and this is not a 6FDA-specific fit"
+            if cf3_f else "BOSS aromatic fluorine LJ"
+        ),
+        "source_file": str(oplsaa_par_path.resolve()),
+        "source_file_sha256": _sha256(oplsaa_par_path),
+        "source_line": line_number,
+        "opls_type": opls_type,
+        "sigma_angstrom": sigma,
+        "epsilon_kcal_mol": epsilon,
+    }
+
+
+def _recover_organosilicon_lj(
+    atom: Chem.Atom, boss_class: str, oplsaa_par_path: Path | None
+) -> tuple[float, float, dict[str, Any]]:
+    neighbors = Counter(neighbor.GetAtomicNum() for neighbor in atom.GetNeighbors())
+    if (
+        boss_class != "Si"
+        or atom.GetFormalCharge() != 0
+        or atom.GetDegree() != 4
+        or neighbors[6] < 2
+        or neighbors[8] > 2
+        or set(neighbors) - {1, 6, 8, 14}
+    ):
+        raise BossBackendError(
+            "zero_lj_silicon_unverified_environment: "
+            f"class={boss_class} neighbors={dict(neighbors)}"
+        )
+    if oplsaa_par_path is None or not oplsaa_par_path.is_file():
+        raise BossBackendError("zero_lj_silicon_requires_authorized_oplsaa_par")
+    records: list[dict[str, Any]] = []
+    for line_number, raw in enumerate(
+        oplsaa_par_path.read_text(encoding="ascii", errors="replace").splitlines(), 1
+    ):
+        fields = raw.split()
+        if len(fields) < 6 or fields[1:3] != ["14", "Si"]:
+            continue
+        try:
+            record = {
+                "opls_type": int(fields[0]),
+                "source_line": line_number,
+                "sigma_angstrom": float(fields[4]),
+                "epsilon_kcal_mol": float(fields[5]),
+            }
+        except ValueError as exc:
+            raise BossBackendError("Invalid silicon row in oplsaa.par") from exc
+        records.append(record)
+    values = {(row["sigma_angstrom"], row["epsilon_kcal_mol"]) for row in records}
+    if len(records) < 3 or len(values) != 1:
+        raise BossBackendError(
+            "zero_lj_silicon_no_unique_lj_consensus: "
+            f"records={len(records)} distinct_values={sorted(values)}"
+        )
+    sigma, epsilon = next(iter(values))
+    if not all(math.isfinite(value) and value > 0 for value in (sigma, epsilon)):
+        raise BossBackendError("zero_lj_silicon_invalid_consensus")
+    return sigma, epsilon, {
+        "policy": "boss_opls_organosilicon_lj_consensus_v1",
+        "recovery_reason": "typeQLJ returned zero LJ for a verified neutral tetravalent organosilicon atom",
+        "boss_parent_type": None,
+        "parent_type_status": "not_resolved; all local Si types have identical LJ",
+        "environment_atomic_number_counts": dict(sorted(neighbors.items())),
+        "raw_sigma_angstrom": 0.0,
+        "raw_epsilon_kcal_mol": 0.0,
+        "sigma_angstrom": sigma,
+        "epsilon_kcal_mol": epsilon,
+        "source_file": str(oplsaa_par_path.resolve()),
+        "source_file_sha256": _sha256(oplsaa_par_path),
+        "source_lines": records,
+    }
+
+
+def _audit_siloxane_terms(
+    molecule: Chem.Mol,
+    source_classes: dict[int, str],
+    bonds: dict[tuple[int, int], dict[str, Any]],
+    angles: dict[tuple[int, ...], dict[str, Any]],
+    propers: dict[tuple[int, ...], dict[str, Any]],
+) -> dict[str, Any]:
+    silicon = [atom.GetIdx() for atom in molecule.GetAtoms() if atom.GetAtomicNum() == 14]
+    bridging_oxygen = [
+        atom.GetIdx() for atom in molecule.GetAtoms()
+        if atom.GetAtomicNum() == 8
+        and sum(neighbor.GetAtomicNum() == 14 for neighbor in atom.GetNeighbors()) == 2
+    ]
+    if not silicon:
+        return {"applicable": False, "production_blocked": False}
+    bond_categories = {name: [] for name in ("Si-O", "Si-C")}
+    for atom in molecule.GetAtoms():
+        if atom.GetAtomicNum() != 14:
+            continue
+        for neighbor in atom.GetNeighbors():
+            name = {8: "Si-O", 6: "Si-C"}.get(neighbor.GetAtomicNum())
+            if name:
+                bond_categories[name].append(tuple(sorted((atom.GetIdx(), neighbor.GetIdx()))))
+    angle_categories = {name: [] for name in ("Si-O-Si", "O-Si-O", "C-Si-O")}
+    required_angles = {name: [] for name in angle_categories}
+    for center in molecule.GetAtoms():
+        neighbors = list(center.GetNeighbors())
+        for left_index, left in enumerate(neighbors):
+            for right in neighbors[left_index + 1:]:
+                labels = (left.GetSymbol(), center.GetSymbol(), right.GetSymbol())
+                name = "-".join(labels)
+                if name not in required_angles:
+                    name = "-".join(reversed(labels))
+                if name in required_angles:
+                    required_angles[name].append((left.GetIdx(), center.GetIdx(), right.GetIdx()))
+    for row in angles.values():
+        labels = tuple(molecule.GetAtomWithIdx(index).GetSymbol() for index in row["atoms"])
+        key = "-".join(labels)
+        if key in angle_categories:
+            angle_categories[key].append(row["atoms"])
+        elif "-".join(reversed(labels)) in angle_categories:
+            angle_categories["-".join(reversed(labels))].append(row["atoms"])
+    missing_bonds = {
+        name: [pair for pair in pairs if pair not in bonds]
+        for name, pairs in bond_categories.items()
+    }
+    present_angles = {
+        (min(row["atoms"][0], row["atoms"][2]), row["atoms"][1],
+         max(row["atoms"][0], row["atoms"][2]))
+        for row in angles.values()
+    }
+    missing_angles = {
+        name: [angle for angle in rows if
+               (min(angle[0], angle[2]), angle[1], max(angle[0], angle[2]))
+               not in present_angles]
+        for name, rows in required_angles.items()
+    }
+    siloxane_torsions = []
+    for row in propers.values():
+        atom_ids = row["atoms"]
+        central = {source_classes[atom_ids[1]], source_classes[atom_ids[2]]}
+        if central != {"Si", "OS"}:
+            continue
+        selected = row.get("parameter_provenance", {}).get("selected") or {}
+        coefficients = row.get("opls_fourier_kcal_mol", [])
+        siloxane_torsions.append({
+            "atoms": atom_ids,
+            "boss_interaction_type": row.get("boss_interaction_type"),
+            "coefficients_kcal_mol": coefficients,
+            "source_line": selected.get("source_line"),
+            "source_file_sha256": selected.get("source_file_sha256"),
+            "comment": selected.get("comment"),
+            "tentative": "tentative" in str(selected.get("comment", "")).lower(),
+            "all_zero": bool(coefficients) and all(abs(value) < 1e-12 for value in coefficients),
+            "unverified_source": selected.get("status") != "matched",
+        })
+    blocking = [
+        row for row in siloxane_torsions
+        if row["tentative"] or row["all_zero"] or row["unverified_source"]
+    ]
+    missing_coverage = any(missing_bonds.values()) or any(missing_angles.values())
+    return {
+        "applicable": True,
+        "silicon_atom_count": len(silicon),
+        "bridging_siloxane_oxygen_count": len(bridging_oxygen),
+        "required_bond_counts": {name: len(rows) for name, rows in bond_categories.items()},
+        "missing_bond_terms": missing_bonds,
+        "required_angle_counts": {name: len(rows) for name, rows in required_angles.items()},
+        "observed_angle_counts": {name: len(rows) for name, rows in angle_categories.items()},
+        "missing_angle_terms": missing_angles,
+        "siloxane_torsions": siloxane_torsions,
+        "blocking_torsion_count": len(blocking),
+        "production_blocked": bool(bridging_oxygen and (blocking or missing_coverage)),
+        "scientific_validation_status": "not_established",
+        "reason": (
+            "tentative_or_zero_siloxane_torsions"
+            if bridging_oxygen and blocking else
+            "missing_siloxane_bonded_coverage"
+            if bridging_oxygen and missing_coverage else "physical_validation_not_recorded"
+        ),
     }
 
 
@@ -1554,12 +2267,18 @@ def parse_boss_parameters(
     periodic = Chem.GetPeriodicTable()
     atoms = []
     atomtypes = []
+    nonbonded_repairs: list[dict[str, Any]] = []
     for boss_index, row in enumerate(typed):
         source = boss_to_source[boss_index]
         atom = molecule.GetAtomWithIdx(source)
         boss_class, sigma, epsilon = boss_nb[boss_index]
         if boss_class != row["class"] or abs(sigma - row["sigma_angstrom"]) > 1e-6 or abs(epsilon - row["epsilon_kcal_mol"]) > 1e-6:
             raise BossBackendError("typeQLJ and BOSS disagree on class/LJ assignment")
+        sigma, epsilon, repair = _resolve_boss_zero_lj(
+            atom, boss_class, sigma, epsilon, oplsaa_par_path
+        )
+        if repair is not None:
+            nonbonded_repairs.append({"atom_index": source, **repair})
         type_name = f"BD{source + 1:05d}"
         atomtypes.append(
             {
@@ -1570,7 +2289,11 @@ def parse_boss_parameters(
                 "particle_type": "A",
                 "sigma_nm": sigma / 10.0,
                 "epsilon_kj_mol": epsilon * 4.184,
-                "parameter_source": "BOSS 5.1 typeQLJ; QM charges disabled",
+                "parameter_source": (
+                    "BOSS 5.1 oplsaa.par type 719 aromatic F; QM charges disabled"
+                    if repair is not None
+                    else "BOSS 5.1 typeQLJ; QM charges disabled"
+                ),
             }
         )
         atoms.append(
@@ -1651,9 +2374,18 @@ def parse_boss_parameters(
     propers: dict[tuple[int, ...], dict[str, Any]] = {}
     impropers_by_center: dict[int, dict[str, Any]] = {}
     invalid_torsions = []
+    optional_linear_propers = expected["propers"] - expected["required_propers"]
+    omitted_zero_linear_propers = 0
     for row in _parse_boss_torsions(zmat, sum_path, out_lines):
         source = source_ids(row["atoms"])
         canonical = _canonical(source)
+        if canonical in optional_linear_propers:
+            if any(abs(value) > 1.0e-12 for value in row["opls_fourier_kcal_mol"]):
+                raise BossBackendError(
+                    f"Nonzero BOSS torsion through linear center: atoms={source}"
+                )
+            omitted_zero_linear_propers += 1
+            continue
         record = {
             "atoms": source,
             "boss_interaction_type": row["boss_interaction_type"],
@@ -1722,16 +2454,22 @@ def parse_boss_parameters(
     missing = {
         "bonds": sorted(expected["bonds"] - set(bonds)),
         "angles": sorted(expected["angles"] - set(angles)),
-        "propers": sorted(expected["propers"] - set(propers)),
+        "propers": sorted(expected["required_propers"] - set(propers)),
         "improper_centers": sorted(expected_improper_centers - set(impropers_by_center)),
     }
     if any(missing.values()):
         raise BossBackendError(f"Direct BOSS parameter coverage incomplete: {missing}")
     pairs = sorted(expected["pairs"])
-    production_ready = resp_charges is not None and bool(resp_provenance)
+    siloxane_audit = _audit_siloxane_terms(
+        molecule, source_classes, bonds, angles, propers
+    )
+    charge_ready = resp_charges is not None and bool(resp_provenance)
+    production_ready = charge_ready and not siloxane_audit["production_blocked"]
     return {
         "defaults": dict(OPLS_DEFAULTS),
         "atomtypes": sorted(atomtypes, key=lambda row: row["type"]),
+        "nonbonded_repairs": nonbonded_repairs,
+        "siloxane_forcefield_audit": siloxane_audit,
         "atoms": sorted(atoms, key=lambda row: row["index"]),
         "bonds": sorted(bonds),
         "bond_terms": [bonds[key] for key in sorted(bonds)],
@@ -1740,7 +2478,11 @@ def parse_boss_parameters(
         "impropers": [impropers_by_center[key] for key in sorted(impropers_by_center)],
         "pairs": pairs,
         "coverage": {
-            "expected": {key: len(value) for key, value in expected.items()},
+            "expected": {
+                key: len(expected["required_propers"] if key == "propers" else value)
+                for key, value in expected.items()
+                if key != "required_propers"
+            },
             "observed": {
                 "bonds": len(bonds),
                 "angles": len(angles),
@@ -1749,10 +2491,14 @@ def parse_boss_parameters(
                 "pairs": len(pairs),
             },
             "missing": missing,
+            "optional_linear_center_propers": len(
+                expected["propers"] - expected["required_propers"]
+            ),
+            "omitted_zero_linear_center_propers": omitted_zero_linear_propers,
             "accepted": not any(missing.values()),
         },
         "charge_gate": {
-            "production_ready": production_ready,
+            "production_ready": charge_ready,
             "source": resp_provenance or "boss_zero_placeholder_not_production",
             "placeholder_zero_charge_count": 0 if resp_charges is not None else len(atoms),
             "total_charge": sum(charges),
@@ -1826,6 +2572,9 @@ class BossBackend:
     ) -> dict[str, Any]:
         work_dir = work_dir.resolve()
         work_dir.mkdir(parents=True, exist_ok=True)
+        oplsaa_par = _stage_boss_torsion_collision_overlay(
+            self.toolchain.oplsaa_par, work_dir
+        )
         if molecule.GetNumConformers() != 1:
             raise BossBackendError("Direct BOSS requires exactly one input conformer")
         if any(atom.GetAtomicNum() == 0 for atom in molecule.GetAtoms()):
@@ -1845,7 +2594,7 @@ class BossBackend:
         self._run(
             [
                 str(self.toolchain.autozmat), "-i", "mdl", "-o", "boss",
-                "-z", "default", "-p", str(self.toolchain.oplsaa_par),
+                "-z", "default", "-p", str(oplsaa_par),
                 # autozmat is a legacy executable with short fixed-width path
                 # buffers.  The process already runs in work_dir, so avoid a
                 # long absolute input path that can otherwise segfault.
@@ -1879,7 +2628,15 @@ class BossBackend:
         if not typ_out.is_file():
             raise BossBackendError("typeQLJ returned success but did not create typ.out")
         shutil.copy2(typ_out, work_dir / "typeqlj.out")
-        typed_rows = parse_typeqlj(work_dir / "typeqlj.out")
+        typeqlj_resolution_audit = resolve_typeqlj_nonbonded(
+            molecule,
+            boss_to_source,
+            work_dir / "typeqlj.out",
+            work_dir / "typeqlj_resolved.out",
+            work_dir / "typeqlj_resolution_audit.json",
+            oplsaa_par,
+        )
+        typed_rows = parse_typeqlj(work_dir / "typeqlj_resolved.out")
         source_classes = {
             boss_to_source[boss_index]: str(row["class"])
             for boss_index, row in enumerate(typed_rows)
@@ -1889,12 +2646,12 @@ class BossBackend:
             molecule,
             boss_to_source,
             source_classes,
-            self.toolchain.oplsaa_par,
+            oplsaa_par,
             work_dir / "improper_topology_audit.json",
         )
         typed_audit = build_typed_zmat(
             work_dir / "ZMAT.untyped",
-            work_dir / "typeqlj.out",
+            work_dir / "typeqlj_resolved.out",
             work_dir / "ZMAT",
             work_dir / "typed_zmat_audit.json",
         )
@@ -1911,7 +2668,7 @@ class BossBackend:
         (work_dir / "boss_classical_fullm.par").write_text(parameter_text, encoding="ascii")
         with (work_dir / "boss_parameter_stream.par").open("wb") as output:
             output.write((work_dir / "boss_classical_fullm.par").read_bytes())
-            output.write(self.toolchain.oplsaa_par.read_bytes())
+            output.write(oplsaa_par.read_bytes())
         environment = dict(os.environ)
         environment.update(
             {
@@ -1952,7 +2709,7 @@ class BossBackend:
             work_dir / "boss_synonym_resolution_audit.json", synonym_audit
         )
         torsion_synonym_audit = _audit_boss_torsion_synonyms(
-            out_lines, _parse_boss_torsion_records(self.toolchain.oplsaa_par)
+            out_lines, _parse_boss_torsion_records(oplsaa_par)
         )
         torsion_synonym_lookup = torsion_synonym_audit.pop("lookup")
         _write_json(
@@ -2013,27 +2770,71 @@ class BossBackend:
             blocking.append(row)
         if blocking:
             _write_json(work_dir / "boss_output_findings.json", findings)
+            unresolved = sorted({
+                "-".join(_canonical_class_tuple(row["actual_classes"]))
+                for row in synonym_audit["failures"]
+                if row.get("kind") == "angle"
+            })
+            unresolved_text = (
+                f"; unresolved_parameter_occurrences={len(synonym_audit['failures'])}"
+                f"; unresolved_angle_classes={','.join(unresolved)}"
+                if unresolved else ""
+            )
             raise BossBackendError(
                 f"BOSS output contains {len(blocking)} blocking missing/estimate/error findings"
+                f"{unresolved_text}"
             )
         _write_json(work_dir / "boss_output_findings.json", findings)
         parsed = parse_boss_parameters(
             molecule,
             zmat_path=work_dir / "ZMAT",
-            typeqlj_path=work_dir / "typeqlj.out",
+            typeqlj_path=work_dir / "typeqlj_resolved.out",
             sum_path=work_dir / "sum",
             out_path=work_dir / "out",
             boss_to_source=boss_to_source,
             resp_charges=resp_charges,
             resp_provenance=resp_provenance,
             target_charge=target_charge,
-            oplsaa_par_path=self.toolchain.oplsaa_par,
+            oplsaa_par_path=oplsaa_par,
             oplsaa_sb_path=self.toolchain.oplsaa_sb,
             boss_synonym_map=synonym_lookup,
             boss_torsion_synonym_map=torsion_synonym_lookup,
         )
+        if parsed["nonbonded_repairs"]:
+            raise BossBackendError("BOSS nonbonded output needed a repair after typed-ZMAT generation")
+        local_by_output = {
+            row["boss_output_id"]: row["boss_local_type"]
+            for row in typed_audit["atoms"]
+        }
+        type_by_name = {row["type"]: row for row in parsed["atomtypes"]}
+        atom_by_index = {row["index"]: row for row in parsed["atoms"]}
+        authorized_par_hash = _sha256(self.toolchain.oplsaa_par)
+        silicon_oxygen_lj = []
+        for original in typeqlj_resolution_audit["silicon_oxygen_lj"]:
+            row = dict(original)
+            atom = atom_by_index[row["source_atom_index"]]
+            atomtype = type_by_name[atom["type"]]
+            if (
+                not math.isclose(atomtype["sigma_nm"], row["resolved"]["sigma_nm"], abs_tol=1e-8)
+                or not math.isclose(atomtype["epsilon_kj_mol"], row["resolved"]["epsilon_kj_mol"], abs_tol=1e-8)
+            ):
+                raise BossBackendError("Si/O LJ changed between typeQLJ and final atomtype")
+            row.update({
+                "boss_custom_type": local_by_output[row["boss_output_id"]],
+                "authorized_boss_oplsaa_par": str(self.toolchain.oplsaa_par),
+                "authorized_boss_oplsaa_par_sha256": authorized_par_hash,
+                "gromacs_atomtype": atom["type"],
+                "gromacs_sigma_nm": atomtype["sigma_nm"],
+                "gromacs_epsilon_kj_mol": atomtype["epsilon_kj_mol"],
+                "final_resp_charge_e": atom["charge"],
+                "charge_source": atom["charge_source"],
+            })
+            silicon_oxygen_lj.append(row)
+        parsed["silicon_oxygen_lj_provenance"] = silicon_oxygen_lj
         potential_problem_audit = _audit_boss_potential_problems(
-            out_lines, len(parsed["impropers"])
+            out_lines,
+            len(parsed["impropers"]),
+            graph_coverage_accepted=bool(parsed["coverage"]["accepted"]),
         )
         _write_json(
             work_dir / "boss_potential_problem_audit.json", potential_problem_audit
@@ -2078,6 +2879,7 @@ class BossBackend:
             },
             "input_atom_ordering": input_ordering_audit,
             "type_assignment": typed_audit,
+            "typeqlj_resolution": typeqlj_resolution_audit,
             "atom_mapping": mapping_audit,
             "improper_topology": improper_topology_audit,
             "potential_problem_gate": potential_problem_audit,
@@ -2091,6 +2893,9 @@ class BossBackend:
                 for row in findings
             ),
             "parameter_coverage": parsed["coverage"],
+            "nonbonded_repairs": parsed["nonbonded_repairs"],
+            "silicon_oxygen_lj_provenance": silicon_oxygen_lj,
+            "siloxane_forcefield_audit": parsed["siloxane_forcefield_audit"],
             "charge_gate": parsed["charge_gate"],
             "production_ready": parsed["production_ready"],
         }

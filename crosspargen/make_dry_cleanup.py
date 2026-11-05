@@ -65,15 +65,16 @@ from crosspargen.gromacs_wall import (  # noqa: E402
     preflight_gromacs_wall_contract,
     provision_gromacs_wall_contract,
 )
+from crosspargen.gromacs_topology_bundle import materialize_topology_bundle  # noqa: E402
 from crosspargen.membrane_geometry_qc import (  # noqa: E402
     run_membrane_visual_geometry_qc,
     write_xy_unwrapped_gro_for_visualization,
 )
 from crosspargen.pe_aromatic_cleanup import (  # noqa: E402
     LBFGS_MDP,
-    _forcefield_parameter_paths,
     _qc,
     _repair_to_pre_em_clean,
+    _resolve_qc_parameter_paths,
     _run_lbfgs,
 )
 from crosspargen.topology import (  # noqa: E402
@@ -527,8 +528,16 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     wrapped_input = workdir / "conf_wrapped_input.gro"
     shutil.copy2(args.source_gro.resolve(), wrapped_input)
     source_top = args.source_top.resolve()
-    shutil.copy2(source_top, workdir / "topol.top")
-    staged_topology_dependencies = stage_topology_companions(source_top, workdir)
+    topology_bundle = materialize_topology_bundle(
+        source_top,
+        workdir / "topol.top",
+        audit_path=workdir / "topology_bundle_staging_audit.json",
+        stage="make_dry_prepare_topology_staging",
+    )
+    staged_topology_dependencies = [
+        row["target"] for row in topology_bundle["copied_files"]
+        if row["target"] != str(workdir / "topol.top")
+    ]
     gromacs_wall_contract = None
     if args.fixed_box_height_nm is not None:
         gromacs_wall_contract = provision_gromacs_wall_contract(
@@ -663,6 +672,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             (workdir / "topol.top").read_bytes()
         ).hexdigest(),
         "staged_topology_dependencies": staged_topology_dependencies,
+        "topology_bundle": topology_bundle,
         "gromacs_wall_contract": gromacs_wall_contract,
         "geometry_topology": str(geometry_topology),
         "geometry_topology_audit": geometry_topology_audit,
@@ -1078,8 +1088,22 @@ def acceleration_args(args: argparse.Namespace) -> list[str]:
     return ["-nb", "cpu", "-pme", "cpu", "-bonded", "cpu"]
 
 
+def _qc_parameter_kwargs(args: argparse.Namespace) -> dict[str, Path]:
+    ffnonbonded = getattr(args, "qc_ffnonbonded", None)
+    ffbonded = getattr(args, "qc_ffbonded", None)
+    if (ffnonbonded is None) != (ffbonded is None):
+        raise ValueError("--qc-ffnonbonded and --qc-ffbonded must be provided together")
+    return (
+        {"ffnonbonded": ffnonbonded, "ffbonded": ffbonded}
+        if ffnonbonded is not None
+        else {}
+    )
+
+
 def run_gromacs(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
+    qc_kwargs = _qc_parameter_kwargs(args)
+    _resolve_qc_parameter_paths(workdir, **qc_kwargs)
     mdp = workdir / "opt_2D.mdp"
     mdp.write_text(OPT_2D_MDP, encoding="utf-8")
     wall_contract = preflight_gromacs_wall_contract(
@@ -1103,7 +1127,7 @@ def run_gromacs(args: argparse.Namespace) -> dict[str, Any]:
     force = parse_maximum_force(workdir / "opt.log")
     if mdrun_rc != 0 or not (workdir / "opt.gro").is_file():
         raise RuntimeError("GROMACS EM failed; inspect opt_mdrun.stdout and opt.log")
-    qc = _qc(workdir, "opt.gro", "final_make_dry_cleanup_qc", args.jobs)
+    qc = _qc(workdir, "opt.gro", "final_make_dry_cleanup_qc", args.jobs, **qc_kwargs)
     accepted = force is not None and force < 500.0 and core_geometry_accepted(qc)
     audit = {
         "created_at": utc_timestamp(),
@@ -1132,14 +1156,15 @@ def run_gromacs(args: argparse.Namespace) -> dict[str, Any]:
 
 def run_repair(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
-    forcefield_paths = _forcefield_parameter_paths(workdir)
+    qc_kwargs = _qc_parameter_kwargs(args)
+    forcefield_paths = _resolve_qc_parameter_paths(workdir, **qc_kwargs)[:2]
     if forcefield_paths is not None:
         forcefield_link = workdir / "10Q5.ff"
         if not forcefield_link.exists() and not forcefield_link.is_symlink():
             forcefield_link.symlink_to(forcefield_paths[0].parent)
 
     current_gro = "opt.gro"
-    final_qc = _qc(workdir, current_gro, "make_dry_repair_initial", args.jobs)
+    final_qc = _qc(workdir, current_gro, "make_dry_repair_initial", args.jobs, **qc_kwargs)
     attempts: list[dict[str, Any]] = []
     accepted = False
     final_em: dict[str, Any] = {}
@@ -1157,7 +1182,10 @@ def run_repair(args: argparse.Namespace) -> dict[str, Any]:
                 pre_em_gro = str(resume_path.relative_to(workdir))
             except ValueError:
                 pre_em_gro = str(resume_path)
-            pre_em_qc = _qc(workdir, pre_em_gro, f"{prefix}_resumed_pre_em_qc", args.jobs)
+            pre_em_qc = _qc(
+                workdir, pre_em_gro, f"{prefix}_resumed_pre_em_qc", args.jobs,
+                **qc_kwargs,
+            )
             if not core_geometry_accepted(pre_em_qc):
                 raise RuntimeError(
                     "Refusing --repair-pre-em-gro because its core geometry QC is not clean"
@@ -1179,6 +1207,7 @@ def run_repair(args: argparse.Namespace) -> dict[str, Any]:
                 args.ntomp,
                 str(args.lammps),
                 str(args.mpiexec),
+                **qc_kwargs,
             )
         final_gro, final_em = _run_lbfgs(
             workdir,
@@ -1190,7 +1219,7 @@ def run_repair(args: argparse.Namespace) -> dict[str, Any]:
             mdp_text=(CPU_REPAIR_LBFGS_MDP if args.acceleration == "cpu" else None),
         )
         final_qc = (
-            _qc(workdir, final_gro, f"{prefix}_final_qc", args.jobs)
+            _qc(workdir, final_gro, f"{prefix}_final_qc", args.jobs, **qc_kwargs)
             if (workdir / final_gro).is_file()
             else {}
         )
@@ -1240,6 +1269,7 @@ def run_repair(args: argparse.Namespace) -> dict[str, Any]:
 
 def run_tight_em(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
+    _resolve_qc_parameter_paths(workdir, **_qc_parameter_kwargs(args))
     repair_audit = json.loads(
         (workdir / "post_make_dry_repair_audit.json").read_text(encoding="utf-8")
     )
@@ -1280,7 +1310,10 @@ def run_tight_em(args: argparse.Namespace) -> dict[str, Any]:
     final_gro = "tight_planarity_2D_lbfgs.gro"
     if mdrun_rc != 0 or not (workdir / final_gro).is_file():
         raise RuntimeError("Tight GROMACS EM failed")
-    qc = _qc(workdir, final_gro, "tight_planarity_2D_lbfgs_final_qc", args.jobs)
+    qc = _qc(
+        workdir, final_gro, "tight_planarity_2D_lbfgs_final_qc", args.jobs,
+        **_qc_parameter_kwargs(args),
+    )
     accepted = bool(force is not None and force < 500.0 and core_geometry_accepted(qc))
     audit = {
         "created_at": utc_timestamp(),
@@ -1334,6 +1367,7 @@ def run_restore_box(args: argparse.Namespace) -> dict[str, Any]:
 
 def run_final_2d_em(args: argparse.Namespace) -> dict[str, Any]:
     workdir = args.workdir.resolve()
+    _resolve_qc_parameter_paths(workdir, **_qc_parameter_kwargs(args))
     start_gro = "make_dry_repair_final_2d_box_restored.gro"
     mdp = workdir / "final_2D_em.mdp"
     mdp.write_text(OPT_2D_MDP, encoding="utf-8")
@@ -1371,7 +1405,10 @@ def run_final_2d_em(args: argparse.Namespace) -> dict[str, Any]:
     final_gro = "final_2D_em.gro"
     if mdrun_rc != 0 or not (workdir / final_gro).is_file():
         raise RuntimeError("Final 2D GROMACS EM failed")
-    qc = _qc(workdir, final_gro, "final_2D_em_qc", args.jobs)
+    qc = _qc(
+        workdir, final_gro, "final_2D_em_qc", args.jobs,
+        **_qc_parameter_kwargs(args),
+    )
     membrane_qc = run_membrane_visual_geometry_qc(
         workdir,
         gro=final_gro,
@@ -1565,6 +1602,14 @@ def main() -> int:
     parser.add_argument("--gpu-id", type=int, default=0)
     parser.add_argument("--acceleration", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--jobs", type=int, default=32)
+    parser.add_argument(
+        "--qc-ffnonbonded", type=Path,
+        help="Bond/angle QC atom-type parameters; relative paths resolve from --workdir.",
+    )
+    parser.add_argument(
+        "--qc-ffbonded", type=Path,
+        help="Bond/angle QC bonded parameters; provide with --qc-ffnonbonded.",
+    )
     parser.add_argument("--repair-attempts", type=int, default=3)
     parser.add_argument(
         "--repair-pre-em-gro",
@@ -1575,6 +1620,8 @@ def main() -> int:
     parser.add_argument("--excluded-resname", action="append", default=[])
     parser.add_argument("--crosslinker-resname", default="XLK")
     args = parser.parse_args()
+    if (args.qc_ffnonbonded is None) != (args.qc_ffbonded is None):
+        parser.error("--qc-ffnonbonded and --qc-ffbonded must be provided together")
     if args.stage == "prepare":
         if args.source_gro is None or args.source_top is None:
             parser.error("prepare requires --source-gro and --source-top")

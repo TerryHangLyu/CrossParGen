@@ -64,7 +64,8 @@ def _node_initial_label(node: dict[str, Any]) -> tuple[str, ...]:
     instance = str(node.get("instance_id", ""))
     if component == "resp_cap":
         component_class = "resp_cap"
-        side = "cap1" if "CAP1" in instance else "cap2" if "CAP2" in instance else "cap"
+        match = re.search(r"_CAP(\d+)$", instance)
+        side = f"cap{match.group(1)}" if match else "cap"
     elif component == "branching_residue":
         component_class = "branching_residue"
         side = "branch"
@@ -995,6 +996,11 @@ def _source_suffix(source_atom: str) -> str:
         return "CAP_START_" + source_atom.split("_CAP_START_", 1)[1]
     if "_CAP_END_" in source_atom:
         return "CAP_END_" + source_atom.split("_CAP_END_", 1)[1]
+    physical_end = re.search(
+        r"_CU\d+_((?:START|END)_[A-Za-z]\d+_[A-Za-z]\d+)$", source_atom
+    )
+    if physical_end:
+        return physical_end.group(1)
     return source_atom.rsplit("_", 1)[-1]
 
 
@@ -1259,7 +1265,13 @@ def run_cu_state_resp(
     if unknown:
         raise ValueError(f"Unknown CU-state RESP models: {unknown}")
 
-    if backend not in {"auto", "gpu4pyscf", "pyscf", "orca"}:
+    if backend not in {
+        "auto",
+        "gpu4pyscf",
+        "gpu4pyscf-aodirect",
+        "pyscf",
+        "orca",
+    }:
         raise ValueError(f"Unknown RESP QM backend: {backend}")
 
     preexisting_runs: dict[str, dict[str, Any]] = {}

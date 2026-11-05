@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from .audit import read_json, utc_timestamp, write_json
+from .backbone_ports import (
+    adjacent_backbone_connections,
+    derive_backbone_interface,
+)
 from .chemical_input import attempt_foyer_atom_typing_for_mol2
 from .chemical_input import find_foyer_forcefield_xml
 from .forcefield_suitability import write_forcefield_suitability_reports
@@ -64,6 +68,13 @@ class RespCapSpec:
     input_token: str
     left_resp_cap: str
     right_resp_cap: str
+    port_resp_caps: tuple[tuple[int, str], ...] = ()
+    paired_resp_caps: tuple[tuple[str, str], ...] = ()
+
+    def cap_for_port(self, port: int, *, left: bool) -> str:
+        return dict(self.port_resp_caps).get(
+            port, self.left_resp_cap if left else self.right_resp_cap
+        )
 
 
 def _rdkit() -> tuple[Any, Any, Any]:
@@ -138,6 +149,29 @@ def normalize_ports(smiles: str, *, expected_ports: int, component_id: str) -> C
     return ComponentSpec(component_id, smiles, normalized, expected_ports)
 
 
+def normalize_backbone_component(smiles: str, *, component_id: str) -> ComponentSpec:
+    """Normalize one ordinary CRU/CU backbone component.
+
+    Two-port inputs retain the historical mapped-or-unmapped behavior. Wider
+    interfaces must be explicitly mapped because textual left-to-right order
+    is not a reliable chemical-side definition for a ladder CRU.
+    """
+
+    matches = list(PORT_RE.finditer(smiles))
+    port_count = len(matches)
+    derive_backbone_interface(port_count)
+    if port_count > 2 and not all(match.group(1) is not None for match in matches):
+        raise ValueError(
+            f"{component_id} has {port_count} backbone ports. Multi-edge CRUs "
+            "must explicitly map every port as [*:1]..[*:N]."
+        )
+    return normalize_ports(
+        smiles,
+        expected_ports=port_count,
+        component_id=component_id,
+    )
+
+
 def normalize_branching_residue(smiles: str) -> ComponentSpec:
     if smiles == "[*]C[*]C[*]":
         smiles = "[*:1]C([*:2])C[*:3]"
@@ -177,6 +211,46 @@ def normalize_physical_cap(cap: str, *, component_id: str) -> ComponentSpec | No
     if canonical == "H":
         return None
     return normalize_ports(canonical, expected_ports=1, component_id=component_id)
+
+
+def add_multi_edge_fluoro_end(
+    instances: list[InstanceSpec],
+    connections: list[tuple[str, int, str, int, str]],
+    *,
+    terminal_instance: str,
+    terminal_component: ComponentSpec,
+) -> None:
+    """Attach one retained F atom to each right-side ladder port."""
+
+    interface = derive_backbone_interface(terminal_component.port_count)
+    if interface.width < 2:
+        raise ValueError("paired_fluoro_end_requires_multi_edge_backbone")
+    for port in interface.right_ports:
+        environment = _port_attachment_environment(terminal_component, port)
+        if not environment or not (
+            environment["attachment_element"] == "C"
+            and environment["attachment_aromatic"]
+        ):
+            raise ValueError(
+                "paired_fluoro_end_requires_aromatic_carbon_right_ports"
+            )
+    parent = next(row for row in instances if row.instance_id == terminal_instance)
+    for port in interface.right_ports:
+        cap_id = f"{terminal_instance}_END_F{port}"
+        instances.append(
+            InstanceSpec(
+                cap_id,
+                normalize_ports("F[*:1]", expected_ports=1, component_id=cap_id),
+                parent.residue_state,
+                parent.residue_index,
+                "physical_cap",
+                parent.residue_instance_id,
+                -1,
+            )
+        )
+        connections.append(
+            (terminal_instance, port, cap_id, 1, "physical fluoro end-cap bond")
+        )
 
 
 def component_formal_charge(component: ComponentSpec | None) -> int:
@@ -318,6 +392,20 @@ def _attachment_environment_signature(
     )
 
 
+def _resp_cap_matches_neighbor_first_shell(
+    cap: ComponentSpec,
+    neighbor: ComponentSpec,
+    *,
+    cap_port: int = 1,
+    neighbor_port: int,
+) -> bool:
+    return _attachment_environment_signature(
+        _port_attachment_environment(cap, cap_port)
+    ) == _attachment_environment_signature(
+        _port_attachment_environment(neighbor, neighbor_port)
+    )
+
+
 def _minimal_hydrocarbon_resp_cap_compatible(
     component: ComponentSpec,
     cap_environment: dict[str, Any] | None,
@@ -452,8 +540,8 @@ def _subgraph_resp_cap(
         )
         generated_environment = _port_attachment_environment(normalized)
         source_environment = _port_attachment_environment(component, port_number)
-        if _attachment_environment_signature(generated_environment) != (
-            _attachment_environment_signature(source_environment)
+        if not _resp_cap_matches_neighbor_first_shell(
+            normalized, component, neighbor_port=port_number
         ):
             last_error = f"radius {radius}: generated first shell differs from source"
             continue
@@ -470,6 +558,139 @@ def _subgraph_resp_cap(
         f"Could not infer a valid first-shell RESP cap from {component.component_id} "
         f"port {port_number}: {last_error}"
     )
+
+
+def infer_multi_edge_resp_caps(
+    component: ComponentSpec,
+) -> tuple[RespCapSpec, dict[str, Any]]:
+    """Infer compact, first-shell-compatible caps for each ladder port."""
+
+    interface = derive_backbone_interface(component.port_count)
+    if interface.width < 2:
+        raise ValueError("Multi-edge RESP inference requires paired interfaces")
+    port_caps: dict[int, str] = {}
+    records: list[dict[str, Any]] = []
+    for right_port, left_port in interface.connection_pairs:
+        for target_port, neighbor_port in (
+            (left_port, right_port),
+            (right_port, left_port),
+        ):
+            environment = _port_attachment_environment(component, neighbor_port)
+            if environment is None:
+                raise ValueError(f"Missing neighboring port {neighbor_port}")
+            if (
+                environment["attachment_element"] == "O"
+                and environment["attachment_heavy_neighbor_elements"] == ["C"]
+                and environment["attachment_bonds"] == [("C", 1.0)]
+            ):
+                cap = "c1ccccc1O[*:1]"
+                policy = "minimal_phenoxy_first_shell"
+            elif (
+                environment["attachment_element"] == "C"
+                and environment["attachment_aromatic"]
+                and environment["attachment_bonds"] == [("C", 1.5), ("C", 1.5)]
+            ):
+                cap = "c1ccccc1[*:1]"
+                policy = "minimal_phenyl_first_shell"
+            else:
+                cap, fragment = _subgraph_resp_cap(component, neighbor_port)
+                if fragment["atom_count"] > 18:
+                    raise ValueError(
+                        "multi_edge_auto_resp_cap_too_large: "
+                        f"port={neighbor_port} atoms={fragment['atom_count']}"
+                    )
+                policy = "bounded_source_subgraph"
+            normalized_cap = normalize_physical_cap(
+                cap, component_id=f"auto_resp_cap_port{target_port}"
+            )
+            if not _resp_cap_matches_neighbor_first_shell(
+                normalized_cap, component, neighbor_port=neighbor_port
+            ):
+                raise ValueError(
+                    "multi_edge_auto_resp_first_shell_mismatch: "
+                    f"target_port={target_port} neighbor_port={neighbor_port}"
+                )
+            port_caps[target_port] = cap
+            records.append(
+                {
+                    "target_port": target_port,
+                    "neighbor_port": neighbor_port,
+                    "cap": cap,
+                    "policy": policy,
+                    "source_environment": environment,
+                    "source_attachment_atom": _port_neighbor_local_names(component)[neighbor_port],
+                    "source_port": neighbor_port,
+                    "neighbor_cu_library_indices": [0],
+                    "accepted": True,
+                }
+            )
+    paired_caps: list[tuple[str, str]] = []
+    if interface.width == 2:
+        Chem, _AllChem, _BondType = _rdkit()
+        source = Chem.MolFromSmiles(component.normalized_smiles)
+
+        def attachments(ports: tuple[int, ...]) -> list[Any]:
+            return [
+                next(
+                    atom for atom in source.GetAtoms()
+                    if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() == port
+                ).GetNeighbors()[0]
+                for port in ports
+            ]
+
+        right_atoms = attachments(interface.right_ports)
+        left_atoms = attachments(interface.left_ports)
+        left_aryl_pair = bool(
+            all(port_caps[port] == "c1ccccc1[*:1]" for port in interface.left_ports)
+            and all(atom.GetIsAromatic() for atom in right_atoms)
+            and source.GetBondBetweenAtoms(right_atoms[0].GetIdx(), right_atoms[1].GetIdx())
+        )
+        left_oxygen_neighbors = [
+            next(neighbor for neighbor in atom.GetNeighbors() if neighbor.GetAtomicNum() != 0)
+            for atom in left_atoms
+            if atom.GetSymbol() == "O" and len(atom.GetNeighbors()) == 2
+        ]
+        right_phenoxy_pair = bool(
+            all(port_caps[port] == "c1ccccc1O[*:1]" for port in interface.right_ports)
+            and len(left_oxygen_neighbors) == 2
+            and source.GetBondBetweenAtoms(
+                left_oxygen_neighbors[0].GetIdx(), left_oxygen_neighbors[1].GetIdx()
+            )
+        )
+        for side, eligible, smiles, source_ports in (
+            ("left", left_aryl_pair, "[*:1]c1c([*:2])cccc1", interface.right_ports),
+            ("right", right_phenoxy_pair, "[*:1]Oc1c(O[*:2])cccc1", interface.left_ports),
+        ):
+            if not eligible:
+                continue
+            cap = normalize_ports(
+                smiles, expected_ports=2, component_id=f"{side}_paired_resp_cap"
+            )
+            if any(
+                not _resp_cap_matches_neighbor_first_shell(
+                    cap, component, cap_port=i, neighbor_port=source_port
+                )
+                for i, source_port in enumerate(source_ports, start=1)
+            ):
+                raise ValueError(f"multi_edge_paired_resp_cap_mismatch: {side}")
+            paired_caps.append((side, smiles))
+    ordered = tuple(sorted(port_caps.items()))
+    spec = RespCapSpec(
+        0,
+        "AUTO_MULTI_EDGE_FIRST_SHELL",
+        port_caps[interface.left_ports[0]],
+        port_caps[interface.right_ports[0]],
+        ordered,
+        tuple(paired_caps),
+    )
+    return spec, {
+        "cu_library_index": 0,
+        "cu_smiles": component.normalized_smiles,
+        "ports": sorted(records, key=lambda row: row["target_port"]),
+        "paired_caps": dict(paired_caps),
+        "inference_policy": "single_cu_bounded_per_port_first_shell_v1",
+        "accepted": True,
+    }
 
 
 def infer_directional_resp_caps(
@@ -609,8 +830,18 @@ def confirm_automatic_resp_caps_after_ligpargen(
     confirmations: list[dict[str, Any]] = []
     all_confirmed = True
     for entry in audit.get("entries", []):
-        for side in ("left", "right"):
-            row = entry[side]
+        side_rows = (
+            [
+                (
+                    "left" if int(row["target_port"]) <= len(entry["ports"]) // 2 else "right",
+                    row,
+                )
+                for row in entry["ports"]
+            ]
+            if entry.get("ports")
+            else [(side, entry[side]) for side in ("left", "right")]
+        )
+        for side, row in side_rows:
             atom_name = str(row["source_attachment_atom"])
             source_port = int(row["source_port"])
             attachment_element = str(
@@ -662,6 +893,7 @@ def confirm_automatic_resp_caps_after_ligpargen(
                     {
                         "target_cu_library_index": entry["cu_library_index"],
                         "side": side,
+                        "target_port": row.get("target_port"),
                         "neighbor_cu_library_index": int(cu_index),
                         "source_attachment_atom": atom_name,
                         "projected_attachment_atom": projected_atom_name,
@@ -800,9 +1032,15 @@ def mark_polymer_port_atoms(
 
     resolved = dict(explicit_roles or {})
     for instance in instances:
-        if is_polymer_instance(instance) and instance.component.port_count == 2:
-            resolved.setdefault((instance.instance_id, 1), "left")
-            resolved.setdefault((instance.instance_id, 2), "right")
+        # Ordinary CU components expose an even, left/right-symmetric port
+        # interface. A reacted three-port branch residue keeps its historical
+        # positional role inference below; its third port belongs to XLINK.
+        if is_polymer_instance(instance) and instance.component.port_count % 2 == 0:
+            interface = derive_backbone_interface(instance.component.port_count)
+            for port in interface.left_ports:
+                resolved.setdefault((instance.instance_id, port), "left")
+            for port in interface.right_ports:
+                resolved.setdefault((instance.instance_id, port), "right")
 
     # A three-port branch residue is resolved from its two ordered polymer
     # neighbors; the remaining port belongs to the crosslinker.
@@ -840,6 +1078,17 @@ def mark_polymer_port_atoms(
                 f"Polymer port role references a missing port: {(instance_id, port_number)}"
             ) from exc
         neighbor = rw.GetAtomWithIdx(neighbor_index)
+        side_port_property = f"_xpoly_polymer_{side}_port_maps"
+        existing_ports = (
+            neighbor.GetProp(side_port_property).split(",")
+            if neighbor.HasProp(side_port_property)
+            else []
+        )
+        if str(port_number) not in existing_ports:
+            neighbor.SetProp(
+                side_port_property,
+                ",".join([*existing_ports, str(port_number)]),
+            )
         if neighbor.HasProp("_xpoly_polymer_port_side"):
             existing = neighbor.GetProp("_xpoly_polymer_port_side")
             if existing != side:
@@ -858,8 +1107,15 @@ def assemble_model(
     random_seed: int = 20260724,
     port_caps: dict[tuple[str, int], str] | None = None,
     polymer_port_roles: dict[tuple[str, int], str] | None = None,
+    embed_geometry: bool = True,
 ) -> Any:
     Chem, AllChem, _BondType = _rdkit()
+    preserve_multi_edge_bond_contract = any(
+        instance.component_slot is not None
+        and instance.component_slot >= 0
+        and instance.component.port_count > 2
+        for instance in instances
+    )
     expanded_instances = list(instances)
     expanded_connections = list(connections)
     instance_lookup = {instance.instance_id: instance for instance in instances}
@@ -925,7 +1181,40 @@ def assemble_model(
     for atom_index in dummy_indices:
         rw.RemoveAtom(atom_index)
     mol = rw.GetMol()
+    declared_atom_aromaticity = {
+        atom.GetIdx(): atom.GetIsAromatic() for atom in mol.GetAtoms()
+    }
+    declared_bond_states = {
+        (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()): (
+            bond.GetBondType(),
+            bond.GetIsAromatic(),
+            bond.GetIsConjugated(),
+        )
+        for bond in mol.GetBonds()
+    }
     Chem.SanitizeMol(mol)
+    if preserve_multi_edge_bond_contract:
+        # Closing two or more ports at one residue boundary creates rings. RDKit
+        # may then apply a different aromaticity model than the mapped input
+        # graph, for example turning PIM-1's aryl-ether C-O single bonds and
+        # ether oxygens into aromatic atoms. The mapped CRU and its port bond
+        # orders are the chemical contract, so retain the successfully
+        # sanitized graph but restore those declared atom/bond states.
+        for atom_index, is_aromatic in declared_atom_aromaticity.items():
+            mol.GetAtomWithIdx(atom_index).SetIsAromatic(is_aromatic)
+        for (begin, end), (bond_type, is_aromatic, is_conjugated) in (
+            declared_bond_states.items()
+        ):
+            bond = mol.GetBondBetweenAtoms(begin, end)
+            if bond is None:
+                raise RuntimeError(
+                    "A declared multi-edge bond disappeared during sanitization: "
+                    f"{begin}-{end}."
+                )
+            bond.SetBondType(bond_type)
+            bond.SetIsAromatic(is_aromatic)
+            bond.SetIsConjugated(is_conjugated)
+        mol.UpdatePropertyCache(strict=False)
     mol = Chem.AddHs(mol)
 
     hydrogen_counts: dict[str, int] = defaultdict(int)
@@ -951,6 +1240,9 @@ def assemble_model(
         atom.SetProp("_xpoly_atom_id", f"{parent.GetProp('_xpoly_instance')}_{local_name}")
 
     _assign_residue_local_names(mol)
+    if not embed_geometry:
+        mol.SetProp("_Name", model_name)
+        return mol
     params = AllChem.ETKDGv3()
     params.randomSeed = random_seed
     params.useRandomCoords = True
@@ -1285,6 +1577,7 @@ def _ordinary_instances(
     chain_cu_sequence: list[int] | None = None,
     starting_cap_component: ComponentSpec | None = None,
     ending_cap_component: ComponentSpec | None = None,
+    multi_edge_ending_cap: str = "H",
 ) -> tuple[list[InstanceSpec], list[tuple[str, int, str, int, str]], dict[str, str]]:
     if chain_cu_sequence:
         instances: list[InstanceSpec] = []
@@ -1314,10 +1607,20 @@ def _ordinary_instances(
                 )
             )
             cu_instance_ids.append(instance_id)
-        connections = [
-            (left, 2, right, 1, "expanded architecture CU bond")
-            for left, right in zip(cu_instance_ids, cu_instance_ids[1:])
-        ]
+        instance_by_id = {row.instance_id: row for row in instances}
+        connections: list[tuple[str, int, str, int, str]] = []
+        for left_id, right_id in zip(cu_instance_ids, cu_instance_ids[1:]):
+            left = instance_by_id[left_id]
+            right = instance_by_id[right_id]
+            connections.extend(
+                adjacent_backbone_connections(
+                    left_id,
+                    left.component.port_count,
+                    right_id,
+                    right.component.port_count,
+                    "expanded architecture CU bond",
+                )
+            )
         if starting_cap_component is not None:
             instances.insert(
                 0,
@@ -1351,6 +1654,13 @@ def _ordinary_instances(
             connections.append(
                 (cu_instance_ids[-1], 2, "CAP_END", 1, "physical ending-cap bond")
             )
+        if multi_edge_ending_cap == "F":
+            add_multi_edge_fluoro_end(
+                instances,
+                connections,
+                terminal_instance=cu_instance_ids[-1],
+                terminal_component=instance_by_id[cu_instance_ids[-1]].component,
+            )
         return instances, connections, projections
 
     if cru_copies < 3:
@@ -1383,10 +1693,24 @@ def _ordinary_instances(
                 )
             )
         projections[state] = residue_instance_id
-    connections = []
+    connections: list[tuple[str, int, str, int, str]] = []
     for left, right in zip(instances, instances[1:]):
-        connections.append(
-            (left.instance_id, 2, right.instance_id, 1, "ordered CU polymer bond")
+        connections.extend(
+            adjacent_backbone_connections(
+                left.instance_id,
+                left.component.port_count,
+                right.instance_id,
+                right.component.port_count,
+                "ordered CU polymer bond",
+            )
+        )
+    if multi_edge_ending_cap == "F":
+        terminal = instances[-1]
+        add_multi_edge_fluoro_end(
+            instances,
+            connections,
+            terminal_instance=terminal.instance_id,
+            terminal_component=terminal.component,
         )
     return instances, connections, projections
 
@@ -2185,6 +2509,9 @@ def _resp_equivalence_key(
     charge: int,
     state_type: str,
     related_components: tuple[ComponentSpec, ...] = (),
+    port_resp_caps: tuple[tuple[int, str], ...] = (),
+    paired_resp_caps: tuple[tuple[str, str], ...] = (),
+    physical_end_cap: str = "H",
 ) -> str:
     payload = {
         "canonical_structure": _canonical_component_smiles(component),
@@ -2196,6 +2523,12 @@ def _resp_equivalence_key(
             _canonical_component_smiles(item) for item in related_components
         ],
     }
+    if port_resp_caps:
+        payload["port_resp_caps"] = port_resp_caps
+    if paired_resp_caps:
+        payload["paired_resp_caps"] = paired_resp_caps
+    if physical_end_cap != "H":
+        payload["physical_end_cap"] = physical_end_cap
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -2253,16 +2586,17 @@ def _ordinary_resp_instances(
         )
         for cu_index, component in enumerate(components)
     ]
-    connections = [
-        (
-            left.instance_id,
-            2,
-            right.instance_id,
-            1,
-            "internal CU-to-CU bond within RESP CRU",
+    connections: list[tuple[str, int, str, int, str]] = []
+    for left, right in zip(instances, instances[1:]):
+        connections.extend(
+            adjacent_backbone_connections(
+                left.instance_id,
+                left.component.port_count,
+                right.instance_id,
+                right.component.port_count,
+                "internal CU-to-CU bond within RESP CRU",
+            )
         )
-        for left, right in zip(instances, instances[1:])
-    ]
     return instances, connections
 
 
@@ -2370,6 +2704,7 @@ def write_cu_state_resp_models(
     ending_cap_component: ComponentSpec | None = None,
     starting_cap_charge: int = 0,
     ending_cap_charge: int = 0,
+    multi_edge_ending_cap: str = "H",
 ) -> dict[str, Any]:
     resp_dir = out_dir / "cu_state_resp_models"
     resp_dir.mkdir(parents=True, exist_ok=True)
@@ -2390,6 +2725,8 @@ def write_cu_state_resp_models(
         physical_cap_charge: int = 0,
     ) -> None:
         component = components[index]
+        interface = derive_backbone_interface(component.port_count)
+        cap_spec = resp_cap_specs[index]
         retained_charge = cu_charge[index] + physical_cap_charge
         key = _resp_equivalence_key(
             component=component,
@@ -2398,6 +2735,11 @@ def write_cu_state_resp_models(
             charge=retained_charge,
             state_type=state_type,
             related_components=(physical_cap,) if physical_cap is not None else (),
+            port_resp_caps=cap_spec.port_resp_caps,
+            paired_resp_caps=cap_spec.paired_resp_caps,
+            physical_end_cap=(
+                multi_edge_ending_cap if state_type == "ending" else "H"
+            ),
         )
         model_id = model_by_key.setdefault(key, f"cu_state_{len(model_by_key):03d}_resp")
         equivalence_rows.append(
@@ -2409,6 +2751,10 @@ def write_cu_state_resp_models(
                 "normalized_smiles": component.normalized_smiles,
                 "left_resp_cap": left_cap,
                 "right_resp_cap": right_cap,
+                "port_resp_caps": {
+                    str(port): cap for port, cap in cap_spec.port_resp_caps
+                },
+                "paired_resp_caps": dict(cap_spec.paired_resp_caps),
                 "charge": retained_charge,
                 "physical_cap": None if physical_cap is None else physical_cap.input_smiles,
                 "equivalence_key": key,
@@ -2444,11 +2790,55 @@ def write_cu_state_resp_models(
                 )
             else:
                 raise ValueError("A physical cap requires side='left' or side='right'.")
+        if state_type == "ending" and multi_edge_ending_cap == "F":
+            add_multi_edge_fluoro_end(
+                instances,
+                connections,
+                terminal_instance=f"CU{index}_CU",
+                terminal_component=component,
+            )
+        paired = dict(cap_spec.paired_resp_caps)
+        for side, ports in (
+            ("left", interface.left_ports),
+            ("right", interface.right_ports),
+        ):
+            if side not in paired or physical_cap_side == side:
+                continue
+            cap_id = f"CU{index}_RESP_{side.upper()}"
+            instances.append(
+                InstanceSpec(
+                    cap_id,
+                    normalize_ports(
+                        paired[side],
+                        expected_ports=interface.width,
+                        component_id=cap_id,
+                    ),
+                    target_state,
+                    1,
+                    "resp_cap",
+                    f"CU{index}",
+                    -1,
+                )
+            )
+            for cap_port, target_port in enumerate(ports, start=1):
+                connections.append(
+                    (
+                        (cap_id, cap_port, f"CU{index}_CU", target_port, "paired RESP cap")
+                        if side == "left"
+                        else (f"CU{index}_CU", target_port, cap_id, cap_port, "paired RESP cap")
+                    )
+                )
         port_caps: dict[tuple[str, int], str] = {}
-        if physical_cap_side != "left":
-            port_caps[(f"CU{index}_CU", 1)] = _assembly_cap(left_cap)
-        if physical_cap_side != "right":
-            port_caps[(f"CU{index}_CU", 2)] = _assembly_cap(right_cap)
+        if physical_cap_side != "left" and "left" not in paired:
+            for port in interface.left_ports:
+                port_caps[(f"CU{index}_CU", port)] = _assembly_cap(
+                    dict(cap_spec.port_resp_caps).get(port, left_cap)
+                )
+        if physical_cap_side != "right" and "right" not in paired:
+            for port in interface.right_ports:
+                port_caps[(f"CU{index}_CU", port)] = _assembly_cap(
+                    dict(cap_spec.port_resp_caps).get(port, right_cap)
+                )
         mol = assemble_model(
             instances,
             connections,
@@ -2483,6 +2873,10 @@ def write_cu_state_resp_models(
                 "physical_cap": None if physical_cap is None else physical_cap.input_smiles,
                 "left_resp_cap": left_cap,
                 "right_resp_cap": right_cap,
+                "port_resp_caps": {
+                    str(port): cap for port, cap in cap_spec.port_resp_caps
+                },
+                "paired_resp_caps": dict(cap_spec.paired_resp_caps),
                 "retained_atom_count": len(retained),
                 "resp_cap_atom_count": len(caps_atoms),
             }
@@ -2507,7 +2901,12 @@ def write_cu_state_resp_models(
         left_cap=starting_cap,
         right_cap=first_caps.right_resp_cap,
         physical_cap=starting_cap_component,
-        physical_cap_side="left" if starting_cap_component is not None else None,
+        physical_cap_side=(
+            "left"
+            if starting_cap_component is not None
+            or derive_backbone_interface(components[0].port_count).width > 1
+            else None
+        ),
         physical_cap_charge=starting_cap_charge,
     )
     for index, caps in enumerate(resp_cap_specs):
@@ -2527,7 +2926,12 @@ def write_cu_state_resp_models(
         left_cap=last_caps.left_resp_cap,
         right_cap=ending_cap,
         physical_cap=ending_cap_component,
-        physical_cap_side="right" if ending_cap_component is not None else None,
+        physical_cap_side=(
+            "right"
+            if ending_cap_component is not None
+            or derive_backbone_interface(components[last_index].port_count).width > 1
+            else None
+        ),
         physical_cap_charge=ending_cap_charge,
     )
 
@@ -3087,9 +3491,29 @@ def write_copolymer_input_package(
             )
     out_dir.mkdir(parents=True, exist_ok=True)
     components = [
-        normalize_ports(smiles, expected_ports=2, component_id=f"CU{index}")
+        normalize_backbone_component(smiles, component_id=f"CU{index}")
         for index, smiles in enumerate(cru)
     ]
+    interface_widths = {
+        derive_backbone_interface(component.port_count).width
+        for component in components
+    }
+    if len(interface_widths) != 1:
+        raise ValueError(
+            "All CU components in one polymer architecture must expose the "
+            f"same backbone-interface width; found {sorted(interface_widths)}."
+        )
+    multi_edge_backbone = next(iter(interface_widths)) > 1
+    if multi_edge_backbone and len(components) != 1:
+        raise ValueError(
+            "multi_edge_multicomponent_not_supported: the first multi-edge "
+            "implementation supports one repeating CU graph only."
+        )
+    if multi_edge_backbone and crosslinked_mode:
+        raise ValueError(
+            "multi_edge_backbone_with_crosslinking_not_supported: the first "
+            "multi-port implementation supports ordinary polymers only."
+        )
     branching = (
         normalize_branching_residue(branching_residue)
         if branching_residue is not None
@@ -3110,12 +3534,30 @@ def write_copolymer_input_package(
         if crosslinker is not None
         else None
     )
+    multi_edge_ending_fluoro = multi_edge_backbone and ending_cap == "F"
     starting_cap_component = normalize_physical_cap(
         starting_cap, component_id="starting_cap"
     )
-    ending_cap_component = normalize_physical_cap(
-        ending_cap, component_id="ending_cap"
+    ending_cap_component = (
+        None
+        if multi_edge_ending_fluoro
+        else normalize_physical_cap(ending_cap, component_id="ending_cap")
     )
+    if multi_edge_backbone and (
+        starting_cap_component is not None or ending_cap_component is not None
+    ):
+        raise ValueError(
+            "Multi-edge backbones currently support H starting caps and H or "
+            "paired aromatic-carbon F ending caps only; other multi-port "
+            "molecular terminal caps are not yet supported."
+        )
+    if multi_edge_ending_fluoro:
+        add_multi_edge_fluoro_end(
+            [InstanceSpec("VALIDATE", components[-1], "END", 1)],
+            [],
+            terminal_instance="VALIDATE",
+            terminal_component=components[-1],
+        )
     starting_cap_charge = component_formal_charge(starting_cap_component)
     ending_cap_charge = component_formal_charge(ending_cap_component)
 
@@ -3125,7 +3567,18 @@ def write_copolymer_input_package(
             "input": component.input_smiles,
             "normalized": component.normalized_smiles,
             "net_charge": cu_charge[index],
-            "port_semantics": {"1": "previous CU", "2": "next CU"},
+            "port_count": component.port_count,
+            "backbone_interface": derive_backbone_interface(
+                component.port_count
+            ).to_payload(),
+            "port_semantics": {
+                str(port): "previous/left CU interface"
+                for port in derive_backbone_interface(component.port_count).left_ports
+            }
+            | {
+                str(port): "next/right CU interface"
+                for port in derive_backbone_interface(component.port_count).right_ports
+            },
             "resp_cap": None,
             "branch_eligible": index in branching_indices,
         }
@@ -3162,19 +3615,30 @@ def write_copolymer_input_package(
                 "Automatic RESP-cap inference cannot be combined with explicit "
                 "--resp-cap values."
             )
-        resolved_resp_cap, inferred_resp_cap_rows = infer_directional_resp_caps(
-            components, architecture
-        )
-        resp_cap_source = "automatic_first_shell_from_chain_connectivity"
+        if multi_edge_backbone:
+            multi_edge_spec, multi_edge_audit = infer_multi_edge_resp_caps(
+                components[0]
+            )
+            resp_cap_specs = [multi_edge_spec]
+            inferred_resp_cap_rows = [multi_edge_audit]
+            resp_cap_source = "automatic_multi_edge_bounded_first_shell"
+        else:
+            resolved_resp_cap, inferred_resp_cap_rows = infer_directional_resp_caps(
+                components, architecture
+            )
+            resp_cap_specs = parse_resp_cap_specs(resolved_resp_cap, len(components))
+            resp_cap_source = "automatic_first_shell_from_chain_connectivity"
     else:
         resolved_resp_cap = resp_cap if resp_cap is not None else "CH3"
         resp_cap_source = "user" if resp_cap is not None else "legacy_default_CH3"
-    resp_cap_specs = parse_resp_cap_specs(resolved_resp_cap, len(components))
+        resp_cap_specs = parse_resp_cap_specs(resolved_resp_cap, len(components))
     for index, spec in enumerate(resp_cap_specs):
         ordered_cu_rows[index]["resp_cap"] = {
             "input": spec.input_token,
             "left_resp_cap": spec.left_resp_cap,
             "right_resp_cap": spec.right_resp_cap,
+            "port_resp_caps": {str(port): cap for port, cap in spec.port_resp_caps},
+            "paired_resp_caps": dict(spec.paired_resp_caps),
         }
 
     normalized = {
@@ -3196,6 +3660,16 @@ def write_copolymer_input_package(
             "source": resp_cap_source,
             "automatic": bool(auto_resp_cap),
             "resolved_tokens": [spec.input_token for spec in resp_cap_specs],
+        },
+        "backbone_interface": {
+            "schema": "crosspargen.polymer_backbone_interface/v1",
+            "interface_width": next(iter(interface_widths)),
+            "multi_edge": multi_edge_backbone,
+            "pairing_policy": "ordered_half_offset",
+            "component_interfaces": [
+                derive_backbone_interface(component.port_count).to_payload()
+                for component in components
+            ],
         },
         "ordered_CU": ordered_cu_rows,
         "architecture": architecture,
@@ -3219,6 +3693,11 @@ def write_copolymer_input_package(
                 ),
                 "formal_charge": ending_cap_charge,
                 "connects_to": "next/right port of final chain CU",
+                "paired_port_cap": (
+                    "F on each aromatic-carbon right port"
+                    if multi_edge_ending_fluoro
+                    else None
+                ),
             },
         },
         "branching_index": (
@@ -3383,17 +3862,29 @@ def write_copolymer_input_package(
     starting_cap_environment = _port_attachment_environment(
         starting_cap_component
     )
-    first_cu_environment = (
-        _port_attachment_environment(components[first_cu_index], 1)
+    first_cu_environments = (
+        [
+            _port_attachment_environment(components[first_cu_index], port)
+            for port in derive_backbone_interface(
+                components[first_cu_index].port_count
+            ).left_ports
+        ]
         if first_cu_index is not None
-        else None
+        else []
     )
+    first_cu_environment = first_cu_environments[0] if first_cu_environments else None
     ending_cap_environment = _port_attachment_environment(ending_cap_component)
-    last_cu_environment = (
-        _port_attachment_environment(components[last_cu_index], 2)
+    last_cu_environments = (
+        [
+            _port_attachment_environment(components[last_cu_index], port)
+            for port in derive_backbone_interface(
+                components[last_cu_index].port_count
+            ).right_ports
+        ]
         if last_cu_index is not None
-        else None
+        else []
     )
+    last_cu_environment = last_cu_environments[0] if last_cu_environments else None
 
     def carbonyl_carbon(environment: dict[str, Any] | None) -> bool:
         return bool(
@@ -3426,6 +3917,7 @@ def write_copolymer_input_package(
                 ),
                 "cap_attachment_environment": starting_cap_environment,
                 "cu_attachment_environment": first_cu_environment,
+                "cu_attachment_environments": first_cu_environments,
                 "generated_bond_order": 1,
                 "chemical_risk": (
                     "The supplied cap and first CU generate a direct "
@@ -3450,6 +3942,7 @@ def write_copolymer_input_package(
                 ),
                 "cap_attachment_environment": ending_cap_environment,
                 "cu_attachment_environment": last_cu_environment,
+                "cu_attachment_environments": last_cu_environments,
                 "generated_bond_order": 1,
             },
             "policy": (
@@ -3521,6 +4014,8 @@ def write_copolymer_input_package(
             "input": spec.input_token,
             "left_resp_cap": spec.left_resp_cap,
             "right_resp_cap": spec.right_resp_cap,
+            "port_resp_caps": {str(port): cap for port, cap in spec.port_resp_caps},
+            "paired_resp_caps": dict(spec.paired_resp_caps),
         }
         for spec in resp_cap_specs
     ]
@@ -3543,19 +4038,17 @@ def write_copolymer_input_package(
             if int(row["cu_library_index"]) == spec.cu_index
         ]
         side_records = {}
-        for side, cap_text, neighbor_key, neighbor_port, excluded_terminal in (
+        for side, cap_text, neighbor_key, excluded_terminal in (
             (
                 "left",
                 spec.left_resp_cap,
                 "left_neighbor_cu_library_index",
-                2,
                 "START",
             ),
             (
                 "right",
                 spec.right_resp_cap,
                 "right_neighbor_cu_library_index",
-                1,
                 "END",
             ),
         ):
@@ -3571,13 +4064,21 @@ def write_copolymer_input_package(
                 neighbor_index = occurrence.get(neighbor_key)
                 if neighbor_index is None:
                     continue
-                environment = _port_attachment_environment(
-                    components[int(neighbor_index)], neighbor_port
+                neighbor = components[int(neighbor_index)]
+                neighbor_interface = derive_backbone_interface(neighbor.port_count)
+                neighbor_ports = (
+                    neighbor_interface.right_ports
+                    if side == "left"
+                    else neighbor_interface.left_ports
                 )
-                signature = json.dumps(environment, sort_keys=True)
-                if signature not in seen_environments:
-                    seen_environments.add(signature)
-                    neighbor_environments.append(environment)
+                for neighbor_port in neighbor_ports:
+                    environment = _port_attachment_environment(
+                        neighbor, neighbor_port
+                    )
+                    signature = json.dumps(environment, sort_keys=True)
+                    if signature not in seen_environments:
+                        seen_environments.add(signature)
+                        neighbor_environments.append(environment)
             element_matches = bool(cap_environment) and all(
                 row["attachment_element"]
                 == cap_environment["attachment_element"]
@@ -3588,6 +4089,45 @@ def write_copolymer_input_package(
                 == _attachment_environment_signature(cap_environment)
                 for row in neighbor_environments
             )
+            port_rows: list[dict[str, Any]] = []
+            if spec.port_resp_caps:
+                interface = derive_backbone_interface(
+                    components[spec.cu_index].port_count
+                )
+                partners = {
+                    left: right
+                    for right, left in interface.connection_pairs
+                }
+                partners.update(
+                    {right: left for right, left in interface.connection_pairs}
+                )
+                side_ports = (
+                    interface.left_ports if side == "left" else interface.right_ports
+                )
+                for port in side_ports:
+                    per_port_cap = spec.cap_for_port(port, left=side == "left")
+                    per_port_environment = _port_attachment_environment(
+                        normalize_physical_cap(
+                            per_port_cap,
+                            component_id=f"CU{spec.cu_index}_RESP_PORT{port}",
+                        )
+                    )
+                    source_environment = _port_attachment_environment(
+                        components[spec.cu_index], partners[port]
+                    )
+                    port_rows.append(
+                        {
+                            "target_port": port,
+                            "source_port": partners[port],
+                            "cap": per_port_cap,
+                            "first_shell_match": (
+                                _attachment_environment_signature(per_port_environment)
+                                == _attachment_environment_signature(source_environment)
+                            ),
+                        }
+                    )
+                first_shell_matches = all(row["first_shell_match"] for row in port_rows)
+                element_matches = first_shell_matches
             minimal_hydrocarbon_cap = (
                 not first_shell_matches
                 and _minimal_hydrocarbon_resp_cap_compatible(
@@ -3599,6 +4139,17 @@ def write_copolymer_input_package(
                 "input": cap_text,
                 "cap_attachment_environment": cap_environment,
                 "neighbor_attachment_environments": neighbor_environments,
+                "applied_port_maps": list(
+                    derive_backbone_interface(
+                        components[spec.cu_index].port_count
+                    ).left_ports
+                    if side == "left"
+                    else derive_backbone_interface(
+                        components[spec.cu_index].port_count
+                    ).right_ports
+                ),
+                "per_port": port_rows,
+                "paired_cap": dict(spec.paired_resp_caps).get(side),
                 "attachment_element_matches_all_used_neighbor_contexts": (
                     element_matches
                 ),
@@ -3754,6 +4305,7 @@ def write_copolymer_input_package(
             ending_cap_component=ending_cap_component,
             starting_cap_charge=starting_cap_charge,
             ending_cap_charge=ending_cap_charge,
+            multi_edge_ending_cap="F" if multi_edge_ending_fluoro else "H",
             crosslinker_charge=crosslinker_charge,
         )
 

@@ -63,13 +63,19 @@ def _write_five_cru_parameterization_model(
 ) -> tuple[str, Path, Path, dict[str, Any]]:
     """Build START-NORMAL-CENTER-NORMAL-END for LigParGen parameters."""
 
+    normalized = read_json(package_dir / "normalized_chemical_input.json")
     name, components, branching, branch_indices, linker, _ports, _charge = (
         load_copolymer_specs(package_dir)
     )
     if branching is not None or branch_indices or linker is not None:
         raise ValueError("ligpargen-full five-CRU v1 supports ordinary polymers only")
     instances, connections, _projections = _ordinary_instances(
-        name, components, cru_copies=5
+        name,
+        components,
+        cru_copies=5,
+        multi_edge_ending_cap=str(
+            (normalized.get("physical_caps") or {}).get("ending", {}).get("input", "H")
+        ),
     )
     model_name = "ordinary_cru_five_residue_ligpargen_model"
     molecule = _assemble_model_topology_only(
@@ -77,12 +83,91 @@ def _write_five_cru_parameterization_model(
     )
     out_dir = package_dir / "ligpargen_full/parameterization_neighborhood"
     audit = write_model(molecule, out_dir, prefix=model_name)
+    audit["state_contract"] = _audit_five_cru_state_contract(
+        package_dir, Path(audit["graph_json"]), out_dir
+    )
+    write_json(out_dir / f"{model_name}_audit.json", audit)
     return (
         model_name,
         Path(audit["graph_json"]),
         Path(audit["provenance_csv"]),
         audit,
     )
+
+
+def _audit_five_cru_state_contract(
+    package_dir: Path, parameter_graph_path: Path, out_dir: Path
+) -> dict[str, Any]:
+    """Require BOSS's terminal and normal states to match typing exactly."""
+
+    _typing_model, typing_graph_path, _provenance = _model_paths(package_dir)
+    typing_graph = read_json(typing_graph_path)
+    parameter_graph = read_json(parameter_graph_path)
+
+    def signature(graph: dict[str, Any], residue_index: int) -> dict[str, Any]:
+        nodes = {
+            str(row["mol2_name"]): row
+            for row in graph["nodes"]
+            if int(row["residue_index"]) == residue_index
+        }
+        atoms = Counter(
+            (str(row["local_atom_name"]), str(row["element"]))
+            for row in nodes.values()
+        )
+        bonds = Counter()
+        for edge in graph["edges"]:
+            left = nodes.get(str(edge["a"]))
+            right = nodes.get(str(edge["b"]))
+            if left is None or right is None:
+                continue
+            names = tuple(
+                sorted((str(left["local_atom_name"]), str(right["local_atom_name"])))
+            )
+            raw_order = str(edge["order"])
+            order = "ar" if raw_order == "ar" else f"{float(raw_order):g}"
+            bonds[(names, order)] += 1
+        return {
+            "atom_inventory": sorted(
+                (name, element, count) for (name, element), count in atoms.items()
+            ),
+            "internal_bonds": sorted(
+                (left, right, order, count)
+                for ((left, right), order), count in bonds.items()
+            ),
+        }
+
+    rows = []
+    for state, typing_index, parameter_index in (
+        ("START", 1, 1),
+        ("NORMAL", 2, 3),
+        ("END", 3, 5),
+    ):
+        expected = signature(typing_graph, typing_index)
+        actual = signature(parameter_graph, parameter_index)
+        rows.append(
+            {
+                "state": state,
+                "accepted": expected == actual,
+                "typing": expected,
+                "parameterization": actual,
+            }
+        )
+    result = {
+        "created_at": utc_timestamp(),
+        "schema": "crosspargen.five_cru_state_contract/v1",
+        "typing_graph": str(typing_graph_path),
+        "parameterization_graph": str(parameter_graph_path),
+        "states": rows,
+        "accepted": all(row["accepted"] for row in rows),
+    }
+    write_json(out_dir / "five_cru_state_contract_audit.json", result)
+    if not result["accepted"]:
+        failed = ", ".join(row["state"] for row in rows if not row["accepted"])
+        raise RuntimeError(
+            "five_cru_parameterization_state_mismatch: "
+            f"typing and BOSS source differ for {failed}"
+        )
+    return result
 
 
 def _format_values(values: tuple[float, ...]) -> str:
@@ -2569,6 +2654,45 @@ def generate_ligpargen_full_package(
     return audit
 
 
+def _select_resp_projection_forcefield(
+    package_dir: Path, force_field_backend: str, full_audit: dict[str, Any]
+) -> tuple[Path, list[Path]]:
+    """Use the force field named by this run's parameterization audit."""
+
+    generated_root = package_dir / "generated_forcefield"
+    declared = str(full_audit.get("forcefield_dir") or "")
+    selected_name = Path(declared).name if declared else ""
+    if not selected_name:
+        candidates = sorted(path for path in generated_root.glob("*.ff") if path.is_dir())
+        if len(candidates) == 1:
+            return candidates[0], []
+        raise ValueError(
+            "RESP projection requires an audited force-field directory when "
+            f"the package has {len(candidates)} candidates"
+        )
+    if not selected_name.endswith(".ff"):
+        raise ValueError("RESP projection audit has an invalid force-field directory")
+    ff_dir = generated_root / selected_name
+    if not ff_dir.is_dir():
+        raise FileNotFoundError(f"Audited RESP projection force field is missing: {ff_dir}")
+
+    extras = sorted(path for path in generated_root.glob("*.ff") if path != ff_dir)
+    if extras:
+        source_path = package_dir / "uncrosslinked_chain_source/source.json"
+        source = read_json(source_path) if source_path.is_file() else {}
+        prior_name = source.get("active_forcefield")
+        if (
+            selected_name != backend_forcefield_name(force_field_backend)
+            or len(extras) != 1
+            or extras[0].name != prior_name
+        ):
+            raise ValueError(
+                "RESP projection found unrecognized extra force-field directories: "
+                f"{[path.name for path in extras]}"
+            )
+    return ff_dir, extras
+
+
 def apply_resp_charges_to_ligpargen_full_package(
     package_dir: Path,
 ) -> dict[str, Any]:
@@ -2603,13 +2727,9 @@ def apply_resp_charges_to_ligpargen_full_package(
         backend_root / f"{backend_root_name(force_field_backend)}_audit.json"
     )
     full_audit = read_json(full_audit_path)
-    ff_dirs = sorted((package_dir / "generated_forcefield").glob("*.ff"))
-    if len(ff_dirs) != 1:
-        raise ValueError(
-            "RESP projection requires exactly one academic-OPLS force-field "
-            f"directory in the current package; found {len(ff_dirs)}"
-        )
-    ff_dir = ff_dirs[0]
+    ff_dir, prior_forcefields = _select_resp_projection_forcefield(
+        package_dir, force_field_backend, full_audit
+    )
     rtp_path = ff_dir / "aminoacids.rtp"
     charge_rows = _read_csv(package_dir / "cu_state_residue_charge_table.csv")
     invalid_sources = sorted(
@@ -2848,6 +2968,9 @@ def apply_resp_charges_to_ligpargen_full_package(
         "charge_source": "xpoly_constrained_resp",
         "charge_row_count": len(applied),
         "forcefield_dir": str(ff_dir),
+        "prior_forcefields_pending_publication": [
+            path.name for path in prior_forcefields
+        ],
         "opls_parameter_domains_retained": [
             "atom_types",
             "lennard_jones",
