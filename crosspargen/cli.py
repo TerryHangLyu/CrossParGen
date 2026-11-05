@@ -1451,6 +1451,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     normalized_path = source_package / "normalized_chemical_input.json"
     normalized = read_json(normalized_path) if normalized_path.is_file() else {}
     ordinary_mode = normalized.get("polymer_mode") == "ordinary_polymer"
+    ordinary_dry2d_mode = ordinary_mode and not bulk3d_mode
     target_path = source_package / "target_system.json"
     stored_target = None
     if target_path.is_file():
@@ -1463,7 +1464,12 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     ):
         explicit = getattr(args, attribute)
         stored = getattr(stored_target, attribute) if stored_target else None
-        if explicit is not None and stored is not None and explicit != stored:
+        if (
+            explicit is not None
+            and stored is not None
+            and explicit != stored
+            and not (ordinary_dry2d_mode and attribute == "chains")
+        ):
             print(
                 f"error: {argument}={explicit} conflicts with the chemistry "
                 f"package target contract ({stored})",
@@ -1492,6 +1498,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         and stored_box_height is not None
         and abs(float(explicit_box_height) - float(stored_box_height)) > 1.0e-9
         and explicit_box is None
+        and not ordinary_dry2d_mode
     ):
         print(
             f"error: --box-height-nm={explicit_box_height} conflicts with the "

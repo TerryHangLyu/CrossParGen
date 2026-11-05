@@ -538,6 +538,60 @@ def test_dry2d_build_rejects_scale_conflicting_with_package_contract(
     assert "conflicts with the chemistry package target contract" in capsys.readouterr().err
 
 
+def test_ordinary_dry2d_can_override_package_chain_count_and_box_height(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _write_chemistry_package(tmp_path / "package")
+    normalized_path = package / "normalized_chemical_input.json"
+    normalized = json.loads(normalized_path.read_text(encoding="utf-8"))
+    normalized["polymer_mode"] = "ordinary_polymer"
+    normalized["branching_indices"] = []
+    normalized_path.write_text(json.dumps(normalized), encoding="utf-8")
+    stored = build_target_system(
+        package, chains=4, cus_per_chain=20, crosslinks=0, box_height_nm=12.0
+    )
+    write_target_system(package, package, stored, source_package=package)
+    captured: dict[str, object] = {}
+
+    def fake_run(system_label: str, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {"accepted": True}
+
+    monkeypatch.setattr(cli, "run_one_dry2d_system", fake_run)
+    args = cli.build_parser().parse_args(
+        [
+            "dry2d-build",
+            "--package-dir",
+            str(package),
+            "--run-dir",
+            str(tmp_path / "new_height_run"),
+            "--chains",
+            "14",
+            "--cus-per-chain",
+            "20",
+            "--crosslinks",
+            "0",
+            "--box-height-nm",
+            "6.70",
+        ]
+    )
+
+    assert args.func(args) == 0
+    assert captured["chains"] == 14
+    assert captured["cus_per_chain"] == 20
+    assert captured["box_height_nm"] == 6.70
+    assert captured["crosslinks"] == 0
+
+    args.cus_per_chain = 22
+    assert args.func(args) == 2
+    args.cus_per_chain = 20
+    args.crosslinks = 1
+    assert args.func(args) == 2
+    args.crosslinks = 0
+    args.geometry_mode = "periodic_3d_bulk"
+    assert args.func(args) == 2
+
+
 def test_counterion_seed_offset_supports_generic_system_labels() -> None:
     assert _system_seed_offset("181") == 181
     assert _system_seed_offset("custom-system") == _system_seed_offset(
