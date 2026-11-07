@@ -8237,6 +8237,7 @@ def run_one_system(
     geometry_mode: str = "dry_2d_membrane",
     box_nm: tuple[float, float, float] | None = None,
     selector_distance_policy: str = "window",
+    bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     source = (
         source_package.resolve()
@@ -8842,6 +8843,7 @@ def run_one_system(
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         selector_distance_policy=selector_distance_policy,
+        bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     copied_candidate_files = _copy_plan_outputs_to_goal_names(package_dir)
     if selector.get("accepted_as_selector_plan"):

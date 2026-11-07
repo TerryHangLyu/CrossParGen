@@ -34,6 +34,7 @@ from .v5_balanced_selector import (
     run_selector as run_v5_selector,
 )
 from .bulk3d_selector import Bulk3DSelectorConfig, run_bulk3d_selector
+from .bulk3d_pair_rules import bulk3d_pair_contract
 from .periodic_geometry import mic_delta
 
 
@@ -96,6 +97,7 @@ def _selector_contract(
     candidate_index: int,
     geometry_mode: str,
     selector_distance_policy: str = "window",
+    bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     effective_policy = (
         "window" if geometry_mode == "periodic_3d_bulk" else selector_distance_policy
@@ -105,7 +107,7 @@ def _selector_contract(
         if geometry_mode == "periodic_3d_bulk"
         else _dry2d_selector_runtime_settings(effective_policy)
     )
-    return {
+    contract = {
         "chains": int(chains),
         "cus_per_chain": int(cus_per_chain),
         "crosslinks": int(crosslinks),
@@ -124,6 +126,9 @@ def _selector_contract(
             None if dry2d_settings is None else dry2d_settings["distance_weight"]
         ),
     }
+    if geometry_mode == "periodic_3d_bulk" and bulk3d_strict_pair_cap is not None:
+        contract["bulk3d_strict_pair_cap"] = bulk3d_strict_pair_cap
+    return contract
 
 
 def _current_selector_source(geometry_mode: str) -> Path:
@@ -1295,6 +1300,7 @@ def _select_links_with_bulk3d(
     ordered_cu_count: int,
     branch_indices: list[int],
     candidate_index: int,
+    strict_pair_cap: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     precursor_names: list[str] = []
     attachment_by_precursor: dict[str, str] = {}
@@ -1341,6 +1347,7 @@ def _select_links_with_bulk3d(
         config=Bulk3DSelectorConfig(
             crosslinks=crosslinks,
             seed=731947 + 104729 * int(candidate_index),
+            strict_pair_cap=strict_pair_cap,
         ),
     )
     selected_rows = _read_csv(output_dir / "selected_pairs.csv")
@@ -1424,6 +1431,7 @@ def _selector_plan_provenance(
     pinned_v5_audit: dict[str, Any] | None,
     bulk3d_audit: dict[str, Any] | None,
     selector_distance_policy: str = "window",
+    bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     relaxed_source = _first_dry_relaxed_source(package_dir)
     source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
@@ -1455,6 +1463,7 @@ def _selector_plan_provenance(
             candidate_index=candidate_index,
             geometry_mode=geometry_mode,
             selector_distance_policy=selector_distance_policy,
+            bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
         ),
         "selector_implementation": str(selector_source),
         "selector_implementation_sha256": _sha256_file(selector_source),
@@ -1496,6 +1505,7 @@ def write_membrane_plan(
     candidate_index: int = 0,
     geometry_mode: str = "dry_2d_membrane",
     selector_distance_policy: str = "window",
+    bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     normalized = read_json(package_dir / "normalized_chemical_input.json")
@@ -1515,6 +1525,24 @@ def write_membrane_plan(
             f"Branch indices outside zero-based CU range 0..{ordered_cu_count - 1}: "
             f"{invalid_branch_indices}"
         )
+
+    architecture = normalized.get("architecture") or {}
+    explicit_sequence = architecture.get("expanded_sequence") or []
+    eligible_per_chain = (
+        sum(int(row["cu_library_index"]) in branch_indices for row in explicit_sequence)
+        if architecture.get("mode") != "legacy_single_cru" and explicit_sequence
+        else (cus_per_chain // ordered_cu_count) * len(branch_indices)
+    )
+    pair_rules = (
+        bulk3d_pair_contract(
+            chains=chains,
+            crosslinks=crosslinks,
+            eligible_sites_per_chain=eligible_per_chain,
+            strict_pair_cap=bulk3d_strict_pair_cap,
+        )
+        if geometry_mode == "periodic_3d_bulk"
+        else None
+    )
 
     endpoint_xyz, endpoint_box, endpoint_coordinate_source = _relaxed_endpoint_xyz_by_key(
         package_dir,
@@ -1545,6 +1573,7 @@ def write_membrane_plan(
                 ordered_cu_count=ordered_cu_count,
                 branch_indices=branch_indices,
                 candidate_index=candidate_index,
+                strict_pair_cap=bulk3d_strict_pair_cap,
             )
         else:
             links, pinned_v5_audit = _select_links_with_pinned_v5(
@@ -1633,15 +1662,22 @@ def write_membrane_plan(
         sequence_bin_counts[(int(row["chain_a"]), int(row["cu_index_in_chain_a"]) // 30)] += 1
         sequence_bin_counts[(int(row["chain_b"]), int(row["cu_index_in_chain_b"]) // 30)] += 1
     expected_per_chain = 2 * crosslinks // chains
-    eligible_endpoints = chains * (cus_per_chain // ordered_cu_count) * len(branch_indices)
+    eligible_endpoints = chains * eligible_per_chain
     endpoint_fraction = (2 * crosslinks) / eligible_endpoints
     # The historical 40-pair/7-partner gates are the formal 10-chain target.
     # Keep those standards whenever they are feasible, but permit smaller
     # parameterized smoke systems to exercise topology/runtime gates.
     max_pair_coverage = min(len(all_chain_pairs), crosslinks)
-    pair_coverage_target = min(40, max_pair_coverage)
+    pair_coverage_target = (
+        int(pair_rules["effective_pair_coverage"])
+        if pair_rules is not None else min(40, max_pair_coverage)
+    )
     max_partner_degree = min(chains - 1, expected_per_chain)
-    partner_degree_target = min(7, max_partner_degree)
+    partner_degree_target = (
+        int(pair_rules["effective_partner_degree"])
+        if pair_rules is not None else min(7, max_partner_degree)
+    )
+    pair_cap_target = int(pair_rules["effective_pair_cap"]) if pair_rules else 5
 
     write_csv_rows(package_dir / "membrane_endpoint_plan.csv", endpoint_rows)
     write_csv_rows(package_dir / "crosslink_selection_report.csv", links)
@@ -1692,6 +1728,8 @@ def write_membrane_plan(
         "chain_pair_coverage": sum(1 for pair in all_chain_pairs if pair_counts[pair] > 0),
         "chain_pair_coverage_target": pair_coverage_target,
         "chain_pair_max": max(pair_counts[pair] for pair in all_chain_pairs),
+        "chain_pair_max_target": pair_cap_target,
+        "pair_rule_contract": pair_rules,
         "min_partner_degree": min(len(partner_sets[chain]) for chain in range(chains)),
         "min_partner_degree_target": partner_degree_target,
         "endpoint_z_bin_counts": {str(k): endpoint_z_counts[k] for k in range(6)},
@@ -1734,6 +1772,10 @@ def write_membrane_plan(
                 >= partner_degree_target
             ),
             "chain_pair_max_le_5": max(pair_counts[pair] for pair in all_chain_pairs) <= 5,
+            "chain_pair_max_target": pair_cap_target,
+            "chain_pair_max_target_passed": (
+                max(pair_counts[pair] for pair in all_chain_pairs) <= pair_cap_target
+            ),
             "distance_constraint_enforced": (
                 geometry_mode == "periodic_3d_bulk"
                 or effective_selector_distance_policy == "window"
@@ -1786,6 +1828,7 @@ def write_membrane_plan(
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         selector_distance_policy=selector_distance_policy,
+        bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
         pinned_v5_audit=pinned_v5_audit,
         bulk3d_audit=bulk3d_audit,
     )
@@ -1806,7 +1849,7 @@ def write_membrane_plan(
             and balance["hard_chain_quota_passed"]
             and balance["chain_pair_coverage"] >= pair_coverage_target
             and balance["min_partner_degree"] >= partner_degree_target
-            and balance["chain_pair_max"] <= 5
+            and balance["chain_pair_max"] <= pair_cap_target
             and len(links) == crosslinks
             and balance["final_candidate_hard_gate_preview"]["xy_pbc_endpoint_distance_in_window"]
         ),
@@ -1845,6 +1888,96 @@ def write_membrane_plan(
     return audit
 
 
+def _revalidate_bulk3d_edges(
+    package_dir: Path,
+    plan: dict[str, Any],
+    *,
+    chains: int,
+    cus_per_chain: int,
+    crosslinks: int,
+    strict_pair_cap: int | None,
+) -> dict[str, Any]:
+    inner = (plan.get("balance") or {}).get("bulk3d_selector_audit") or {}
+    if inner.get("accepted") is not True:
+        return {"accepted": False, "reason": "inner_selector_rejected"}
+    try:
+        normalized = read_json(package_dir / "normalized_chemical_input.json")
+        cu_count = len(normalized["ordered_CU"])
+        branch_indices = {int(index) for index in normalized["branching_indices"]}
+        branches = len(branch_indices)
+        architecture = normalized.get("architecture") or {}
+        explicit_sequence = (
+            architecture.get("expanded_sequence") or []
+            if architecture.get("mode") != "legacy_single_cru" else []
+        )
+        eligible_per_chain = (
+            sum(int(row["cu_library_index"]) in branch_indices for row in explicit_sequence)
+            if architecture.get("mode") != "legacy_single_cru" and explicit_sequence
+            else (cus_per_chain // cu_count) * branches
+        )
+        rules = bulk3d_pair_contract(
+            chains=chains,
+            crosslinks=crosslinks,
+            eligible_sites_per_chain=eligible_per_chain,
+            strict_pair_cap=strict_pair_cap,
+        )
+        xyz, box, _ = _relaxed_endpoint_xyz_by_key(
+            package_dir, cus_per_chain=cus_per_chain, cu_count_per_cru=cu_count
+        )
+        rows = _read_csv(package_dir / "crosslink_selection_report.csv")
+        if len(rows) != crosslinks or box is None:
+            raise ValueError("crosslink count or source box mismatch")
+        endpoints: set[tuple[int, int]] = set()
+        counts: collections.Counter[int] = collections.Counter()
+        pairs: collections.Counter[tuple[int, int]] = collections.Counter()
+        partners = {chain: set() for chain in range(chains)}
+        link_ids: set[int] = set()
+        for row in rows:
+            a, b = int(row["chain_a"]), int(row["chain_b"])
+            if a == b or not (0 <= a < chains and 0 <= b < chains):
+                raise ValueError("invalid chain pair")
+            key_a = (a, int(row["cu_index_in_chain_a"]))
+            key_b = (b, int(row["cu_index_in_chain_b"]))
+            if key_a in endpoints or key_b in endpoints:
+                raise ValueError("reused endpoint")
+            if not (0 <= key_a[1] < cus_per_chain and 0 <= key_b[1] < cus_per_chain):
+                raise ValueError("endpoint outside chain")
+            if explicit_sequence:
+                eligible_a = int(explicit_sequence[key_a[1]]["cu_library_index"]) in branch_indices
+                eligible_b = int(explicit_sequence[key_b[1]]["cu_library_index"]) in branch_indices
+            else:
+                eligible_a = key_a[1] % cu_count in branch_indices
+                eligible_b = key_b[1] % cu_count in branch_indices
+            if not eligible_a or not eligible_b:
+                raise ValueError("selected endpoint is not branch eligible")
+            link_id = int(row["link_id"])
+            if link_id in link_ids:
+                raise ValueError("duplicate link ID")
+            link_ids.add(link_id)
+            endpoints.update((key_a, key_b))
+            distance = float(np.linalg.norm(_periodic_delta(xyz[key_a], xyz[key_b], box, pbc_dimensions="xyz")))
+            if not (10.0 - 0.01 <= distance <= 50.0 + 0.01):
+                raise ValueError("periodic endpoint distance outside window")
+            if abs(distance - float(row["periodic_endpoint_distance_A_plan"])) > 0.01:
+                raise ValueError("recorded endpoint distance mismatch")
+            counts.update((a, b))
+            pair = tuple(sorted((a, b)))
+            pairs[pair] += 1
+            partners[a].add(b)
+            partners[b].add(a)
+        if (
+            len(endpoints) != 2 * crosslinks
+            or any(counts[chain] != rules["endpoints_per_chain"] for chain in range(chains))
+            or len(pairs) < rules["effective_pair_coverage"]
+            or max(pairs.values(), default=0) > rules["effective_pair_cap"]
+            or any(len(partners[chain]) < rules["effective_partner_degree"] for chain in range(chains))
+        ):
+            raise ValueError("current bulk3d topology gates failed")
+    except (IndexError, KeyError, OSError, TypeError, ValueError, ZeroDivisionError) as exc:
+        return {"accepted": False, "reason": str(exc)}
+    return {"accepted": True, "reason": "source_coordinates_and_edges_revalidated", "pair_rule_contract": rules}
+
+
 def validate_membrane_plan(
     package_dir: Path,
     plan: dict[str, Any],
@@ -1855,6 +1988,7 @@ def validate_membrane_plan(
     candidate_index: int,
     geometry_mode: str,
     selector_distance_policy: str = "window",
+    bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     package_dir = package_dir.resolve()
     provenance = plan.get("plan_provenance") or {}
@@ -1865,6 +1999,7 @@ def validate_membrane_plan(
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         selector_distance_policy=selector_distance_policy,
+        bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     relaxed_source = _first_dry_relaxed_source(package_dir)
     source_gro = relaxed_source[3].resolve() if relaxed_source is not None else None
@@ -1879,7 +2014,6 @@ def validate_membrane_plan(
         except ValueError:
             resolved_recorded_source = None
     checks: dict[str, bool] = {
-        "accepted_as_selector_plan": bool(plan.get("accepted_as_selector_plan")),
         "provenance_version": provenance.get("version")
         == SELECTOR_PLAN_PROVENANCE_VERSION,
         "selector_config": provenance.get("selector_config") == expected_contract,
@@ -1907,9 +2041,44 @@ def validate_membrane_plan(
             path.is_file()
             and recorded_hashes.get(name) == _sha256_file(path)
         )
+    if geometry_mode == "periodic_3d_bulk":
+        summary_path = package_dir / "crosslink_balance_summary.json"
+        checks["balance_summary_matches_plan"] = bool(
+            summary_path.is_file()
+            and plan.get("balance") == read_json(summary_path)
+        )
+    plan_accepted = bool(plan.get("accepted_as_selector_plan"))
+    fresh_bulk: dict[str, Any] | None = None
+    if geometry_mode == "periodic_3d_bulk" and (
+        not plan_accepted or not checks["selector_implementation_sha256"]
+    ):
+        fresh_bulk = _revalidate_bulk3d_edges(
+            package_dir, plan, chains=chains, cus_per_chain=cus_per_chain,
+            crosslinks=crosslinks, strict_pair_cap=bulk3d_strict_pair_cap,
+        )
+        if fresh_bulk["accepted"]:
+            checks["selector_implementation_sha256"] = True
+            plan_accepted = True
+    checks["accepted_as_selector_plan"] = plan_accepted
     failures = [name for name, passed in checks.items() if not passed]
+    source_failures = [
+        name for name in failures
+        if name not in {"accepted_as_selector_plan", "selector_implementation_sha256"}
+    ]
+    failure_category = (
+        "source_or_output_provenance_mismatch" if source_failures
+        else "inner_selector_rejected"
+        if fresh_bulk and fresh_bulk.get("reason") == "inner_selector_rejected"
+        else "topology_or_geometry_plan_acceptance_failed"
+        if "accepted_as_selector_plan" in failures
+        else "selector_implementation_changed"
+        if failures else None
+    )
     return {
         "accepted": not failures,
+        "failure_category": failure_category,
+        "bulk3d_fresh_edge_validation": fresh_bulk,
+        "rule_migration_required": bool(fresh_bulk and fresh_bulk["accepted"]),
         "version": SELECTOR_PLAN_PROVENANCE_VERSION,
         "checks": checks,
         "failures": failures,
@@ -1939,6 +2108,7 @@ def resolve_membrane_plan(
     candidate_index: int = 0,
     geometry_mode: str = "dry_2d_membrane",
     selector_distance_policy: str = "window",
+    bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     """Reuse one fully validated selector plan or generate it exactly once."""
 
@@ -1956,6 +2126,7 @@ def resolve_membrane_plan(
             candidate_index=candidate_index,
             geometry_mode=geometry_mode,
             selector_distance_policy=selector_distance_policy,
+            bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
         )
         if previous_validation["accepted"]:
             previous_provenance = dict(existing.get("plan_provenance") or {})
@@ -1963,9 +2134,10 @@ def resolve_membrane_plan(
             migration_required = bool(
                 previous_validation.get("source_gro_path_migration_required")
             )
+            rule_migration = bool(previous_validation.get("rule_migration_required"))
             legacy_fingerprint = (
                 _selector_provenance_fingerprint(previous_provenance)
-                if migration_required
+                if migration_required or rule_migration
                 else None
             )
             if migration_required:
@@ -1973,8 +2145,23 @@ def resolve_membrane_plan(
                 migrated_provenance["source_gro"] = package_audit_path(
                     package_dir, current_source
                 )
+            if rule_migration:
+                migrated_provenance["selector_implementation_sha256"] = _sha256_file(
+                    _current_selector_source(geometry_mode)
+                )
+            migration_detail = {
+                "applied": migration_required or rule_migration,
+                "field": "plan_provenance.source_gro",
+                "from": previous_validation.get("recorded_source_gro"),
+                "to": migrated_provenance.get("source_gro"),
+            }
+            if rule_migration:
+                migration_detail["bulk3d_rule_migration"] = previous_validation.get(
+                    "bulk3d_fresh_edge_validation"
+                )
             resolved = {
                 **existing,
+                "accepted_as_selector_plan": True,
                 "plan_provenance": migrated_provenance,
                 "legacy_selector_plan_fingerprint": legacy_fingerprint,
                 "selector_invocation_count": 1,
@@ -1983,12 +2170,7 @@ def resolve_membrane_plan(
                 "selector_reused": True,
                 "reused_plan_path": str(plan_path),
                 "provenance_validation": previous_validation,
-                "provenance_migration": {
-                    "applied": migration_required,
-                    "field": "plan_provenance.source_gro",
-                    "from": previous_validation.get("recorded_source_gro"),
-                    "to": migrated_provenance.get("source_gro"),
-                },
+                "provenance_migration": migration_detail,
             }
             write_json(plan_path, resolved)
             write_json(
@@ -2015,6 +2197,7 @@ def resolve_membrane_plan(
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         selector_distance_policy=selector_distance_policy,
+        bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     validation = validate_membrane_plan(
         package_dir,
@@ -2025,10 +2208,22 @@ def resolve_membrane_plan(
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         selector_distance_policy=selector_distance_policy,
+        bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     if not validation["accepted"]:
+        category = validation["failure_category"]
+        write_json(
+            package_dir / "membrane_plan_resolution_audit.json",
+            {
+                "created_at": utc_timestamp(),
+                "accepted": False,
+                "failure_category": category,
+                "validation": validation,
+                "previous_validation": previous_validation,
+            },
+        )
         raise ValueError(
-            "Generated selector plan failed provenance validation: "
+            f"Generated selector plan failed {category}: "
             + ", ".join(validation["failures"])
         )
     generated.update(

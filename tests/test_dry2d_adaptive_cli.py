@@ -146,6 +146,11 @@ def test_bulk3d_cli_passes_independent_resource_options(
     monkeypatch, tmp_path: Path
 ) -> None:
     captured = {}
+    package = tmp_path / "chemistry"
+    package.mkdir()
+    (package / "normalized_chemical_input.json").write_text(
+        '{"ordered_CU":[{}],"branching_indices":[0]}\n', encoding="ascii"
+    )
 
     def fake_run_one(system, **kwargs):
         captured["system"] = system

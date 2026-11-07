@@ -8,6 +8,7 @@ from typing import Any, Iterable
 import numpy as np
 
 from .audit import read_json, utc_timestamp, write_json
+from .bulk3d_pair_rules import bulk3d_pair_contract
 
 
 def _coefficient_of_variation(values: Iterable[int]) -> float:
@@ -85,6 +86,27 @@ def run_bulk3d_uniformity_qc(
     selector_audit_path = selector_audit_path.resolve()
     atoms, box = _read_gro(gro_path)
     selector = read_json(selector_audit_path)
+    recorded_pair_rules = selector.get("pair_rule_contract")
+    pair_rules_match = True
+    if recorded_pair_rules is not None:
+        config = selector.get("config") or {}
+        try:
+            current_pair_rules = bulk3d_pair_contract(
+                chains=int(recorded_pair_rules["chains"]),
+                crosslinks=int(config["crosslinks"]),
+                default_pair_cap=int(config["max_pair_count"]),
+                default_pair_coverage=int(config["min_pair_coverage"]),
+                default_partner_degree=int(config["min_partner_degree"]),
+                strict_pair_cap=config.get("strict_pair_cap"),
+            )
+            pair_rules_match = (
+                recorded_pair_rules == current_pair_rules
+                and int(selector["chain_pair_max_target"]) == current_pair_rules["effective_pair_cap"]
+                and int(selector["chain_pair_coverage_target"]) == current_pair_rules["effective_pair_coverage"]
+                and int(selector["min_partner_degree_target"]) == current_pair_rules["effective_partner_degree"]
+            )
+        except (KeyError, TypeError, ValueError):
+            pair_rules_match = False
 
     residues: dict[tuple[int, str], list[np.ndarray]] = defaultdict(list)
     polymer_points: list[np.ndarray] = []
@@ -114,6 +136,8 @@ def run_bulk3d_uniformity_qc(
             == int(selector.get("selected_link_count", -1))
         ),
         "topological_uniformity": bool(
+            pair_rules_match
+            and
             int(selector.get("chain_endpoint_span", -1)) == 0
             and int(selector.get("chain_pair_coverage", -1))
             >= int(selector.get("chain_pair_coverage_target", 10**9))
@@ -176,6 +200,8 @@ def run_bulk3d_uniformity_qc(
                 "per_chain_sequence_runs",
             )
         },
+        "pair_rule_contract": recorded_pair_rules,
+        "pair_rule_contract_matches_current": pair_rules_match,
         "hard_gates": hard_gates,
     }
     if output_path is not None:

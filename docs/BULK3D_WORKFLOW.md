@@ -97,6 +97,23 @@ The selector must satisfy all of the following before reaction application:
 - bounded CV and count span for crosslink centers over the 3D grid;
 - bounded CV and count span for selected endpoints over the 3D grid.
 
+Pair limits are resolved from the chain count and requested crosslinks before
+the expensive search. The default cap is 5 per chain pair when feasible; it
+grows only as needed to carry the requested links across the effective pair
+coverage. Thus six chains and 84 links require a cap of 6 across the 15
+possible pairs, while the ten-chain/120-link baseline retains cap 5, coverage
+40, and partner degree 7. The solver, plan acceptance, and audit use the same
+`bulk3d_pair_capacity_v1` contract. The historical `chain_pair_max_le_5`,
+`chain_pair_coverage_ge_40`, and `min_partner_degree_ge_7` fields remain
+diagnostics rather than hard gates for smaller systems.
+
+To impose a non-relaxable maximum, pass `--bulk3d-strict-pair-cap N`. For
+example, six chains with 84 links and a strict cap of 5 fails in CLI preflight
+before packing, selector search, or MD. An existing completed run with a
+larger observed pair multiplicity cannot be reused under a newly stricter
+cap. Passing the selector contract does not establish all-atom geometry or
+final MD acceptance.
+
 After annealing, `bulk3d_uniformity_qc.json` recomputes crosslink-center and
 polymer-atom occupancy in the periodic 3D grid. Final publication additionally
 requires parameter completeness, valid special bonds, zero bond/angle failures,

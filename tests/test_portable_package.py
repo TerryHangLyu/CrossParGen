@@ -267,6 +267,11 @@ def test_build_commands_consume_the_same_immutable_archive(
     expected_box: tuple[float, float, float] | None,
 ) -> None:
     source = _complete_source(tmp_path / "source")
+    if command == "bulk3d-build":
+        normalized_path = source / "normalized_chemical_input.json"
+        normalized = json.loads(normalized_path.read_text(encoding="utf-8"))
+        normalized["branching_indices"] = [0]
+        _json(normalized_path, normalized)
     archive = tmp_path / "pyridine181.cpgpkg"
     export_cpgpkg(source, archive)
     captured: dict[str, object] = {}

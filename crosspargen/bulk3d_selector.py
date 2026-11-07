@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from .audit import utc_timestamp, write_csv_rows, write_json
+from .bulk3d_pair_rules import bulk3d_pair_contract
 from .periodic_geometry import mic_delta, periodic_midpoint
 from .v5_balanced_selector import (
     ReactionSiteDefinition,
@@ -36,6 +37,7 @@ class Bulk3DSelectorConfig:
     max_pair_count: int = 5
     min_pair_coverage: int = 40
     min_partner_degree: int = 7
+    strict_pair_cap: int | None = None
     max_center_bin_cv: float = 0.25
     max_endpoint_bin_cv: float = 0.20
     max_center_bin_span: int = 6
@@ -188,6 +190,14 @@ def _refine_bulk_topology(
         tolerance=config.branch_quota_tolerance,
         global_tolerance=0,
     )
+    pair_rules = bulk3d_pair_contract(
+        chains=chain_count,
+        crosslinks=config.crosslinks,
+        default_pair_cap=config.max_pair_count,
+        default_pair_coverage=config.min_pair_coverage,
+        default_partner_degree=config.min_partner_degree,
+        strict_pair_cap=config.strict_pair_cap,
+    )
     topology_config = V5SelectorConfig(
         crosslinks=config.crosslinks,
         min_distance_A=config.min_distance_A,
@@ -197,12 +207,9 @@ def _refine_bulk_topology(
         sequence_bin_size=config.sequence_bin_size,
         xy_bins=1,
         z_bins=1,
-        max_pair_count=max(
-            config.max_pair_count,
-            int(math.ceil(config.crosslinks / max(1, config.min_pair_coverage))),
-        ),
-        min_pair_coverage=config.min_pair_coverage,
-        min_partner_degree=config.min_partner_degree,
+        max_pair_count=int(pair_rules["effective_pair_cap"]),
+        min_pair_coverage=int(pair_rules["effective_pair_coverage"]),
+        min_partner_degree=int(pair_rules["effective_partner_degree"]),
         max_sequence_per_chain_bin=config.max_sequence_per_chain_bin,
         branch_quota_tolerance=config.branch_quota_tolerance,
         max_unlinked_sequence_run=config.max_unlinked_sequence_run,
@@ -1031,19 +1038,13 @@ def _selection_metrics(
     endpoint_values = [endpoints[key] for key in all_bins]
     endpoint_mean = 2.0 * config.crosslinks / chain_count
     endpoint_chain_values = [chains[chain] for chain in range(chain_count)]
-    pair_coverage_target = min(
-        config.min_pair_coverage,
-        config.crosslinks,
-        chain_count * (chain_count - 1) // 2,
-    )
-    partner_target = min(
-        config.min_partner_degree,
-        chain_count - 1,
-        int(math.floor(endpoint_mean)),
-    )
-    pair_cap = max(
-        config.max_pair_count,
-        math.ceil(config.crosslinks / max(1, pair_coverage_target)),
+    pair_rules = bulk3d_pair_contract(
+        chains=chain_count,
+        crosslinks=config.crosslinks,
+        default_pair_cap=config.max_pair_count,
+        default_pair_coverage=config.min_pair_coverage,
+        default_partner_degree=config.min_partner_degree,
+        strict_pair_cap=config.strict_pair_cap,
     )
     return {
         "selected_link_count": len(selected),
@@ -1061,13 +1062,14 @@ def _selection_metrics(
         "chain_endpoint_span": max(endpoint_chain_values, default=0)
         - min(endpoint_chain_values, default=0),
         "chain_pair_coverage": len(pairs),
-        "chain_pair_coverage_target": pair_coverage_target,
+        "chain_pair_coverage_target": pair_rules["effective_pair_coverage"],
         "chain_pair_max": max(pairs.values(), default=0),
-        "chain_pair_max_target": pair_cap,
+        "chain_pair_max_target": pair_rules["effective_pair_cap"],
         "min_partner_degree": min(
             (len(partners[chain]) for chain in range(chain_count)), default=0
         ),
-        "min_partner_degree_target": partner_target,
+        "min_partner_degree_target": pair_rules["effective_partner_degree"],
+        "pair_rule_contract": pair_rules,
         "crosslink_center_bin_counts": {
             ":".join(map(str, key)): centers[key] for key in all_bins
         },
@@ -1136,19 +1138,24 @@ def run_bulk3d_selector(
 
     gro_path = gro_path.resolve()
     output_dir = output_dir.resolve()
+    pair_rules = bulk3d_pair_contract(
+        chains=chain_count,
+        crosslinks=config.crosslinks,
+        default_pair_cap=config.max_pair_count,
+        default_pair_coverage=config.min_pair_coverage,
+        default_partner_degree=config.min_partner_degree,
+        strict_pair_cap=config.strict_pair_cap,
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
-    if config.crosslinks <= 0:
-        raise ValueError("bulk3d selector requires a positive crosslink count")
-    if 2 * config.crosslinks % chain_count:
-        raise ValueError(
-            "2 * crosslinks must be divisible by chain_count for exact endpoint quotas"
-        )
     sites, _residue_order, box_values = build_site_inventory(
         gro_path,
         chain_count=chain_count,
         residues_per_chain=residues_per_chain,
         site_definition=site_definition,
     )
+    sites_per_chain = collections.Counter(int(site["chain_index"]) for site in sites)
+    if any(sites_per_chain[chain] < pair_rules["endpoints_per_chain"] for chain in range(chain_count)):
+        raise ValueError("bulk3d_pair_config_infeasible: endpoint quota exceeds available sites in source GRO")
     box_A = np.asarray(box_values, dtype=float)
     write_csv_rows(output_dir / "eligible_sites.csv", sites)
     candidates, by_pair = _build_candidates(sites, box_A, config)
@@ -1158,6 +1165,8 @@ def run_bulk3d_selector(
         {
             "created_at": utc_timestamp(),
             "phase": "periodic_3d_candidate_pool",
+            "accepted": bool(candidates),
+            "failure_category": None if candidates else "geometry_candidate_pool_empty",
             "candidate_count": len(candidates),
             "candidate_sha256": candidate_hash,
             "distance_window_A": [config.min_distance_A, config.max_distance_A],
@@ -1177,15 +1186,8 @@ def run_bulk3d_selector(
         tolerance=config.branch_quota_tolerance,
         global_tolerance=0,
     )
-    pair_coverage_target = min(
-        config.min_pair_coverage,
-        config.crosslinks,
-        chain_count * (chain_count - 1) // 2,
-    )
-    pair_cap = max(
-        config.max_pair_count,
-        math.ceil(config.crosslinks / max(1, pair_coverage_target)),
-    )
+    pair_coverage_target = int(pair_rules["effective_pair_coverage"])
+    pair_cap = int(pair_rules["effective_pair_cap"])
     best_selected: list[dict[str, Any]] | None = None
     best_metrics: dict[str, Any] | None = None
     best_score: tuple[float, ...] | None = None
@@ -1411,10 +1413,12 @@ def run_bulk3d_selector(
                 }
             )
 
+    accepted = _accepted(best_metrics, config)
     audit = {
         "created_at": utc_timestamp(),
         "phase": "metadata_driven_balanced_periodic_3d_selector",
-        "accepted": _accepted(best_metrics, config),
+        "accepted": accepted,
+        "failure_category": None if accepted else "selector_search_failed",
         "accepted_trial": accepted_trial,
         "exact_solver_audit": exact_solver_audit,
         "source_gro": str(gro_path),
@@ -1428,6 +1432,7 @@ def run_bulk3d_selector(
         ),
         "box_A": box_A.tolist(),
         "config": {**asdict(config), "spatial_bins": list(config.spatial_bins)},
+        "pair_rule_contract": pair_rules,
         **best_metrics,
         "selected_pairs": str(output_dir / "selected_pairs.csv"),
         "eligible_sites": str(output_dir / "eligible_sites.csv"),

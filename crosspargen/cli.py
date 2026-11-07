@@ -82,7 +82,8 @@ from .run_manifest import create_run_manifest
 from .snapshot import create_reference_snapshot
 from .system181_membrane import build_system181_all_atom_membrane, write_system181_membrane_plan
 from .topology import endpoints_from_mapping_json, endpoints_from_pairs, write_special_bond_check
-from .target_system import TargetSystem, infer_system_label
+from .target_system import TargetSystem, build_target_system, infer_system_label
+from .bulk3d_pair_rules import bulk3d_pair_contract
 from .workflows import all_specs, write_blueprints
 from .audit import read_json, utc_timestamp, write_json
 from .annealing_energy_search import run_annealing_energy_search
@@ -1564,6 +1565,56 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
                 )
                 return 2
             box_height_nm = box_nm[2]
+    bulk3d_strict_pair_cap = getattr(args, "bulk3d_strict_pair_cap", None)
+    if bulk3d_mode and not ordinary_mode:
+        pair_failure_category = "infeasible_configuration"
+        try:
+            target = build_target_system(
+                source_package, chains=chains, cus_per_chain=cus_per_chain,
+                crosslinks=crosslinks, system_label=system_label,
+                box_height_nm=box_height_nm, geometry_mode=geometry_mode,
+                box_lengths_nm=box_nm,
+            )
+            pair_contract = bulk3d_pair_contract(
+                chains=chains,
+                crosslinks=crosslinks,
+                eligible_sites_per_chain=target.eligible_sites_per_chain,
+                strict_pair_cap=bulk3d_strict_pair_cap,
+            )
+            existing_completion = run_dir / "package" / "bulk3d_completion_audit.json"
+            existing_plan = run_dir / "package" / "membrane_build_audit.json"
+            if (
+                bulk3d_strict_pair_cap is not None
+                and existing_completion.is_file()
+                and read_json(existing_completion).get("accepted") is True
+            ):
+                if not existing_plan.is_file():
+                    pair_failure_category = "cached_plan_incompatible"
+                    raise ValueError("existing completed bulk3d run lacks selector plan for strict cap verification")
+                prior_max = (read_json(existing_plan).get("balance") or {}).get("chain_pair_max")
+                if prior_max is None or int(prior_max) > bulk3d_strict_pair_cap:
+                    pair_failure_category = "cached_plan_incompatible"
+                    raise ValueError(
+                        "existing completed bulk3d run is incompatible with "
+                        f"strict pair cap {bulk3d_strict_pair_cap}: prior max={prior_max}"
+                    )
+            write_json(run_dir / "bulk3d_pair_preflight_audit.json", {
+                "created_at": utc_timestamp(),
+                "accepted": True,
+                "failure_category": None,
+                "pair_rule_contract": pair_contract,
+            })
+        except (KeyError, OSError, ValueError, ZeroDivisionError) as exc:
+            write_json(run_dir / "bulk3d_pair_preflight_audit.json", {
+                "created_at": utc_timestamp(),
+                "accepted": False,
+                "failure_category": pair_failure_category,
+                "reason": str(exc),
+                "requested": {"chains": chains, "cus_per_chain": cus_per_chain,
+                              "crosslinks": crosslinks, "strict_pair_cap": bulk3d_strict_pair_cap},
+            })
+            print(f"error: bulk3d preflight: {exc}", file=sys.stderr)
+            return 2
     if (
         not ordinary_mode
         and args.anneal_until_energy_saturated
@@ -1669,6 +1720,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         geometry_mode=geometry_mode,
         box_nm=box_nm,
         selector_distance_policy=selector_distance_policy,
+        bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     completion_name = (
         "bulk3d_completion_audit.json"
@@ -3039,6 +3091,10 @@ def build_parser() -> argparse.ArgumentParser:
     bulk3d_build.add_argument("--chains", type=int, default=None)
     bulk3d_build.add_argument("--cus-per-chain", type=int, default=None)
     bulk3d_build.add_argument("--crosslinks", type=int, default=None)
+    bulk3d_build.add_argument(
+        "--bulk3d-strict-pair-cap", type=int, default=None,
+        help="Hard maximum crosslinks per chain pair; infeasible requests fail before MD.",
+    )
     bulk3d_build.add_argument("--box-height-nm", type=float, default=None)
     bulk3d_build.add_argument(
         "--box-nm",

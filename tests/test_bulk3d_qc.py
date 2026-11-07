@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from crosspargen.bulk3d_qc import run_bulk3d_uniformity_qc
+from crosspargen.bulk3d_pair_rules import bulk3d_pair_contract
 from crosspargen.dry2d_integrated import (
     _parse_gromacs_energy_xvg,
     audit_existing_bulk3d_run,
@@ -67,6 +68,24 @@ def test_bulk3d_qc_accepts_uniform_periodic_distribution(tmp_path: Path) -> None
     assert audit["accepted"]
     assert audit["crosslink_center_cv"] == 0.0
     assert audit["polymer_atom_cv"] == 0.0
+
+    payload = json.loads(selector.read_text(encoding="utf-8"))
+    payload["config"] = {
+        "crosslinks": 8, "max_pair_count": 2,
+        "min_pair_coverage": 6, "min_partner_degree": 3,
+        "strict_pair_cap": None,
+    }
+    payload["pair_rule_contract"] = bulk3d_pair_contract(
+        chains=4, crosslinks=8, default_pair_cap=2,
+        default_pair_coverage=6, default_partner_degree=3,
+    )
+    selector.write_text(json.dumps(payload), encoding="utf-8")
+    assert run_bulk3d_uniformity_qc(gro, selector_audit_path=selector)["accepted"]
+    payload["chain_pair_max_target"] = 3
+    selector.write_text(json.dumps(payload), encoding="utf-8")
+    rejected = run_bulk3d_uniformity_qc(gro, selector_audit_path=selector)
+    assert not rejected["accepted"]
+    assert rejected["pair_rule_contract_matches_current"] is False
 
 
 def test_parse_gromacs_energy_xvg_records_final_state_and_statistics(
