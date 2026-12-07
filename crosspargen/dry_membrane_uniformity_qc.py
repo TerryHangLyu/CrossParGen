@@ -16,21 +16,23 @@ import numpy as np
 
 from .audit import utc_timestamp, write_json
 from .topology_uniformity import (
+    DEFAULT_DRY2D_PAIR_CAP,
     DEFAULT_MIN_PAIR_COVERAGE,
     DEFAULT_MIN_PARTNER_DEGREE,
+    effective_dry2d_pair_cap,
     effective_topology_diversity_targets,
 )
 
 
 UNIFORMITY_QC_IMPLEMENTATION_VERSION = "crosspargen_dry_membrane_uniformity_qc_v2"
-UNIFORMITY_GATE_POLICY_VERSION = "size_aware_topology_targets_v1"
+UNIFORMITY_GATE_POLICY_VERSION = "size_aware_topology_targets_v2"
 INPLANE_RATIO_MAX = 1.05
 UNIFORMITY_GRID_PHASE_SAMPLES = 8
 STRICT_UNIFORMITY_LIMITS = {
     "chain_endpoint_cv_max": 1.0e-12,
     "chain_pair_coverage_min": float(DEFAULT_MIN_PAIR_COVERAGE),
     "min_partner_degree_min": float(DEFAULT_MIN_PARTNER_DEGREE),
-    "chain_pair_max_max": 5.0,
+    "chain_pair_max_max": float(DEFAULT_DRY2D_PAIR_CAP),
     "xl_xy5_cv_max": 0.40,
     "xl_z10_cv_max": 0.40,
     "thickness_cv_max": 0.035,
@@ -682,6 +684,9 @@ def effective_strict_uniformity_limits(
         ),
     )
     effective_limits = dict(STRICT_UNIFORMITY_LIMITS)
+    effective_limits["chain_pair_max_max"] = float(
+        effective_dry2d_pair_cap(num_chains, expected_crosslinks)
+    )
     effective_limits["chain_pair_coverage_min"] = float(
         topology_targets["effective_min_pair_coverage"]
     )

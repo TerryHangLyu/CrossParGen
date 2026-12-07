@@ -84,6 +84,11 @@ from .system181_membrane import build_system181_all_atom_membrane, write_system1
 from .topology import endpoints_from_mapping_json, endpoints_from_pairs, write_special_bond_check
 from .target_system import TargetSystem, build_target_system, infer_system_label
 from .bulk3d_pair_rules import bulk3d_pair_contract
+from .v5_balanced_selector import (
+    DEFAULT_SELECTOR_DISTANCE_WINDOW_A,
+    SelectorFailure,
+    validate_selector_distance_window,
+)
 from .workflows import all_specs, write_blueprints
 from .audit import read_json, utc_timestamp, write_json
 from .annealing_energy_search import run_annealing_energy_search
@@ -1373,6 +1378,14 @@ def cmd_dry2d_integrated(args: argparse.Namespace) -> int:
 def cmd_dry2d_build(args: argparse.Namespace) -> int:
     geometry_mode = getattr(args, "geometry_mode", "dry_2d_membrane")
     bulk3d_mode = geometry_mode == "periodic_3d_bulk"
+    selector_policy = getattr(args, "selector_distance_policy", "window")
+    requested_window = getattr(args, "selector_distance_window_a", None)
+    selector_distance_window_A = tuple(requested_window or DEFAULT_SELECTOR_DISTANCE_WINDOW_A)
+    validate_selector_distance_window(selector_distance_window_A)
+    if requested_window is not None and (bulk3d_mode or selector_policy == "topology-only"):
+        raise SelectorFailure(
+            "invalid_input", "a selector distance window requires a dry2d window policy"
+        )
     run_dir = Path(args.run_dir).resolve()
     try:
         runtime_resources = resolve_build_resource_options(
@@ -1398,6 +1411,8 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     if getattr(args, "chain_type", None):
         from .multispecies_blend import run_blend_build
 
+        if requested_window is not None or selector_policy != "window":
+            raise SelectorFailure("invalid_input", "non-crosslinked blends do not use site selection")
         if args.crosslinks not in (None, 0) or args.chains is not None or args.cus_per_chain is not None:
             print("error: blend chain counts/CUs belong to each --chain-type; crosslinks must be zero", file=sys.stderr)
             return 2
@@ -1452,6 +1467,8 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     normalized_path = source_package / "normalized_chemical_input.json"
     normalized = read_json(normalized_path) if normalized_path.is_file() else {}
     ordinary_mode = normalized.get("polymer_mode") == "ordinary_polymer"
+    if ordinary_mode and (requested_window is not None or selector_policy != "window"):
+        raise SelectorFailure("invalid_input", "ordinary polymers do not use site selection")
     ordinary_dry2d_mode = ordinary_mode and not bulk3d_mode
     target_path = source_package / "target_system.json"
     stored_target = None
@@ -1642,8 +1659,8 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
     candidate_count = 1 if ordinary_mode else args.candidate_count
     selector_distance_policy = (
         "topology_only_experimental"
-        if getattr(args, "selector_distance_policy", "window") == "topology-only"
-        else "window"
+        if selector_policy == "topology-only"
+        else selector_policy
     )
     if candidate_count > 1:
         summary = run_generic_dry2d_candidate_set(
@@ -1678,12 +1695,21 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
             runtime_resource_options=runtime_resources,
             original_cli_tokens=tuple(sys.argv[1:]),
             selector_distance_policy=selector_distance_policy,
+            selector_distance_window_A=selector_distance_window_A,
         )
         print(
             f"accepted={summary['accepted']} "
             f"attempted={summary['candidate_count_attempted']} "
             f"audit={run_dir / 'dry2d_candidate_set_summary.json'}"
         )
+        if not summary["accepted"]:
+            failure = (summary.get("candidate_set_selection") or {}).get("primary_candidate_failure")
+            if failure:
+                print(
+                    f"first candidate failure ({failure['primary_failure_code']}): "
+                    f"{failure['primary_failure_message']}",
+                    file=sys.stderr,
+                )
         return 0 if summary["accepted"] else 2
 
     result = run_one_dry2d_system(
@@ -1720,6 +1746,7 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
         geometry_mode=geometry_mode,
         box_nm=box_nm,
         selector_distance_policy=selector_distance_policy,
+        selector_distance_window_A=selector_distance_window_A,
         bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     completion_name = (
@@ -2937,14 +2964,22 @@ def build_parser() -> argparse.ArgumentParser:
     dry2d_build.add_argument("--candidate-index", type=int, default=0)
     dry2d_build.add_argument(
         "--selector-distance-policy",
-        choices=("window", "topology-only"),
+        choices=("window", "strict-window", "topology-only"),
         default="window",
         help=(
             "Crosslink-chain-pair eligibility policy. The default first tries "
             "the 10-50 A window and automatically falls back to the complete "
             "cross-chain graph only when the window cannot satisfy topology "
-            "hard gates. 'topology-only' requests that complete graph directly."
+            "hard gates. 'strict-window' never falls back. "
+            "'topology-only' requests the complete graph directly."
         ),
+    )
+    dry2d_build.add_argument(
+        "--selector-distance-window-a",
+        type=float,
+        nargs=2,
+        metavar=("MIN", "MAX"),
+        help="Cross-chain endpoint distance bounds in angstroms (default: 10 50).",
     )
     dry2d_build.add_argument(
         "--candidate-count",
@@ -3830,7 +3865,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(_rewrite_indexed_copolymer_options(raw_argv))
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SelectorFailure as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

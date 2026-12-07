@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 import crosspargen.v5_balanced_selector as selector_module
+from crosspargen.audit import read_json
 
 from crosspargen.crosslink_topology_gate import (
     COUNTERION_CLEARANCE_ATTEMPTS_NM,
@@ -533,6 +537,91 @@ def test_binary_milp_fallback_repairs_topology_when_local_search_is_disabled() -
     assert audit["milp_attempts"][0]["preserve_pair_counts"] is True
     assert audit["final"]["branch_index_counts"] == {"0": 4, "1": 4}
     assert audit["final"]["maximum_unlinked_sequence_run_observed"] <= 6
+
+
+@pytest.mark.parametrize("seed_count", [0, 3])
+def test_binary_milp_fills_incomplete_seed_and_rejects_insufficient_edges(
+    seed_count: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sites = _uniformity_sites()
+    site_by_key = {(row["chain_id"], row["sequence_id"]): row for row in sites}
+    targets = _topology_uniformity_targets(
+        sites, chain_count=2, endpoints_per_chain=4,
+        eligible_branch_indices=(0, 1), tolerance=0,
+    )
+    links = [
+        (_legacy_atom(0, sequence), _legacy_atom(1, sequence), 10.0)
+        for sequence in (0, 5, 10, 15)
+    ]
+    candidates = [{"a": a, "b": b, "dist": distance} for a, b, distance in links]
+    kwargs = dict(
+        sites=sites, site_by_key=site_by_key, targets=targets,
+        chain_count=2, residues_per_chain=20,
+        config=V5SelectorConfig(
+            crosslinks=4, xy_bins=1, z_bins=1, branch_quota_tolerance=0,
+            max_unlinked_sequence_run=4,
+        ),
+        geometry_module=_UniformityGeometryStub, box_A=[20.0, 20.0, 20.0], z_frame={},
+    )
+    refined, audit = _refine_topology_uniformity(links[:seed_count], candidates, **kwargs)
+    assert len(refined) == len(links)
+    assert all(link in refined for link in links)
+    assert audit["iterations_run"] == 0
+    assert audit["initial_link_count"] == seed_count
+    (attempt,) = audit["milp_attempts"]
+    assert not attempt["preserve_pair_counts"]
+    assert attempt["requested_link_count"] == attempt["requested_endpoints_per_chain"] == 4
+    assert not attempt["verification_failures"]
+
+    with pytest.raises(selector_module.SelectorFailure) as error:
+        _refine_topology_uniformity(links[:seed_count], candidates[:-1], **kwargs)
+    assert error.value.reason == "infeasible"
+
+    monkeypatch.setattr(
+        "scipy.optimize.milp",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            success=False, status=1, message="Time limit reached", fun=None, x=None,
+        ),
+    )
+    with pytest.raises(selector_module.SelectorFailure) as error:
+        _refine_topology_uniformity(links[:seed_count], candidates, **kwargs)
+    assert error.value.reason == "solver_timeout"
+
+
+@pytest.mark.parametrize(("upper_A", "accepted"), [(50.0, False), (65.0, True)])
+def test_selector_replays_a_real_candidate_graph_with_a_custom_window(
+    tmp_path: Path, upper_A: float, accepted: bool,
+) -> None:
+    gro = tmp_path / "source.gro"
+    gro.write_text(
+        "synthetic\n4\n"
+        + "\n".join(
+            _gro_line(i, "N01", "N2", i, x)
+            for i, x in enumerate((0.1, 0.2, 6.1, 6.2), start=1)
+        )
+        + "\n  20.0 20.0 10.0\n",
+        encoding="ascii",
+    )
+    out = tmp_path / "out"
+    kwargs = dict(
+        gro_path=gro,
+        output_dir=out,
+        v5_path=Path(pinned_v5_selector.__file__),
+        chain_count=2,
+        residues_per_chain=2,
+        site_definition=ReactionSiteDefinition(("N01",), "B01", "N2", 1, (0,)),
+        config=V5SelectorConfig(crosslinks=1, max_distance_A=upper_A, min_sequence_separation=2),
+    )
+    if accepted:
+        audit = selector_module.run_selector(**kwargs)
+        assert audit["accepted"]
+        assert audit["selected_link_count"] == 1
+        assert 50.0 < audit["selected_endpoint_distance_A"]["max"] <= 65.0
+    else:
+        with pytest.raises(selector_module.SelectorFailure) as error:
+            selector_module.run_selector(**kwargs)
+        assert error.value.reason == "infeasible"
+        assert read_json(out / "selector_audit.json")["failure_reason"] == "infeasible"
 
 
 def test_binary_milp_can_relax_fixed_pair_counts_when_that_subspace_is_infeasible() -> None:

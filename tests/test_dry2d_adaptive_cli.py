@@ -1,6 +1,63 @@
 from pathlib import Path
 
+import pytest
+
 from crosspargen import cli
+
+
+@pytest.mark.parametrize(("count", "runner"), [
+    ("1", "run_one_dry2d_system"), ("2", "run_generic_dry2d_candidate_set"),
+])
+def test_dry2d_cli_passes_strict_custom_window(monkeypatch, tmp_path, count, runner):
+    captured = {}
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs)
+        return {"accepted": True, "candidate_count_attempted": 1}
+
+    monkeypatch.setattr(cli, runner, fake_run)
+    assert cli.main([
+        "dry2d-build", "--package-dir", str(tmp_path / "chemistry"),
+        "--run-dir", str(tmp_path / "run"), "--chains", "7", "--cus-per-chain", "150",
+        "--crosslinks", "98", "--candidate-count", count,
+        "--selector-distance-policy", "strict-window", "--selector-distance-window-a", "10", "65",
+    ]) == 0
+    assert captured["selector_distance_policy"] == "strict-window"
+    assert captured["selector_distance_window_A"] == (10.0, 65.0)
+
+
+@pytest.mark.parametrize("options", [
+    ["--selector-distance-window-a", "65", "10"],
+    ["--selector-distance-window-a", "10", "nan"],
+    ["--selector-distance-policy", "topology-only", "--selector-distance-window-a", "10", "65"],
+])
+def test_dry2d_cli_rejects_invalid_window_before_build(tmp_path, capsys, options):
+    run_dir = tmp_path / "run"
+    assert cli.main([
+        "dry2d-build", "--package-dir", str(tmp_path / "chemistry"),
+        "--run-dir", str(run_dir), *options,
+    ]) == 2
+    assert "invalid_input:" in capsys.readouterr().err
+    assert not run_dir.exists()
+
+
+def test_dry2d_cli_reports_structured_candidate_failure(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "run_generic_dry2d_candidate_set", lambda **kwargs: {
+        "accepted": False,
+        "candidate_count_attempted": 2,
+        "candidate_set_selection": {
+            "primary_candidate_failure": {
+                "primary_failure_code": "solver_timeout",
+                "primary_failure_message": "selector time limit reached",
+            },
+        },
+    })
+    assert cli.main([
+        "dry2d-build", "--package-dir", str(tmp_path / "chemistry"),
+        "--run-dir", str(tmp_path / "run"), "--chains", "7", "--cus-per-chain", "150",
+        "--crosslinks", "98", "--candidate-count", "2",
+    ]) == 2
+    assert "first candidate failure (solver_timeout)" in capsys.readouterr().err
 
 
 def test_dry2d_cli_passes_adaptive_annealing_options(

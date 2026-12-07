@@ -5,13 +5,12 @@ import contextlib
 import csv
 import hashlib
 import importlib.util
-import json
 import math
 import os
 import random
 import shutil
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -20,8 +19,26 @@ from .selector_runtime import PINNED_V5_SHA256
 from .topology_uniformity import (
     DEFAULT_MIN_PAIR_COVERAGE,
     DEFAULT_MIN_PARTNER_DEGREE,
+    effective_dry2d_pair_cap,
     effective_topology_diversity_targets,
 )
+
+DEFAULT_SELECTOR_DISTANCE_WINDOW_A = (10.0, 50.0)
+
+
+class SelectorFailure(ValueError):
+    def __init__(self, reason: str, message: str, audit: dict[str, Any] | None = None):
+        super().__init__(f"{reason}: {message}")
+        self.reason = reason
+        self.audit = audit if audit is not None else {}
+
+
+def validate_selector_distance_window(bounds: tuple[float, float]) -> None:
+    lower, upper = bounds
+    if not (math.isfinite(lower) and math.isfinite(upper) and 0 <= lower < upper):
+        raise SelectorFailure(
+            "invalid_input", "selector distance window requires finite 0 <= MIN < MAX (angstroms)"
+        )
 
 
 @dataclass(frozen=True)
@@ -38,8 +55,8 @@ class ReactionSiteDefinition:
 @dataclass(frozen=True)
 class V5SelectorConfig:
     crosslinks: int = 120
-    min_distance_A: float = 10.0
-    max_distance_A: float = 50.0
+    min_distance_A: float = DEFAULT_SELECTOR_DISTANCE_WINDOW_A[0]
+    max_distance_A: float = DEFAULT_SELECTOR_DISTANCE_WINDOW_A[1]
     distance_policy: str = "window"
     pbc_dimensions: str = "xy"
     min_sequence_separation: int = 3
@@ -57,7 +74,7 @@ class V5SelectorConfig:
     distance_weight: float = 0.5
     quota_trials: int = 80
     quota_jitter: float = 0.65
-    max_pair_count: int = 5
+    max_pair_count: int | None = None
     max_xy_per_bin: int = 0
     max_z_per_bin: int = 0
     min_z_per_bin: int = 0
@@ -118,12 +135,21 @@ def effective_topology_targets(
     )
 
 
+def _pair_cap_for(config: V5SelectorConfig, chain_count: int) -> int:
+    if config.max_pair_count is not None:
+        if config.max_pair_count < 1:
+            raise SelectorFailure("invalid_input", "the chain-pair cap must be positive")
+        return config.max_pair_count
+    return effective_dry2d_pair_cap(chain_count, config.crosslinks)
+
+
 def effective_candidate_distance_bounds(
     config: V5SelectorConfig,
     box_A: list[float],
 ) -> tuple[float, float, bool]:
     """Return selector candidate bounds without changing physical PBC semantics."""
     if config.distance_policy == "window":
+        validate_selector_distance_window((config.min_distance_A, config.max_distance_A))
         return float(config.min_distance_A), float(config.max_distance_A), True
     if config.distance_policy != "topology_only_experimental":
         raise ValueError(
@@ -817,11 +843,11 @@ def _milp_refine_topology_uniformity(
         edge_key(atom_a, atom_b) for atom_a, atom_b, _distance in selected
     }
     selected_pair_counts: collections.Counter[tuple[int, int]] = collections.Counter()
-    selected_chain_counts: collections.Counter[int] = collections.Counter()
+    endpoints_per_chain = 2 * config.crosslinks // chain_count
+    pair_cap = _pair_cap_for(config, chain_count)
     for atom_a, atom_b, _distance in selected:
         chain_a, chain_b = int(atom_a["chain"]), int(atom_b["chain"])
         selected_pair_counts[tuple(sorted((chain_a, chain_b)))] += 1
-        selected_chain_counts.update((chain_a, chain_b))
 
     site_keys = sorted(
         site_by_key,
@@ -892,8 +918,8 @@ def _milp_refine_topology_uniformity(
 
     add_constraint(
         {edge_index: 1.0 for edge_index in range(len(edge_rows))},
-        len(selected),
-        len(selected),
+        config.crosslinks,
+        config.crosslinks,
     )
 
     sites_by_chain: dict[int, list[tuple[str, str]]] = collections.defaultdict(list)
@@ -917,8 +943,8 @@ def _milp_refine_topology_uniformity(
     for chain in range(chain_count):
         add_constraint(
             {site_variable[key]: 1.0 for key in sites_by_chain[chain]},
-            selected_chain_counts[chain],
-            selected_chain_counts[chain],
+            endpoints_per_chain,
+            endpoints_per_chain,
         )
 
     if preserve_pair_counts:
@@ -936,7 +962,7 @@ def _milp_refine_topology_uniformity(
             coefficients = {
                 edge_index: 1.0 for edge_index in edges_by_pair[pair]
             }
-            coefficients[active] = -float(config.max_pair_count)
+            coefficients[active] = -float(pair_cap)
             add_constraint(coefficients, -math.inf, 0.0)
             coefficients = {
                 edge_index: 1.0 for edge_index in edges_by_pair[pair]
@@ -1005,10 +1031,9 @@ def _milp_refine_topology_uniformity(
                     1.0,
                 )
 
-        endpoint_target = selected_chain_counts[chain]
         theoretical_minimum_run = math.ceil(
-            max(0, residues_per_chain - endpoint_target)
-            / max(1, endpoint_target + 1)
+            max(0, residues_per_chain - endpoints_per_chain)
+            / max(1, endpoints_per_chain + 1)
         )
         maximum_run = max(config.max_unlinked_sequence_run, theoretical_minimum_run)
         for start in range(0, residues_per_chain - maximum_run):
@@ -1032,6 +1057,8 @@ def _milp_refine_topology_uniformity(
         "method": "scipy_highs_binary_milp",
         "scipy_version": scipy.__version__,
         "preserve_pair_counts": preserve_pair_counts,
+        "requested_link_count": config.crosslinks,
+        "requested_endpoints_per_chain": endpoints_per_chain,
         "candidate_edge_count": len(edge_rows),
         "site_variable_count": len(site_keys),
         "pair_variable_count": len(pair_variable),
@@ -1107,18 +1134,25 @@ def _milp_refine_topology_uniformity(
         for atom_a, atom_b, _distance in refined
     )
     partner_sets = {chain: set() for chain in range(chain_count)}
-    for chain_a, chain_b in refined_pair_counts:
+    refined_chain_counts: collections.Counter[int] = collections.Counter()
+    for (chain_a, chain_b), count in refined_pair_counts.items():
         partner_sets[chain_a].add(chain_b)
         partner_sets[chain_b].add(chain_a)
+        refined_chain_counts[chain_a] += count
+        refined_chain_counts[chain_b] += count
     diversity = effective_topology_targets(config, chain_count=chain_count)
     verification_failures: list[str] = []
-    if len(refined) != len(selected):
+    if len(refined) != config.crosslinks:
         verification_failures.append("crosslink_count")
+    if any(
+        refined_chain_counts[chain] != endpoints_per_chain for chain in range(chain_count)
+    ):
+        verification_failures.append("per_chain_endpoint_count")
     if not metrics["accepted"]:
         verification_failures.append("uniformity_metrics")
     if preserve_pair_counts and refined_pair_counts != selected_pair_counts:
         verification_failures.append("pair_counts_not_preserved")
-    if any(count > config.max_pair_count for count in refined_pair_counts.values()):
+    if any(count > pair_cap for count in refined_pair_counts.values()):
         verification_failures.append("pair_count_max")
     if len(refined_pair_counts) < diversity["effective_min_pair_coverage"]:
         verification_failures.append("pair_coverage")
@@ -1174,6 +1208,8 @@ def _milp_topology_only_decomposed(
     import scipy
     from scipy.optimize import Bounds, LinearConstraint, milp
     from scipy.sparse import coo_matrix
+
+    pair_cap = _pair_cap_for(config, chain_count)
 
     audit: dict[str, Any] = {
         "method": "topology_only_decomposed_endpoint_and_pair_milp",
@@ -1407,7 +1443,7 @@ def _milp_topology_only_decomposed(
         add_pair_constraint(
             {
                 count_variable: 1.0,
-                active_variable: -float(config.max_pair_count),
+                active_variable: -float(pair_cap),
             },
             -math.inf,
             0.0,
@@ -1437,7 +1473,7 @@ def _milp_topology_only_decomposed(
     ).tocsr()
     pair_bounds_lower = np.zeros(pair_variable_count)
     pair_bounds_upper = np.asarray(
-        [float(config.max_pair_count)] * len(pair_keys)
+        [float(pair_cap)] * len(pair_keys)
         + [1.0] * len(pair_keys)
     )
     initial_pair_counts: collections.Counter[tuple[int, int]] = (
@@ -1449,7 +1485,7 @@ def _milp_topology_only_decomposed(
     pair_objective = np.zeros(pair_variable_count)
     for index, pair in enumerate(pair_keys):
         pair_objective[pair_count_variable[pair]] = (
-            -1.0e-3 * min(initial_pair_counts[pair], config.max_pair_count)
+            -1.0e-3 * min(initial_pair_counts[pair], pair_cap)
             + index * 1.0e-9
         )
         if initial_pair_counts[pair] > 0:
@@ -1550,7 +1586,7 @@ def _milp_topology_only_decomposed(
         verification_failures.append("crosslink_count")
     if not metrics["accepted"]:
         verification_failures.append("uniformity_metrics")
-    if any(count > config.max_pair_count for count in refined_pair_counts.values()):
+    if any(count > pair_cap for count in refined_pair_counts.values()):
         verification_failures.append("pair_count_max")
     if len(refined_pair_counts) < diversity["effective_min_pair_coverage"]:
         verification_failures.append("pair_coverage")
@@ -1591,6 +1627,17 @@ def _refine_topology_uniformity(
     box_A: list[float],
     z_frame: dict[str, Any],
 ) -> tuple[list[tuple[dict[str, Any], dict[str, Any], float]], dict[str, Any]]:
+    endpoints_per_chain, remainder = divmod(2 * config.crosslinks, chain_count)
+    if remainder:
+        raise SelectorFailure(
+            "invalid_input", "requested crosslinks cannot be split into equal chain endpoint quotas"
+        )
+    initial_chain_counts = collections.Counter(
+        int(atom["chain"]) for atom_a, atom_b, _ in selected for atom in (atom_a, atom_b)
+    )
+    initial_quota_met = len(selected) == config.crosslinks and all(
+        initial_chain_counts[chain] == endpoints_per_chain for chain in range(chain_count)
+    )
     initial = _selection_uniformity_metrics(
         selected,
         site_by_key=site_by_key,
@@ -1602,7 +1649,7 @@ def _refine_topology_uniformity(
         box_A=box_A,
         z_frame=z_frame,
     )
-    if initial["accepted"]:
+    if initial_quota_met and initial["accepted"]:
         return list(selected), {
             "accepted": True,
             "method": "initial_selection_satisfied_topology_gates",
@@ -1662,7 +1709,8 @@ def _refine_topology_uniformity(
         and config.candidate_pool == 0
     )
     direct_milp = bool(
-        topology_only_complete_graph
+        not initial_quota_met
+        or topology_only_complete_graph
         or (
             config.pbc_dimensions == "xy"
             and len(candidates) >= config.topology_direct_milp_candidate_threshold
@@ -1875,7 +1923,9 @@ def _refine_topology_uniformity(
         if best_metrics["accepted"] or local_search_stalled:
             break
 
-    if topology_only_complete_graph:
+    if not initial_quota_met:
+        switch_to_milp_reason = "initial_selection_did_not_meet_endpoint_quotas"
+    elif topology_only_complete_graph:
         switch_to_milp_reason = "complete_topology_only_candidate_graph"
     elif direct_milp:
         switch_to_milp_reason = "large_exact_quota_problem"
@@ -1888,9 +1938,10 @@ def _refine_topology_uniformity(
 
     milp_attempts: list[dict[str, Any]] = []
     topology_only_decomposed_fallback: dict[str, Any] | None = None
-    pair_counts_preserved = True
+    pair_counts_preserved = initial_quota_met
+    accepted = initial_quota_met and best_metrics["accepted"]
     if (
-        not best_metrics["accepted"]
+        not accepted
         and config.topology_milp_fallback
         and config.distance_policy == "topology_only_experimental"
     ):
@@ -1912,6 +1963,7 @@ def _refine_topology_uniformity(
             best_selected = decomposed_selected
             best_metrics = topology_only_decomposed_fallback["final_metrics"]
             pair_counts_preserved = False
+            accepted = True
             progress.append(
                 {
                     "event": "topology_only_decomposed_milp_accepted",
@@ -1925,7 +1977,7 @@ def _refine_topology_uniformity(
                     "reason": "complete_candidate_graph_exactly_decomposes",
                 }
             )
-    if not best_metrics["accepted"] and config.topology_milp_fallback:
+    if not accepted and config.topology_milp_fallback:
         progress.append(
             {
                 "event": "switch_to_milp",
@@ -1943,10 +1995,9 @@ def _refine_topology_uniformity(
                 "reason": switch_to_milp_reason,
             }
         )
-        # First preserve the mature selector's chain-pair topology exactly. If
-        # that subspace is infeasible, permit a global rearrangement while
-        # retaining the original diversity and pair-count hard gates.
-        for preserve_pair_counts in (True, False):
+        # A partial seed can guide the objective, but cannot fix pair counts.
+        pair_count_modes = (True, False) if initial_quota_met else (False,)
+        for preserve_pair_counts in pair_count_modes:
             milp_selected, milp_audit = _milp_refine_topology_uniformity(
                 best_selected,
                 candidates,
@@ -1965,6 +2016,7 @@ def _refine_topology_uniformity(
                 best_selected = milp_selected
                 best_metrics = milp_audit["final_metrics"]
                 pair_counts_preserved = preserve_pair_counts
+                accepted = True
                 break
 
     preserved_invariants = [
@@ -1985,7 +2037,10 @@ def _refine_topology_uniformity(
         preserved_invariants.insert(3, "chain-pair coverage")
 
     audit = {
-        "accepted": bool(best_metrics["accepted"]),
+        "accepted": bool(accepted),
+        "initial_link_count": len(selected),
+        "requested_link_count": config.crosslinks,
+        "initial_endpoint_quotas_met": initial_quota_met,
         "method": "endpoint_swap_then_binary_milp_refinement",
         "preserved_invariants": preserved_invariants,
         "iterations_requested_per_restart": config.topology_refinement_iterations,
@@ -2018,10 +2073,23 @@ def _refine_topology_uniformity(
         "final": best_metrics,
     }
     if not audit["accepted"]:
-        raise ValueError(
-            "Topology-uniformity endpoint refinement could not satisfy branch-index "
-            "and maximum-unlinked-run constraints: "
-            f"{json.dumps(audit, indent=2)}"
+        last_attempt = milp_attempts[-1] if milp_attempts else {}
+        status = last_attempt.get("solver_status")
+        if status == 2:
+            reason = "infeasible"
+        elif status == 1:
+            reason = (
+                "solver_timeout" if "time limit" in last_attempt.get("solver_message", "").lower()
+                else "solver_limit"
+            )
+        elif status not in (None, 0) or "exception" in last_attempt:
+            reason = "solver_error"
+        elif last_attempt.get("verification_failures"):
+            reason = "hard_gate_rejected"
+        else:
+            reason = "no_solution"
+        raise SelectorFailure(
+            reason, "topology refinement did not find a solution meeting crosslink quotas and gates", audit
         )
     return best_selected, audit
 
@@ -2159,12 +2227,29 @@ def run_selector(
     output_dir = output_dir.resolve()
     v5_path = v5_path.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    sites, residue_order_keys, box_A = build_site_inventory(
-        gro_path,
-        chain_count=chain_count,
-        residues_per_chain=residues_per_chain,
-        site_definition=site_definition,
-    )
+    try:
+        if chain_count < 2 or config.crosslinks < 1 or 2 * config.crosslinks % chain_count:
+            raise ValueError("selection requires positive crosslinks and equal chain endpoint quotas")
+        config = replace(config, max_pair_count=_pair_cap_for(config, chain_count))
+        sites, residue_order_keys, box_A = build_site_inventory(
+            gro_path,
+            chain_count=chain_count,
+            residues_per_chain=residues_per_chain,
+            site_definition=site_definition,
+        )
+        (
+            candidate_min_distance_A,
+            candidate_max_distance_A,
+            distance_constraint_enforced,
+        ) = effective_candidate_distance_bounds(config, box_A)
+    except (ValueError, FileNotFoundError) as exc:
+        failure = exc if isinstance(exc, SelectorFailure) else SelectorFailure("invalid_input", str(exc))
+        write_json(output_dir / "selector_audit.json", {
+            "accepted": False, "failure_reason": failure.reason, "error": str(failure),
+        })
+        if failure is exc:
+            raise
+        raise failure from exc
     write_csv_rows(output_dir / "eligible_sites.csv", sites)
     module = _load_pinned_v5(v5_path)
     legacy_atoms = [
@@ -2181,11 +2266,6 @@ def run_selector(
         for site in sites
     ]
     diversity_targets = effective_topology_targets(config, chain_count=chain_count)
-    (
-        candidate_min_distance_A,
-        candidate_max_distance_A,
-        distance_constraint_enforced,
-    ) = effective_candidate_distance_bounds(config, box_A)
     effective = {
         **asdict(config),
         "effective_candidate_distance_A": [
@@ -2334,19 +2414,34 @@ def run_selector(
         report = output_dir / report_name
         if report.is_file():
             shutil.copy2(report, output_dir / f"pinned_v5_initial_{report_name}")
-    selected, topology_refinement = _refine_topology_uniformity(
-        selected,
-        candidates,
-        sites=sites,
-        site_by_key=site_by_key,
-        targets=uniformity_targets,
-        chain_count=chain_count,
-        residues_per_chain=residues_per_chain,
-        config=config,
-        geometry_module=module,
-        box_A=box_A,
-        z_frame=z_frame,
-    )
+    try:
+        selected, topology_refinement = _refine_topology_uniformity(
+            selected,
+            candidates,
+            sites=sites,
+            site_by_key=site_by_key,
+            targets=uniformity_targets,
+            chain_count=chain_count,
+            residues_per_chain=residues_per_chain,
+            config=config,
+            geometry_module=module,
+            box_A=box_A,
+            z_frame=z_frame,
+        )
+    except SelectorFailure as exc:
+        write_json(output_dir / "topology_uniformity_refinement_audit.json", exc.audit)
+        write_json(output_dir / "selector_audit.json", {
+            "accepted": False,
+            "failure_reason": exc.reason,
+            "error": str(exc),
+            "distance_policy": config.distance_policy,
+            "candidate_count": len(candidates),
+            "candidate_sha256": candidate_sha256,
+            "source_gro_sha256": effective["source_gro_sha256"],
+            "effective_config": str(output_dir / "selector_config_effective.json"),
+            "topology_uniformity_refinement": exc.audit,
+        })
+        raise
     _write_refined_v5_reports(
         output_dir,
         selected,
@@ -2460,6 +2555,7 @@ def run_selector(
         "chain_endpoint_cv": endpoint_cv,
         "chain_pair_coverage": len(pair_counts),
         "chain_pair_max": max(pair_counts.values(), default=0),
+        "chain_pair_max_target": config.max_pair_count,
         "min_partner_degree": min(
             (len(partner_sets[chain]) for chain in range(chain_count)), default=0
         ),
@@ -2509,7 +2605,9 @@ def run_selector(
         "v5_balance_summary": str(output_dir / "xlink_balance_summary.csv"),
         "effective_config": str(output_dir / "selector_config_effective.json"),
     }
+    if not audit["accepted"]:
+        audit["failure_reason"] = "hard_gate_rejected"
     write_json(output_dir / "selector_audit.json", audit)
     if not audit["accepted"]:
-        raise ValueError(f"v5-compatible selector failed hard gates: {json.dumps(audit, indent=2)}")
+        raise SelectorFailure("hard_gate_rejected", "v5-compatible selector failed hard gates", audit)
     return audit

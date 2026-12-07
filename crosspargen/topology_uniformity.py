@@ -3,6 +3,14 @@ from __future__ import annotations
 
 DEFAULT_MIN_PAIR_COVERAGE = 40
 DEFAULT_MIN_PARTNER_DEGREE = 7
+DEFAULT_DRY2D_PAIR_CAP = 5
+
+
+def effective_dry2d_pair_cap(chain_count: int, crosslinks: int) -> int:
+    if chain_count < 2 or crosslinks < 1 or (2 * crosslinks) % chain_count:
+        raise ValueError("dry2d pair capacity requires balanced interchain endpoint quotas")
+    quota = 2 * crosslinks // chain_count
+    return max(DEFAULT_DRY2D_PAIR_CAP, (quota + chain_count - 2) // (chain_count - 1))
 
 
 def effective_topology_diversity_targets(

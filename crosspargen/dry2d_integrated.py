@@ -120,6 +120,7 @@ from .membrane_builder import (
     resolve_membrane_plan,
     write_membrane_plan as _write_membrane_plan,
 )
+from .v5_balanced_selector import DEFAULT_SELECTOR_DISTANCE_WINDOW_A, SelectorFailure
 
 # Compatibility alias for callers predating the ordinary-workflow module split.
 _complete_ordinary_dry2d = complete_ordinary_dry2d
@@ -7546,6 +7547,20 @@ def _reuse_selector_raw_from_existing_evidence(
     return selector, raw
 
 
+def _recorded_selector_distance_window(completion: dict[str, Any]) -> tuple[float, ...]:
+    if "selector_distance_window_A" in completion:
+        return tuple(completion["selector_distance_window_A"])
+    config = (
+        completion.get("candidate_selection", {})
+        .get("plan_provenance", {})
+        .get("selector_config", {})
+    )
+    return (
+        DEFAULT_SELECTOR_DISTANCE_WINDOW_A[0],
+        config.get("selector_window_max_distance_A", DEFAULT_SELECTOR_DISTANCE_WINDOW_A[1]),
+    )
+
+
 def _reuse_completed_candidate(
     completion_path: Path,
     *,
@@ -7558,6 +7573,7 @@ def _reuse_completed_candidate(
     box_nm: tuple[float, float, float] | None,
     uniformity_report_only: bool,
     selector_distance_policy: str = "window",
+    selector_distance_window_A: tuple[float, float] = DEFAULT_SELECTOR_DISTANCE_WINDOW_A,
 ) -> dict[str, Any] | None:
     """Reuse a terminal candidate, reclassifying only its acceptance policy."""
     if not completion_path.is_file():
@@ -7583,6 +7599,7 @@ def _reuse_completed_candidate(
         == DRY2D_LAMMPS_WALL_MODEL_VERSION
         and existing.get("selector_distance_policy", "window")
         == selector_distance_policy
+        and _recorded_selector_distance_window(existing) == tuple(selector_distance_window_A)
     )
     terminal = bool(existing.get("candidate_final_selection", {}).get("executed"))
     if not same_request or not terminal:
@@ -8237,6 +8254,7 @@ def run_one_system(
     geometry_mode: str = "dry_2d_membrane",
     box_nm: tuple[float, float, float] | None = None,
     selector_distance_policy: str = "window",
+    selector_distance_window_A: tuple[float, float] = DEFAULT_SELECTOR_DISTANCE_WINDOW_A,
     bulk3d_strict_pair_cap: int | None = None,
 ) -> dict[str, Any]:
     source = (
@@ -8318,6 +8336,7 @@ def run_one_system(
         box_nm=box_nm,
         uniformity_report_only=uniformity_report_only,
         selector_distance_policy=selector_distance_policy,
+        selector_distance_window_A=selector_distance_window_A,
     )
     if completed is not None:
         previous_resources = completed.get("runtime_resources", {})
@@ -8843,6 +8862,7 @@ def run_one_system(
         candidate_index=candidate_index,
         geometry_mode=geometry_mode,
         selector_distance_policy=selector_distance_policy,
+        selector_distance_window_A=selector_distance_window_A,
         bulk3d_strict_pair_cap=bulk3d_strict_pair_cap,
     )
     copied_candidate_files = _copy_plan_outputs_to_goal_names(package_dir)
@@ -8867,6 +8887,7 @@ def run_one_system(
                 candidate_index=candidate_index,
                 geometry_mode=geometry_mode,
                 selector_distance_policy=selector_distance_policy,
+                selector_distance_window_A=selector_distance_window_A,
                 selector_plan=selector,
             )
             if raw.get("success"):
@@ -9329,6 +9350,7 @@ def run_one_system(
         "counterions_required": target.expected_counterions,
         "candidate_index": candidate_index,
         "selector_distance_policy": selector_distance_policy,
+        "selector_distance_window_A": list(selector_distance_window_A),
         "uncrosslinked_packing_candidate_index": packing_candidate_index,
         "rtp_forcefield_reuse": reuse,
         "bonded_coverage_gate": bonded_coverage_gate,
@@ -9511,6 +9533,7 @@ def run_generic_candidate_set(
     runtime_resource_options: dict[str, Any] | None = None,
     original_cli_tokens: tuple[str, ...] = (),
     selector_distance_policy: str = "window",
+    selector_distance_window_A: tuple[float, float] = DEFAULT_SELECTOR_DISTANCE_WINDOW_A,
 ) -> dict[str, Any]:
     """Run a bounded candidate search for an arbitrary chemistry package.
 
@@ -9564,6 +9587,7 @@ def run_generic_candidate_set(
                 == INITIAL_PACKING_POLICY_VERSION
                 and existing.get("selector_distance_policy", "window")
                 == selector_distance_policy
+                and _recorded_selector_distance_window(existing) == tuple(selector_distance_window_A)
             )
             terminal = bool(
                 existing.get("candidate_final_selection", {}).get("executed")
@@ -9692,6 +9716,7 @@ def run_generic_candidate_set(
                 target_run_dir=candidate_run_dir,
                 original_cli_tokens=original_cli_tokens,
                 selector_distance_policy=selector_distance_policy,
+                selector_distance_window_A=selector_distance_window_A,
             )
         except Exception as exc:
             failure = {
@@ -9702,6 +9727,13 @@ def run_generic_candidate_set(
                 "candidate_index": index,
                 "package_dir": str(candidate_package),
                 "exception_type": type(exc).__name__,
+                "primary_failure_phase": (
+                    "balanced_selector" if isinstance(exc, SelectorFailure) else "candidate_execution"
+                ),
+                "primary_failure_code": (
+                    exc.reason if isinstance(exc, SelectorFailure) else "execution_error"
+                ),
+                "primary_failure_message": str(exc),
                 "error": str(exc),
                 "remaining_required_gates": ["candidate_execution"],
             }

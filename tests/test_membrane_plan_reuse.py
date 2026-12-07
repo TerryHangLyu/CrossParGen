@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from crosspargen import membrane_builder
 from crosspargen.audit import write_json
+from crosspargen.dry_membrane_uniformity_qc import effective_strict_uniformity_limits
 from crosspargen.selector_runtime import require_selector_runtime
 
 
@@ -161,9 +163,14 @@ def test_selector_plan_provenance_mismatch_is_rejected(
     assert "selector_config" in validation["failures"]
 
 
-def test_selector_distance_policy_change_invalidates_cached_plan(
+@pytest.mark.parametrize("overrides", [
+    {"selector_distance_policy": "topology_only_experimental"},
+    {"selector_distance_window_A": (10.0, 65.0)},
+])
+def test_selector_distance_change_invalidates_cached_plan(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    overrides: dict,
 ) -> None:
     package = tmp_path / "package"
     package.mkdir()
@@ -179,7 +186,7 @@ def test_selector_distance_policy_change_invalidates_cached_plan(
         crosslinks=120,
         candidate_index=0,
         geometry_mode="dry_2d_membrane",
-        selector_distance_policy="topology_only_experimental",
+        **overrides,
     )
 
     assert validation["accepted"] is False
@@ -232,6 +239,24 @@ def test_topology_only_selector_contract_requires_complete_candidate_graph() -> 
     assert contract["selector_candidate_pool"] == 0
     assert contract["selector_candidate_graph"] == "complete_crosschain"
     assert contract["selector_distance_weight"] == 0.0
+
+
+@pytest.mark.parametrize(("chains", "links", "cap"), [
+    (6, 72, 5), (6, 84, 6), (7, 98, 5), (10, 120, 5), (6, 9, 5),
+])
+def test_balanced_pair_targets_use_same_cap_as_plan_contract_and_qc(chains, links, cap):
+    pairs = membrane_builder._balanced_pair_targets(list(range(chains)), links)
+    endpoints = Counter(chain for pair in pairs for chain in pair)
+    contract = membrane_builder._selector_contract(
+        chains=chains, cus_per_chain=150, crosslinks=links, candidate_index=0,
+        geometry_mode="dry_2d_membrane",
+    )
+    qc = effective_strict_uniformity_limits(expected_crosslinks=links, num_chains=chains)
+    assert len(pairs) == links
+    assert endpoints == {chain: 2 * links // chains for chain in range(chains)}
+    assert all(a < b for a, b in pairs)
+    assert max(Counter(pairs).values()) <= cap
+    assert contract["effective_pair_cap"] == qc["effective_limits"]["chain_pair_max_max"] == cap
 
 
 def test_all_atom_builder_uses_supplied_plan_without_resolving_again(

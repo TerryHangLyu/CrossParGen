@@ -104,17 +104,27 @@ the all-atom builder. Reuse requires matching source-GRO SHA256, selector
 configuration and seed, candidate index, geometry/PBC mode, selector source
 SHA256, and output hashes. A stale plan is never silently accepted. Local
 topology refinement stops after a bounded consecutive-no-improvement interval;
-large exact branch-quota problems can enter MILP directly. Every MILP result is
+large exact branch-quota problems can enter MILP directly. An empty or
+incomplete heuristic result also goes directly to a global MILP using the
+requested number of links and balanced endpoints per chain, not the seed's
+counts. The dry2d chain-pair cap is the greater of 5 and the ceiling of
+endpoints-per-chain divided by possible partners per chain. The planner,
+selector, and final topology QC use the same cap. Every MILP result is
 accepted only after all existing endpoint, per-chain, branch, sequence-gap,
 chain-pair, and partner-degree hard gates have been revalidated.
 
-The normal resolver first attempts the 10--50 A endpoint window. If that
-candidate graph is infeasible under the topology hard gates, it automatically
-retries with the complete cross-chain endpoint graph and zero distance weight.
-Both attempts, the fallback reason, and the effective policy are written to
-`selector_resolution_audit.json`; users do not choose a separate thick-film
-workflow. All topology quotas remain hard, and `bulk3d` keeps its periodic
-three-dimensional selector.
+The default `--selector-distance-policy window` first attempts the 10--50 A
+endpoint window, then allows a topology-only retry after infeasibility or
+rejection by hard gates. Use `--selector-distance-window-a 10 65` for a custom
+interval (angstroms), and `--selector-distance-policy strict-window` to forbid
+any retry without the distance constraint. The `topology-only` policy starts
+without a distance window and cannot be combined with explicit bounds.
+Infeasibility concerns the attempted candidate graph and constraints, not
+every possible geometry. Solver timeouts, other solver errors, and invalid
+inputs do not trigger automatic topology-only retry. Attempt statuses and the
+effective policy are written to `selector_resolution_audit.json`; changing
+the requested distance window prevents reuse of a plan made with another
+window. Topology quotas remain hard and `bulk3d` keeps its own 3D selector.
 
 ### 6. Apply the reaction and build topology
 

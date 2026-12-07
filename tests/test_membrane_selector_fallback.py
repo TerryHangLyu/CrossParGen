@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 import crosspargen.membrane_builder as builder
-from crosspargen.audit import write_csv_rows, write_json
+from crosspargen.audit import read_json, write_csv_rows, write_json
+from crosspargen.v5_balanced_selector import SelectorFailure
 
 
 def _selector_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
@@ -105,8 +106,9 @@ def _write_accepted_selector_outputs(output_dir: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("reason", ["infeasible", "hard_gate_rejected"])
 def test_window_selector_automatically_falls_back_to_topology_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str,
 ) -> None:
     inputs = _selector_inputs(tmp_path, monkeypatch)
     policies: list[str] = []
@@ -117,7 +119,7 @@ def test_window_selector_automatically_falls_back_to_topology_only(
         if config.distance_policy == "window":
             audit = {"accepted": False, "hard_gate_failures": ["pair_coverage"]}
             write_json(output_dir / "selector_audit.json", audit)
-            raise ValueError("v5-compatible selector failed hard gates: {}")
+            raise SelectorFailure(reason, "test failure", audit)
         _write_accepted_selector_outputs(output_dir)
         audit = {"accepted": True, "distance_policy": config.distance_policy}
         write_json(output_dir / "selector_audit.json", audit)
@@ -130,6 +132,7 @@ def test_window_selector_automatically_falls_back_to_topology_only(
     assert audit["effective_distance_policy"] == "topology_only_experimental"
     assert audit["selector_resolution"]["automatic_topology_fallback_used"] is True
     assert audit["selector_resolution"]["solver_attempt_count"] == 2
+    assert audit["selector_resolution"]["attempts"][0]["failure_reason"] == reason
     assert links[0]["selector_distance_policy"] == "topology_only_experimental"
     assert links[0]["direct_endpoint_distance_A_plan"] > 50.0
     assert (
@@ -161,3 +164,30 @@ def test_window_selector_keeps_window_solution_without_fallback(
     assert audit["effective_distance_policy"] == "window"
     assert audit["selector_resolution"]["automatic_topology_fallback_used"] is False
     assert audit["selector_resolution"]["solver_attempt_count"] == 1
+
+
+@pytest.mark.parametrize(("policy", "reason"), [
+    ("strict-window", "infeasible"),
+    ("window", "solver_timeout"),
+    ("window", "invalid_input"),
+])
+def test_failure_does_not_expand_window_and_leaves_audit(tmp_path, monkeypatch, policy, reason):
+    inputs = _selector_inputs(tmp_path, monkeypatch)
+    inputs.update(selector_distance_policy=policy, selector_distance_window_A=(10.0, 65.0))
+    calls = []
+
+    def fake_selector(*, config, **_kwargs):
+        calls.append((config.distance_policy, config.min_distance_A, config.max_distance_A))
+        raise SelectorFailure(reason, "test failure")
+
+    monkeypatch.setattr(builder, "run_v5_selector", fake_selector)
+    with pytest.raises(SelectorFailure) as error:
+        builder._select_links_with_pinned_v5(**inputs)
+    assert error.value.reason == reason
+    assert calls == [("window", 10.0, 65.0)]
+    audit = read_json(
+        inputs["package_dir"] / "pinned_v5_selector/candidate_00/selector_resolution_audit.json"
+    )
+    assert not audit["accepted"]
+    assert audit["failure_reason"] == reason
+    assert audit["requested_distance_window_A"] == [10.0, 65.0]

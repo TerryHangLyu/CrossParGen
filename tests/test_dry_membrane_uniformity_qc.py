@@ -167,7 +167,7 @@ def test_uniformity_module_runs_from_isolated_package_copy(tmp_path: Path) -> No
     target = tmp_path / "isolated_site"
     isolated_package = target / "crosspargen"
     isolated_package.mkdir(parents=True)
-    for name in ("__init__.py", "audit.py", "dry_membrane_uniformity_qc.py"):
+    for name in ("__init__.py", "audit.py", "dry_membrane_uniformity_qc.py", "topology_uniformity.py"):
         shutil.copy2(ROOT / "crosspargen" / name, isolated_package / name)
     gro = tmp_path / "isolated.gro"
     scores = tmp_path / "isolated.tsv"
