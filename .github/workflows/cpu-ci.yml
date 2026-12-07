@@ -1,0 +1,47 @@
+name: CrossParGen CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-tests:
+    name: CrossParGen CPU checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      PYTHONNOUSERSITE: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
+        with:
+          miniforge-version: latest
+          activate-environment: crosspargen-ci
+          environment-file: .github/ci-environment.yml
+          channel-priority: strict
+      - name: Build and install wheel
+        run: |
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m pip install --no-build-isolation "$RUNNER_TEMP"/wheels/crosspargen-*.whl
+          python -m pip check
+      - name: Check installed CLI outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          crosspargen --help
+          crosspargen doctor --profile core --strict --out crosspargen-doctor.json
+          python -c 'from crosspargen.selector_runtime import require_selector_runtime; require_selector_runtime()'
+      - name: Run Python test suite
+        run: python -m pytest -q -ra

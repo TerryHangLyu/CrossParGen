@@ -136,6 +136,9 @@ def test_auto_resp_finalizer_runs_topology_gate_then_exports(
         return {"accepted": True}
 
     def fake_export(*_args, **_kwargs):
+        readiness = json.loads((source / "parameter_readiness_audit.json").read_text())
+        assert readiness["production_ready"] is True
+        assert readiness["final_gates"]["topology_probe_accepted"] is True
         calls.append("export")
         return {
             "archive": str(source / "PYRIDINE_181.cpgpkg"),
@@ -169,6 +172,7 @@ def test_auto_resp_finalizer_runs_topology_gate_then_exports(
     assert audit["portable_package_id"] == "b" * 64
     assert [row["stage"] for row in audit["stages"]] == [
         "portable_package_pdb2gmx_grompp_probe",
+        "final_parameter_readiness",
         "immutable_cpgpkg_export",
     ]
 

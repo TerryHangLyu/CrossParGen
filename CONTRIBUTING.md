@@ -17,6 +17,15 @@ Add focused tests for behavioral changes. Do not weaken a coverage or quality
 gate merely to make a new chemistry pass; document and implement the required
 parameter source or an explicit experimental fallback.
 
+GitHub Actions runs **CrossParGen CPU checks** on pushes and pull requests
+targeting `main`. It builds and installs a wheel, checks the CLI outside the
+checkout, and runs the Python suite without requiring a GPU, cluster
+software, or licensed reference fixtures. Tests for missing external tools
+or authorized fixtures may be skipped; unexpected failures fail the job.
+After a successful Actions run, repository administrators can make
+**CrossParGen CPU checks** a required status check for `main` using branch
+protection. The workflow file alone does not enforce that requirement.
+
 ## Files that must not be committed
 
 Do not commit:

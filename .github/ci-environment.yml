@@ -1,0 +1,22 @@
+name: crosspargen-ci
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - pip
+  - setuptools>=77
+  - wheel
+  - numpy=2.2.6
+  - scipy=1.17.1
+  - rdkit=2025.03.6
+  - foyer=1.1.0
+  - parmed>=4.2
+  - intermol=0.1.2
+  - networkx>=3.2
+  - mdanalysis
+  - click
+  - py3dmol
+  - pandas
+  - tqdm
+  - pytest=9.1.1

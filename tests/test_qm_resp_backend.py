@@ -226,7 +226,8 @@ def test_gpu_runtime_failure_uses_geometry_checkpoint_for_cpu(monkeypatch, tmp_p
         "_gpu_preflight",
         lambda **_kwargs: {"success": True, "accepted": True, "decision": "attempt_gpu"},
     )
-    seen_cpu_xyz = []
+    checkpoints: list[Path] = []
+    seen_cpu_xyz: list[Path] = []
 
     def fake_run(command, *, cwd, output):
         engine = command[command.index("--engine") + 1]
@@ -234,21 +235,27 @@ def test_gpu_runtime_failure_uses_geometry_checkpoint_for_cpu(monkeypatch, tmp_p
             cwd.mkdir(parents=True, exist_ok=True)
             checkpoint = cwd / "optimization_checkpoint.xyz"
             checkpoint.write_text("2\ncheckpoint\nH 0 0 0\nH 0 0 0.75\n", encoding="utf-8")
+            checkpoints.append(checkpoint)
             (cwd / "audit.json").write_text(
                 json.dumps({"backend": "GPU4PySCF", "success": False, "error_type": "OutOfMemoryError"}),
                 encoding="utf-8",
             )
             return {"returncode": 1, "elapsed_seconds": 2.0, "command": command, "output": str(output)}
-        seen_cpu_xyz.append(command[command.index("--xyz") + 1])
+        seen_cpu_xyz.append(Path(command[command.index("--xyz") + 1]))
         _write_result(cwd, name="PySCF", success=True)
         return {"returncode": 0, "elapsed_seconds": 3.0, "command": command, "output": str(output)}
 
     monkeypatch.setattr(backend, "_run_command", fake_run)
     result = backend.run_pyscf_resp_model(**_inputs(tmp_path))
-    assert seen_cpu_xyz and seen_cpu_xyz[0].endswith("gpu4pyscf/optimization_checkpoint.xyz")
+    assert len(checkpoints) == 2
+    assert seen_cpu_xyz == [checkpoints[-1]]
     assert result["backend"] == "PySCF"
     assert result["fallback_used"] is True
-    assert result["fallback_reason"] == "gpu_runtime_OutOfMemoryError"
+    assert result["fallback_reason"] == "gpu_density_fitting_runtime_OutOfMemoryError"
+    assert result["fallback_history"] == [
+        "gpu_density_fitting_runtime_OutOfMemoryError",
+        "gpu_ao_direct_runtime_OutOfMemoryError",
+    ]
 
 
 def test_xtb_receives_charge_and_uhf(monkeypatch, tmp_path: Path) -> None:
