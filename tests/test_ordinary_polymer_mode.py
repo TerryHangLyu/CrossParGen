@@ -281,6 +281,7 @@ def test_ordinary_dry_completion_skips_every_crosslink_stage(tmp_path: Path) -> 
     assert not (tmp_path / "make_membrane_crosslinked").exists()
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_ordinary_dry_runner_returns_before_selector_and_cleanup(
     monkeypatch, tmp_path: Path
 ) -> None:

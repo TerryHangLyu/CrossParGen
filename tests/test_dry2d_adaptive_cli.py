@@ -5,6 +5,7 @@ import pytest
 from crosspargen import cli
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 @pytest.mark.parametrize(("count", "runner"), [
     ("1", "run_one_dry2d_system"), ("2", "run_generic_dry2d_candidate_set"),
 ])
@@ -41,6 +42,7 @@ def test_dry2d_cli_rejects_invalid_window_before_build(tmp_path, capsys, options
     assert not run_dir.exists()
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_cli_reports_structured_candidate_failure(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "run_generic_dry2d_candidate_set", lambda **kwargs: {
         "accepted": False,
@@ -60,6 +62,7 @@ def test_dry2d_cli_reports_structured_candidate_failure(monkeypatch, tmp_path, c
     assert "first candidate failure (solver_timeout)" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_cli_passes_adaptive_annealing_options(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -133,6 +136,7 @@ def test_dry2d_cli_passes_adaptive_annealing_options(
     )
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_cli_passes_independent_resource_options(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -199,6 +203,7 @@ def test_dry2d_cli_rejects_conflicting_gromacs_aliases(tmp_path: Path) -> None:
     assert args.func(args) == 2
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_bulk3d_cli_passes_independent_resource_options(
     monkeypatch, tmp_path: Path
 ) -> None:

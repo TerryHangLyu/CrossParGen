@@ -262,6 +262,7 @@ def test_export_fails_closed_without_topology_probe(tmp_path: Path) -> None:
         ),
     ],
 )
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_build_commands_consume_the_same_immutable_archive(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

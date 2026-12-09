@@ -288,6 +288,7 @@ def test_legacy_single_cru_package_can_be_rebuilt_at_another_dp(
     assert target.crus_per_chain == 20
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_bulk3d_build_cli_forwards_geometry_and_box(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -369,6 +370,7 @@ def test_target_contract_cannot_be_silently_replaced(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_build_cli_forwards_explicit_package_and_scale(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -410,6 +412,7 @@ def test_dry2d_build_cli_forwards_explicit_package_and_scale(
     assert captured["box_height_nm"] == 12.0
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_build_inherits_scale_from_copolymer_target_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -448,6 +451,7 @@ def test_dry2d_build_inherits_scale_from_copolymer_target_contract(
     assert captured["box_height_nm"] == 12.0
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_build_inherits_nondefault_box_height(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -484,6 +488,7 @@ def test_dry2d_build_inherits_nondefault_box_height(
     assert captured["box_height_nm"] == 18.5
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_build_rejects_box_height_conflict(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -512,6 +517,7 @@ def test_dry2d_build_rejects_box_height_conflict(
     assert "--box-height-nm=12.0 conflicts" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_dry2d_build_rejects_scale_conflicting_with_package_contract(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -538,6 +544,7 @@ def test_dry2d_build_rejects_scale_conflicting_with_package_contract(
     assert "conflicts with the chemistry package target contract" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("mock_build_cpu_topology")
 def test_ordinary_dry2d_can_override_package_chain_count_and_box_height(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

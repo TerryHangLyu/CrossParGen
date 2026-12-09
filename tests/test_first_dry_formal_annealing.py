@@ -599,6 +599,8 @@ def test_single_candidate_entry_reuses_terminal_completion(tmp_path: Path) -> No
         box_height_nm=6.0,
         candidate_index=0,
         uniformity_report_only=True,
+        gromacs_ntomp=1,
+        lammps_ranks=1,
     )
 
     assert result == completed
