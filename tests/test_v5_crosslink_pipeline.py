@@ -216,7 +216,10 @@ def test_window_selector_retains_legacy_distance_bounds() -> None:
     assert enforced is True
 
 
-def test_topology_only_decomposed_milp_solves_complete_candidate_graph() -> None:
+@pytest.mark.parametrize("failed_stage", [None, "endpoint_milp", "chain_pair_milp"])
+def test_topology_only_decomposed_milp_solves_complete_candidate_graph(
+    monkeypatch, failed_stage,
+) -> None:
     sites = []
     legacy_atoms = []
     for chain in range(4):
@@ -285,6 +288,21 @@ def test_topology_only_decomposed_milp_solves_complete_candidate_graph() -> None
         topology_milp_time_limit_s=10.0,
     )
 
+    if failed_stage:
+        from scipy import optimize
+
+        solve = optimize.milp
+        calls = 0
+
+        def with_timeout(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == (1 if failed_stage == "endpoint_milp" else 2):
+                return SimpleNamespace(success=False, status=1, message="Time limit reached", x=None)
+            return solve(*args, **kwargs)
+
+        monkeypatch.setattr(optimize, "milp", with_timeout)
+
     selected, audit = _milp_topology_only_decomposed(
         initial,
         candidates,
@@ -298,6 +316,12 @@ def test_topology_only_decomposed_milp_solves_complete_candidate_graph() -> None
         z_frame=(0.0, 0.0, 20.0, 20.0),
     )
 
+    if failed_stage:
+        assert selected is None
+        assert audit["accepted"] is False
+        assert audit["failure_stage"] == failed_stage
+        assert audit["blocker"] == "solver_timeout"
+        return
     assert audit["accepted"] is True
     assert audit["complete_crosschain_candidate_graph"] is True
     assert len(selected or []) == 8
@@ -620,8 +644,10 @@ def test_selector_replays_a_real_candidate_graph_with_a_custom_window(
     else:
         with pytest.raises(selector_module.SelectorFailure) as error:
             selector_module.run_selector(**kwargs)
-        assert error.value.reason == "infeasible"
-        assert read_json(out / "selector_audit.json")["failure_reason"] == "infeasible"
+        assert error.value.reason == "candidate_window_empty"
+        assert read_json(out / "selector_audit.json")["failure_reason"] == (
+            "candidate_window_empty"
+        )
 
 
 def test_binary_milp_can_relax_fixed_pair_counts_when_that_subspace_is_infeasible() -> None:

@@ -45,3 +45,11 @@ jobs:
           python -c 'from crosspargen.selector_runtime import require_selector_runtime; require_selector_runtime()'
       - name: Run Python test suite
         run: python -m pytest -q -ra
+      - name: Install CPU GROMACS for publication checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gromacs
+      - name: Check relocated 2D and 3D releases with grompp
+        env:
+          CROSSPARGEN_REQUIRE_RELEASE_GROMPP: "1"
+        run: python -m pytest -q tests/test_membrane_release.py

@@ -13,8 +13,10 @@ import numpy as np
 from .audit import utc_timestamp, write_csv_rows, write_json
 from .bulk3d_pair_rules import bulk3d_pair_contract
 from .periodic_geometry import mic_delta, periodic_midpoint
+from .selector_failure import milp_failure_reason
 from .v5_balanced_selector import (
     ReactionSiteDefinition,
+    SelectorFailure,
     V5SelectorConfig,
     _integer_targets_by_capacity,
     _refine_topology_uniformity,
@@ -1155,7 +1157,10 @@ def run_bulk3d_selector(
     )
     sites_per_chain = collections.Counter(int(site["chain_index"]) for site in sites)
     if any(sites_per_chain[chain] < pair_rules["endpoints_per_chain"] for chain in range(chain_count)):
-        raise ValueError("bulk3d_pair_config_infeasible: endpoint quota exceeds available sites in source GRO")
+        message = "bulk3d_pair_config_infeasible: endpoint quota exceeds available sites in source GRO"
+        failure = {"accepted": False, "failure_reason": "invalid_input", "error": message}
+        write_json(output_dir / "selector_audit.json", failure)
+        raise SelectorFailure("invalid_input", message, failure)
     box_A = np.asarray(box_values, dtype=float)
     write_csv_rows(output_dir / "eligible_sites.csv", sites)
     candidates, by_pair = _build_candidates(sites, box_A, config)
@@ -1175,7 +1180,14 @@ def run_bulk3d_selector(
         },
     )
     if not candidates:
-        raise ValueError("No bulk3d crosslink candidates satisfy the distance window")
+        message = "No bulk3d crosslink candidates satisfy the distance window"
+        failure = {
+            "accepted": False, "failure_reason": "candidate_window_empty",
+            "error": message, "candidate_count": 0,
+            "distance_window_A": [config.min_distance_A, config.max_distance_A],
+        }
+        write_json(output_dir / "selector_audit.json", failure)
+        raise SelectorFailure("candidate_window_empty", message, failure)
 
     chain_quota = 2 * config.crosslinks // chain_count
     topology_targets = _topology_uniformity_targets(
@@ -1277,21 +1289,40 @@ def run_bulk3d_selector(
             best_metrics = metrics
             break
     if best_selected is None or best_metrics is None:
-        raise ValueError(
-            "bulk3d selector could not construct an exact endpoint-quota network; "
-            f"selection_failures={dict(selection_failure_counts)}"
-        )
+        solver = exact_solver_audit.get(exact_solver_audit.get("failure"), {})
+        reason = milp_failure_reason(solver.get("solver_status"), solver.get("solver_message", ""))
+        # Infeasibility of a decomposed subproblem is not a proof for the full graph.
+        if reason == "infeasible":
+            reason = "no_solution"
+        message = "bulk3d selector could not construct an exact endpoint-quota network"
+        failure = {
+            "accepted": False, "failure_reason": reason, "error": message,
+            "exact_solver_audit": exact_solver_audit,
+            "selection_failure_counts": dict(selection_failure_counts),
+            "candidate_count": len(candidates), "candidate_sha256": candidate_hash,
+        }
+        write_json(output_dir / "selector_audit.json", failure)
+        raise SelectorFailure(reason, message, failure)
 
-    best_selected, topology_refinement = _refine_bulk_topology(
-        best_selected,
-        candidates,
-        sites=sites,
-        chain_count=chain_count,
-        residues_per_chain=residues_per_chain,
-        eligible_branch_indices=site_definition.eligible_cu_indices,
-        box_A=box_A,
-        config=config,
-    )
+    try:
+        best_selected, topology_refinement = _refine_bulk_topology(
+            best_selected,
+            candidates,
+            sites=sites,
+            chain_count=chain_count,
+            residues_per_chain=residues_per_chain,
+            eligible_branch_indices=site_definition.eligible_cu_indices,
+            box_A=box_A,
+            config=config,
+        )
+    except SelectorFailure as exc:
+        write_json(output_dir / "topology_uniformity_refinement_audit.json", exc.audit)
+        write_json(output_dir / "selector_audit.json", {
+            "accepted": False, "failure_reason": exc.reason, "error": str(exc),
+            "candidate_count": len(candidates), "candidate_sha256": candidate_hash,
+            "exact_solver_audit": exact_solver_audit,
+        })
+        raise
     write_json(
         output_dir / "topology_uniformity_refinement_audit.json",
         topology_refinement,
@@ -1419,6 +1450,7 @@ def run_bulk3d_selector(
         "phase": "metadata_driven_balanced_periodic_3d_selector",
         "accepted": accepted,
         "failure_category": None if accepted else "selector_search_failed",
+        "failure_reason": None if accepted else "hard_gate_rejected",
         "accepted_trial": accepted_trial,
         "exact_solver_audit": exact_solver_audit,
         "source_gro": str(gro_path),
@@ -1446,8 +1478,9 @@ def run_bulk3d_selector(
     }
     write_json(output_dir / "selector_audit.json", audit)
     if not audit["accepted"]:
-        raise ValueError(
+        raise SelectorFailure(
+            "hard_gate_rejected",
             "bulk3d selector exhausted its search without passing all hard gates; "
-            f"best metrics: {best_metrics}"
+            f"best metrics: {best_metrics}", audit,
         )
     return audit

@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+import crosspargen.bulk3d_selector as selector
 from crosspargen.bulk3d_selector import (
     Bulk3DSelectorConfig,
     run_bulk3d_selector,
 )
-from crosspargen.v5_balanced_selector import ReactionSiteDefinition
+from crosspargen.v5_balanced_selector import ReactionSiteDefinition, SelectorFailure
 
 
 def _write_uniform_sites(path: Path, *, chains: int = 6, residues: int = 16) -> None:
@@ -96,3 +99,28 @@ def test_bulk3d_selector_enforces_topology_and_audits_spatial_balance(
         (tmp_path / "selector/topology_uniformity_refinement_audit.json").read_text()
     )
     assert refinement["accepted"] is True
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "expected"),
+    [(1, "Time limit reached", "solver_timeout"), (2, "Infeasible", "no_solution")],
+)
+def test_bulk3d_subproblem_failure_does_not_claim_global_infeasibility(
+    tmp_path, monkeypatch, status, message, expected,
+):
+    gro = tmp_path / "source.gro"
+    _write_uniform_sites(gro)
+    monkeypatch.setattr(selector, "_solve_exact_bulk_network", lambda **_: (
+        None, {"failure": "endpoint_selection", "endpoint_selection": {
+            "solver_status": status, "solver_message": message,
+        }},
+    ))
+    output = tmp_path / "selector"
+    with pytest.raises(SelectorFailure) as error:
+        run_bulk3d_selector(
+            gro_path=gro, output_dir=output, chain_count=6, residues_per_chain=16,
+            site_definition=ReactionSiteDefinition(("N01", "N02"), "B01", "BR", 2, (0, 1)),
+            config=Bulk3DSelectorConfig(crosslinks=12, min_distance_A=1.0, max_distance_A=90.0, trials=0),
+        )
+    assert error.value.reason == expected
+    assert json.loads((output / "selector_audit.json").read_text())["failure_reason"] == expected

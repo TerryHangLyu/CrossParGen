@@ -1375,17 +1375,24 @@ def cmd_dry2d_integrated(args: argparse.Namespace) -> int:
     return 0 if summary["accepted"] else 2
 
 
-def cmd_dry2d_build(args: argparse.Namespace) -> int:
-    geometry_mode = getattr(args, "geometry_mode", "dry_2d_membrane")
-    bulk3d_mode = geometry_mode == "periodic_3d_bulk"
+def _build_selector_options(args: argparse.Namespace) -> tuple[str, tuple[float, float]]:
     selector_policy = getattr(args, "selector_distance_policy", "window")
     requested_window = getattr(args, "selector_distance_window_a", None)
-    selector_distance_window_A = tuple(requested_window or DEFAULT_SELECTOR_DISTANCE_WINDOW_A)
-    validate_selector_distance_window(selector_distance_window_A)
+    window = tuple(requested_window or DEFAULT_SELECTOR_DISTANCE_WINDOW_A)
+    validate_selector_distance_window(window)
+    bulk3d_mode = getattr(args, "geometry_mode", None) == "periodic_3d_bulk"
     if requested_window is not None and (bulk3d_mode or selector_policy == "topology-only"):
         raise SelectorFailure(
             "invalid_input", "a selector distance window requires a dry2d window policy"
         )
+    return selector_policy, window
+
+
+def cmd_dry2d_build(args: argparse.Namespace) -> int:
+    geometry_mode = getattr(args, "geometry_mode", "dry_2d_membrane")
+    bulk3d_mode = geometry_mode == "periodic_3d_bulk"
+    selector_policy, selector_distance_window_A = _build_selector_options(args)
+    requested_window = getattr(args, "selector_distance_window_a", None)
     run_dir = Path(args.run_dir).resolve()
     try:
         runtime_resources = resolve_build_resource_options(
@@ -1765,6 +1772,29 @@ def cmd_dry2d_build(args: argparse.Namespace) -> int:
 def cmd_bulk3d_build(args: argparse.Namespace) -> int:
     args.geometry_mode = "periodic_3d_bulk"
     return cmd_dry2d_build(args)
+
+
+def cmd_build_status(args: argparse.Namespace) -> int:
+    from .build_status import inspect_build_status
+
+    if not Path(args.run_dir).is_dir():
+        print(f"error: run directory does not exist: {args.run_dir}", file=sys.stderr)
+        return 2
+    result = inspect_build_status(Path(args.run_dir))
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_validate_membrane_release(args: argparse.Namespace) -> int:
+    from .membrane_release import validate_membrane_release
+
+    resolved = resolve_md_runtime(gmx=args.gmx_command)
+    executable = resolved["tools"]["gmx"].get("executable") or args.gmx_command or "gmx"
+    report = validate_membrane_release(
+        Path(args.gro), Path(args.top), Path(args.mdp), gmx=executable
+    )
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["accepted"] else 2
 
 
 def cmd_package_export(args: argparse.Namespace) -> int:
@@ -2894,6 +2924,19 @@ def build_parser() -> argparse.ArgumentParser:
     package_validate.add_argument("--chemistry-package", required=True)
     package_validate.set_defaults(func=cmd_package_validate)
 
+    status = sub.add_parser("status", help="Inspect build lifecycle and the last recorded audit")
+    status.add_argument("run_dir")
+    status.set_defaults(func=cmd_build_status)
+
+    release = sub.add_parser(
+        "validate-membrane-release", help="Run grompp using only a relocated topology and structure"
+    )
+    release.add_argument("--gro", required=True)
+    release.add_argument("--top", required=True)
+    release.add_argument("--mdp", required=True)
+    release.add_argument("--gmx-command", default=None)
+    release.set_defaults(func=cmd_validate_membrane_release)
+
     dry2d_build = sub.add_parser(
         "dry2d-build",
         help=(
@@ -3866,6 +3909,11 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(_rewrite_indexed_copolymer_options(raw_argv))
     try:
+        if args.command in {"dry2d-build", "bulk3d-build"}:
+            from .build_status import run_recorded_build
+
+            _build_selector_options(args)
+            return run_recorded_build(Path(args.run_dir), args.command, lambda: args.func(args))
         return args.func(args)
     except SelectorFailure as exc:
         print(f"error: {exc}", file=sys.stderr)

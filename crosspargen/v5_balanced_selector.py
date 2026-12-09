@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .audit import utc_timestamp, write_csv_rows, write_json
+from .selector_failure import milp_failure_reason
 from .selector_runtime import PINNED_V5_SHA256
 from .topology_uniformity import (
     DEFAULT_MIN_PAIR_COVERAGE,
@@ -1393,7 +1394,8 @@ def _milp_topology_only_decomposed(
         "matrix_nonzero_count": int(site_matrix.nnz),
     }
     if site_result.x is None:
-        audit["blocker"] = "endpoint_milp_infeasible"
+        audit["failure_stage"] = "endpoint_milp"
+        audit["blocker"] = milp_failure_reason(site_result.status, str(site_result.message))
         return None, audit
     selected_keys_by_chain = {
         chain: [
@@ -1513,7 +1515,8 @@ def _milp_topology_only_decomposed(
         "matrix_nonzero_count": int(pair_matrix.nnz),
     }
     if pair_result.x is None:
-        audit["blocker"] = "chain_pair_milp_infeasible"
+        audit["failure_stage"] = "chain_pair_milp"
+        audit["blocker"] = milp_failure_reason(pair_result.status, str(pair_result.message))
         return None, audit
     selected_pair_counts = {
         pair: int(round(pair_result.x[pair_count_variable[pair]]))
@@ -2075,19 +2078,12 @@ def _refine_topology_uniformity(
     if not audit["accepted"]:
         last_attempt = milp_attempts[-1] if milp_attempts else {}
         status = last_attempt.get("solver_status")
-        if status == 2:
-            reason = "infeasible"
-        elif status == 1:
-            reason = (
-                "solver_timeout" if "time limit" in last_attempt.get("solver_message", "").lower()
-                else "solver_limit"
-            )
-        elif status not in (None, 0) or "exception" in last_attempt:
-            reason = "solver_error"
-        elif last_attempt.get("verification_failures"):
+        if last_attempt.get("verification_failures"):
             reason = "hard_gate_rejected"
+        elif "exception" in last_attempt:
+            reason = "solver_error"
         else:
-            reason = "no_solution"
+            reason = milp_failure_reason(status, last_attempt.get("solver_message", ""))
         raise SelectorFailure(
             reason, "topology refinement did not find a solution meeting crosslink quotas and gates", audit
         )
@@ -2323,7 +2319,7 @@ def run_selector(
             config.z_upper_quantile,
         )
         candidate_sha256 = _candidate_hash(candidates)
-        write_json(output_dir / "candidate_pool_audit.json", {
+        pool_audit = {
             "created_at": utc_timestamp(),
             "candidate_count": len(candidates),
             "candidate_sha256": candidate_sha256,
@@ -2353,7 +2349,20 @@ def run_selector(
             "pbc_dimensions": config.pbc_dimensions,
             "z_frame": z_frame,
             "status": "candidate_pool_complete_before_strict_selection",
-        })
+        }
+        write_json(output_dir / "candidate_pool_audit.json", pool_audit)
+        if not candidates:
+            reason = (
+                "endpoint_wall_rejected" if unfiltered_candidates
+                else "candidate_window_empty" if distance_constraint_enforced
+                else "candidate_pool_empty"
+            )
+            failure = {
+                **pool_audit, "accepted": False, "failure_reason": reason,
+                "error": "No crosslink edges remain in the candidate graph.",
+            }
+            write_json(output_dir / "selector_audit.json", failure)
+            raise SelectorFailure(reason, failure["error"], failure)
         if (
             config.distance_policy == "topology_only_experimental"
             and config.candidate_pool == 0

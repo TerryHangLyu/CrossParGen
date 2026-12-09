@@ -103,6 +103,7 @@ from .dry_membrane_uniformity_qc import (
     validate_uniformity_qc_provenance,
 )
 from .ordinary_dry2d import complete_ordinary_dry2d
+from .membrane_release import RELEASE_MDP, record_membrane_release, verify_release_copy
 from .opls_counterions import (
     BOSS51_COUNTERIONS,
     boss51_counterion_model,
@@ -7234,6 +7235,7 @@ def run_final_candidate_selection(
     post_qc_override: dict[str, Any] | None = None,
     selection_source: str = "formal_annealing",
     uniformity_report_only: bool = False,
+    release_gmx: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     package_dir = package_dir.resolve()
     formal_dir = package_dir / "formal_annealing"
@@ -7357,19 +7359,12 @@ def run_final_candidate_selection(
 
     target_dir = package_dir / "make_membrane_crosslinked"
     topology_bundle_publication: dict[str, Any] = {}
+    release_validation: dict[str, Any] = {}
     if selected:
         target_dir.mkdir(parents=True, exist_ok=True)
+        source_structure = Path(str(post_qc.get("final_structure", formal_dir / "formal_post_em.gro")))
         for source, name in (
-            (
-                Path(
-                    str(
-                        post_qc.get(
-                            "final_structure", formal_dir / "formal_post_em.gro"
-                        )
-                    )
-                ),
-                "selected_dry_crosslinked_membrane.gro",
-            ),
+            (source_structure, "selected_dry_crosslinked_membrane.gro"),
             (scores_path, "candidate_scores.tsv"),
             (package_dir / "candidate_hard_gate_scores.csv", "candidate_hard_gate_scores.csv"),
             (package_dir / "candidate_pareto_selection.json", "candidate_pareto_selection.json"),
@@ -7388,15 +7383,26 @@ def run_final_candidate_selection(
             audit_path=target_dir / "topology_bundle_publication_audit.json",
             stage="dry2d_selected_output_topology_bundle_publication",
         )
+        if release_gmx is not None:
+            release_validation = record_membrane_release(
+                target_dir / "selected_dry_crosslinked_membrane.gro",
+                formal_dir / "formal_em.mdp",
+                gmx=release_gmx,
+                source_structure=source_structure,
+            )
+    published = bool(selected) and (not release_validation or release_validation["accepted"])
     dry_stage_complete = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_selected_output_package",
-        "accepted": bool(selected),
+        "accepted": published,
         "required": True,
         "target_dir": str(target_dir),
         "selected_candidate": selected.get("label") if selected else None,
-        "reason_not_created": None if selected else selection["reason_not_accepted"],
+        "reason_not_created": (
+            release_validation.get("failure_reason") if selected else selection["reason_not_accepted"]
+        ),
         "topology_bundle_publication": topology_bundle_publication,
+        "release_validation": release_validation,
     }
     if selected:
         write_json(target_dir / "dry_stage_complete.json", dry_stage_complete)
@@ -9212,6 +9218,7 @@ def run_one_system(
         )
         published: list[str] = []
         topology_bundle_publication: dict[str, Any] = {}
+        release_validation: dict[str, Any] = {}
         if candidate_final_selection["accepted"]:
             for source_path, name in (
                 (final_structure_path, "selected_periodic_3d_crosslinked_bulk.gro"),
@@ -9259,13 +9266,23 @@ def run_one_system(
             candidate_final_selection["topology_bundle_publication"] = (
                 topology_bundle_publication
             )
+            release_validation = record_membrane_release(
+                production_dir / "selected_periodic_3d_crosslinked_bulk.gro",
+                package_dir / "formal_bulk3d_annealing" / "formal_em.mdp",
+                gmx=resolved_gmx,
+                source_structure=final_structure_path,
+            )
+            published.append(str(production_dir / "release_manifest.json"))
+            if release_validation["accepted"]:
+                published.append(str(production_dir / RELEASE_MDP))
         dry_stage_complete = {
             "created_at": utc_timestamp(),
             "phase": "periodic_3d_bulk_stage_complete",
-            "accepted": bool(candidate_final_selection["accepted"]),
+            "accepted": bool(candidate_final_selection["accepted"] and release_validation["accepted"]),
             "output_dir": str(production_dir),
             "published_files": published,
             "topology_bundle_publication": topology_bundle_publication,
+            "release_validation": release_validation,
         }
         write_json(package_dir / "bulk3d_final_candidate_selection.json", candidate_final_selection)
         write_json(production_dir / "bulk3d_stage_complete.json", dry_stage_complete)
@@ -9280,6 +9297,7 @@ def run_one_system(
             post_qc_override=effective_post_qc,
             selection_source=selection_source,
             uniformity_report_only=uniformity_report_only,
+            release_gmx=resolved_gmx,
         )
     required_gate_status = {
         "execute_topology_and_missing_specbond_parameter_checks": bool(
@@ -9387,6 +9405,12 @@ def run_one_system(
             post_annealing_qc=effective_post_qc,
         )
     )
+    if release_failure := dry_stage_complete.get("release_validation", {}).get("failure_reason"):
+        completion.update(
+            primary_failure_phase="final_publication",
+            primary_failure_code=release_failure,
+            primary_failure_message="Published inputs failed isolated GROMACS preprocessing.",
+        )
     completion = _finalize_runtime_resource_audit(
         package_dir, runtime_resources, completion
     )
@@ -9450,24 +9474,43 @@ def run_candidate_set_selection(
             ),
         )
     target_dir = system_dir / "make_membrane_crosslinked"
+    publication_error = None
     if selected:
         source_dir = (
             Path(str(selected["package_dir"]))
             / "make_membrane_crosslinked"
         )
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for source in source_dir.glob("*"):
-            if source.is_file():
-                shutil.copy2(source, target_dir / source.name)
-        shutil.copy2(
-            system_dir / "candidate_set_hard_gate_scores.csv",
-            target_dir / "candidate_set_hard_gate_scores.csv",
-        )
+        try:
+            materialize_topology_bundle(
+                source_dir / "topol.top", target_dir / "topol.top",
+                audit_path=target_dir / "candidate_set_topology_publication_audit.json",
+                stage="candidate_set_topology_publication",
+            )
+            structure_name = "selected_dry_crosslinked_membrane.gro"
+            shutil.copy2(source_dir / structure_name, target_dir / structure_name)
+            manifest = source_dir / "release_manifest.json"
+            if manifest.is_file():
+                record = read_json(manifest)
+                if (source_dir / RELEASE_MDP).is_file():
+                    shutil.copy2(source_dir / RELEASE_MDP, target_dir / RELEASE_MDP)
+                if not verify_release_copy(target_dir, record):
+                    raise ValueError("candidate_release_manifest_mismatch")
+                shutil.copy2(manifest, target_dir / manifest.name)
+            for name in ("candidate_scores.tsv", "candidate_hard_gate_scores.csv",
+                         "candidate_pareto_selection.json", "dry_stage_complete.json"):
+                if (source_dir / name).is_file():
+                    shutil.copy2(source_dir / name, target_dir / name)
+            shutil.copy2(
+                system_dir / "candidate_set_hard_gate_scores.csv",
+                target_dir / "candidate_set_hard_gate_scores.csv",
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            publication_error = str(exc)
     audit = {
         "created_at": utc_timestamp(),
         "phase": "dry2d_system_candidate_set_selection",
         "system": system,
-        "accepted": bool(selected),
+        "accepted": bool(selected) and publication_error is None,
         "candidate_count": len(candidate_results),
         "min_successful_candidates": min_successful_candidates,
         "hard_gate_pass_count": len(accepted),
@@ -9475,7 +9518,7 @@ def run_candidate_set_selection(
         "selected_package_dir": selected.get("package_dir") if selected else None,
         "target_dir": str(target_dir),
         "scores_csv": str(system_dir / "candidate_set_hard_gate_scores.csv"),
-        "reason_not_accepted": None
+        "reason_not_accepted": publication_error
         if selected
         else (
             f"Only {len(accepted)} candidates passed all per-candidate gates; "
@@ -9495,6 +9538,13 @@ def run_candidate_set_selection(
             None,
         ),
     }
+    if publication_error is not None:
+        audit["primary_candidate_failure"] = {
+            "candidate_index": selected["candidate_index"],
+            "primary_failure_phase": "final_publication",
+            "primary_failure_code": "candidate_set_publication_failed",
+            "primary_failure_message": publication_error,
+        }
     write_json(system_dir / "candidate_set_pareto_selection.json", audit)
     write_json(system_dir / "dry_stage_complete.json", audit)
     return audit

@@ -1161,7 +1161,10 @@ def _select_links_with_pinned_v5(
                 }
             )
             last_error = exc
-            if exc.reason not in {"infeasible", "hard_gate_rejected"}:
+            if exc.reason not in {
+                "infeasible", "hard_gate_rejected", "candidate_window_empty",
+                "endpoint_wall_rejected",
+            }:
                 break
             continue
         attempts.append(

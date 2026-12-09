@@ -734,6 +734,32 @@ an otherwise identical completed LAMMPS cleanup, so an old run directory can
 resume at the final GROMACS EM boundary.
 
 Rerun the same complete `dry2d-build` command to resume an interrupted build.
+
+### Build status and release verification
+
+`crosspargen status RUN_DIR` is a read-only JSON view of the last recorded
+stage, last passed gate, failure reason, and whether the build holds the run
+directory lock. It also reads existing completion audits from older builds.
+For an older incomplete run or a copy detached from the running workspace, a
+stage audit by itself does not prove that a job is alive. Query the directory
+where CrossParGen is actually running, or use the scheduler to check liveness.
+
+Selector failures distinguish an empty distance-window candidate graph
+(`candidate_window_empty`), an infeasible solved model (`infeasible`), an
+exhausted solver time limit (`solver_timeout`), and a proposed network rejected
+by hard gates (`hard_gate_rejected`). A failed restricted search may report
+`no_solution` without proving the full network impossible.
+
+New crosslinked dry2d and bulk3d releases run an isolated `grompp` before
+publication passes. `release_manifest.json` identifies the coordinates, all
+topology dependencies, and `release_validation.mdp` by relative path and
+SHA256. Verification uses the final energy-minimization MDP and does not run
+dynamics. To independently check a
+copied or older release using the matching MDP:
+
+```bash
+crosspargen validate-membrane-release --gro selected.gro --top topol.top --mdp release_validation.mdp
+```
 Before mutating scientific outputs or launching MD, CrossParGen writes
 `resume_plan.json` and validates the target fingerprint, stage dependency
 graph, artifacts, byte hashes, semantic MDP/topology hashes, QC results, and
