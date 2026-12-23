@@ -84,10 +84,37 @@ _BOSS_TORSION_RECORD = re.compile(
     r"^\s*(\d+)\s+([-+0-9.]+)\s+([-+0-9.]+)\s+([-+0-9.]+)\s+"
     r"([-+0-9.]+)\s+(.{11})(?:\s+(.*))?$"
 )
+_BOSS_REFERENCE_CARBONYLS = (
+    (
+        "alkyl_carboxamide", 235, "c=o in amide",
+        Chem.MolFromSmarts(
+            "[C;X3;+0](=[O;X1;+0])(-[C;X4;+0])-"
+            "[N;X3;+0;!$([N](-[C]=[O,S])-[C]=[O,S]);!$([N]~[!#1;!#6])]"
+        ),
+    ),
+    ("urea", 247, "urea", Chem.MolFromSmarts("[C;X3;+0](=[O;X1;+0])(-[N;X3;H2;+0])-[N;X3;H2;+0]")),
+    (
+        "acyclic_dialkyl_ketone", 280, "ketone",
+        Chem.MolFromSmarts("[C;X3;+0;!R](=[O;X1;+0])(-[C;X4;+0])-[C;X4;+0]"),
+    ),
+)
+_BOSS_GENERATED_QM_OUTPUT = re.compile(
+    r"\bQM/MM Calculation\b|Final Non-Bonded Parameters for QM\b|\bQM Model\s*=",
+    re.IGNORECASE,
+)
 
 
 class BossBackendError(RuntimeError):
     """Raised when BOSS cannot produce a strictly accepted parameter set."""
+
+
+def _require_mm_template(text: str) -> None:
+    lines = text.splitlines()
+    settings = [lines[i + 1] for i, line in enumerate(lines[:-1])
+                if "qm method, charge calc & scale, solute charges:" in line.lower()]
+    # BOSS reads QMNAME and CMNAME from the first eight fixed-width columns.
+    if len(settings) != 1 or len(settings[0].split()) != 4 or settings[0][:8].strip():
+        raise BossBackendError("Direct BOSS requires a classical MM parameter template with blank QMNAME/CMNAME")
 
 
 @dataclass(frozen=True)
@@ -580,6 +607,47 @@ def _phthalimide_opls_records(path: Path) -> dict[int, dict[str, Any]]:
     return records
 
 
+def _carbonyl_opls_records(path: Path, descriptions: dict[int, str]) -> dict[int, dict[str, Any]]:
+    if not descriptions:
+        return {}
+    if not path.is_file():
+        raise BossBackendError("carbonyl_typing_conflict: BOSS oplsaa.par is missing")
+    source_hash = _sha256(path)
+    records = {}
+    for line_number, line in enumerate(path.read_text(encoding="ascii", errors="replace").splitlines(), 1):
+        if "The following are the Fourier coefficients" in line:
+            break
+        fields = line.split()
+        if not fields or not fields[0].isdigit():
+            continue
+        type_id = int(fields[0])
+        if type_id not in descriptions:
+            continue
+        try:
+            valid = (
+                type_id not in records and len(fields) >= 7
+                and int(fields[1]) == 6 and fields[2] == "C"
+                and descriptions[type_id] in line.lower()
+                and (float(fields[4]), float(fields[5])) == (3.75, 0.105)
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise BossBackendError(f"carbonyl_typing_conflict: unexpected OPLS type {type_id} on line {line_number}")
+        records[type_id] = {
+            "boss_opls_type": type_id,
+            "class": fields[2],
+            "sigma_angstrom": float(fields[4]),
+            "epsilon_kcal_mol": float(fields[5]),
+            "source_file": str(path.resolve()),
+            "source_file_sha256": source_hash,
+            "source_line": line_number,
+        }
+    if set(records) != set(descriptions):
+        raise BossBackendError(f"carbonyl_typing_conflict: missing BOSS types {sorted(set(descriptions) - set(records))}")
+    return records
+
+
 def resolve_typeqlj_nonbonded(
     molecule: Chem.Mol,
     boss_to_source: dict[int, int],
@@ -598,6 +666,16 @@ def resolve_typeqlj_nonbonded(
 
     targets, motif_count = _phthalimide_typing_targets(molecule)
     opls_records = _phthalimide_opls_records(oplsaa_par_path) if targets else {}
+    carbonyl_targets: dict[int, tuple[str, int]] = {}
+    carbonyl_descriptions = {}
+    for role, type_id, description, motif in _BOSS_REFERENCE_CARBONYLS:
+        for center, *_ in molecule.GetSubstructMatches(motif):
+            match = (role, type_id)
+            if center in targets or carbonyl_targets.get(center, match) != match:
+                raise BossBackendError(f"carbonyl_typing_conflict: competing assignments for atom {center}")
+            carbonyl_targets[center] = match
+            carbonyl_descriptions[type_id] = description
+    carbonyl_records = _carbonyl_opls_records(oplsaa_par_path, carbonyl_descriptions)
     generic_rows = {
         "imide_n": ("NX", 3.25, 0.17),
         "imide_carbonyl_c": ("C", 3.55, 0.07),
@@ -607,6 +685,7 @@ def resolve_typeqlj_nonbonded(
     repairs: list[dict[str, Any]] = []
     typing_corrections: list[dict[str, Any]] = []
     silicon_oxygen_lj: list[dict[str, Any]] = []
+    carbonyl_lj: list[dict[str, Any]] = []
     for boss_index, row in enumerate(rows):
         source_index = boss_to_source[boss_index]
         typed_row = dict(row)
@@ -653,6 +732,27 @@ def resolve_typeqlj_nonbonded(
                         "parameter_source": record,
                     }
                 )
+        if source_index in carbonyl_targets:
+            role, type_id = carbonyl_targets[source_index]
+            record = carbonyl_records[type_id]
+            before = (row["class"], row["sigma_angstrom"], row["epsilon_kcal_mol"])
+            expected = (record["class"], record["sigma_angstrom"], record["epsilon_kcal_mol"])
+            if before not in {expected, ("C", 3.55, 0.07)}:
+                raise BossBackendError(
+                    f"carbonyl_typing_conflict: unexpected typeQLJ row for source atom {source_index}: {before}"
+                )
+            # Keep the no-QM charge placeholder; the stock numeric ID is provenance,
+            # not a request for BOSS to load the stock charge into the local ZMAT.
+            typed_row.update(zip(("class", "sigma_angstrom", "epsilon_kcal_mol"), expected))
+            carbonyl_lj.append({
+                "source_atom_index": source_index,
+                "boss_output_id": row["boss_output_id"],
+                "role": role,
+                "before": before,
+                "after": expected,
+                "corrected": before != expected,
+                "parameter_source": record,
+            })
         sigma, epsilon, repair = _resolve_boss_zero_lj(
             molecule.GetAtomWithIdx(source_index),
             str(typed_row["class"]),
@@ -710,7 +810,7 @@ def resolve_typeqlj_nonbonded(
         encoding="ascii",
     )
     audit = {
-        "policy": "boss_typeqlj_pre_zmat_contextual_resolution_v2",
+        "policy": "boss_typeqlj_pre_zmat_contextual_resolution_v3",
         "matched_phthalimide_motif_count": motif_count,
         "typing_corrections": typing_corrections,
         "typing_policy": "boss_phthalimide_verified_oplsaa_v1",
@@ -723,6 +823,7 @@ def resolve_typeqlj_nonbonded(
         "atom_count": len(rows),
         "repairs": repairs,
         "silicon_oxygen_lj": silicon_oxygen_lj,
+        "carbonyl_lj": carbonyl_lj,
         "accepted": True,
     }
     _write_json(audit_path, audit)
@@ -2243,6 +2344,10 @@ def parse_boss_parameters(
     if len(typed) != molecule.GetNumAtoms():
         raise BossBackendError("typeQLJ did not type every real atom")
     out_lines = out_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if any(_BOSS_GENERATED_QM_OUTPUT.search(line) for line in out_lines) or _BOSS_GENERATED_QM_OUTPUT.search(
+        sum_path.read_text(encoding="utf-8", errors="replace")
+    ):
+        raise BossBackendError("Direct BOSS cannot use QM/CM1A output as a classical LJ source")
     boss_nb: dict[int, tuple[str, float, float]] = {}
     for line in _section(out_lines, "OPLS Force Field Parameters", "Net Charge"):
         match = _BOSS_NONBONDED_ROW.match(line)
@@ -2657,6 +2762,7 @@ class BossBackend:
         )
         shutil.copy2(work_dir / "ZMAT", work_dir / "optzmat")
         parameter_text = self.toolchain.oplmpar.read_text(encoding="ascii", errors="replace")
+        _require_mm_template(parameter_text)
         parameter_text, replacements = re.subn(
             r"^(\s*0\.0000\s+0\.0000)\s+100\.0000\s*$",
             rf"\1  {self.cutoff:.4f}",
@@ -2809,6 +2915,27 @@ class BossBackend:
         type_by_name = {row["type"]: row for row in parsed["atomtypes"]}
         atom_by_index = {row["index"]: row for row in parsed["atoms"]}
         authorized_par_hash = _sha256(self.toolchain.oplsaa_par)
+        carbonyl_lj = []
+        for original in typeqlj_resolution_audit["carbonyl_lj"]:
+            atom = atom_by_index[original["source_atom_index"]]
+            atomtype = type_by_name[atom["type"]]
+            boss_class, sigma, epsilon = original["after"]
+            if (atomtype["class"], atomtype["sigma_nm"], atomtype["epsilon_kj_mol"]) != (
+                boss_class, sigma / 10.0, epsilon * 4.184,
+            ):
+                raise BossBackendError("carbonyl LJ changed between classical BOSS output and final atomtype")
+            parent_type = original["parameter_source"]["boss_opls_type"]
+            atomtype["parameter_source"] = f"BOSS 5.1 oplsaa.par type {parent_type}; confirmed by classical BOSS"
+            carbonyl_lj.append({
+                **original,
+                "boss_custom_type": local_by_output[original["boss_output_id"]],
+                "gromacs_atomtype": atom["type"],
+                "gromacs_sigma_nm": atomtype["sigma_nm"],
+                "gromacs_epsilon_kj_mol": atomtype["epsilon_kj_mol"],
+                "charge_source": atom["charge_source"],
+                "authorized_boss_oplsaa_par_sha256": authorized_par_hash,
+            })
+        parsed["carbonyl_lj_provenance"] = carbonyl_lj
         silicon_oxygen_lj = []
         for original in typeqlj_resolution_audit["silicon_oxygen_lj"]:
             row = dict(original)
@@ -2895,6 +3022,7 @@ class BossBackend:
             "parameter_coverage": parsed["coverage"],
             "nonbonded_repairs": parsed["nonbonded_repairs"],
             "silicon_oxygen_lj_provenance": silicon_oxygen_lj,
+            "carbonyl_lj_provenance": carbonyl_lj,
             "siloxane_forcefield_audit": parsed["siloxane_forcefield_audit"],
             "charge_gate": parsed["charge_gate"],
             "production_ready": parsed["production_ready"],
