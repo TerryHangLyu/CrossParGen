@@ -34,6 +34,24 @@ matches the input: the BOSS 5.1 AM1/CM1A `sum` can write a different LJ
 table in its final Z-matrix. Historical chemistry packages are not
 rewritten by this change.
 
+## Protection against later LJ replacement
+
+The native `boss-direct` workflow checks **every real atom**, not just
+the carbonyls listed here. It compares the resolved typeQLJ assignments
+with the custom type IDs and LJ values in the actual input (`optzmat`)
+and final Z-matrix (`sum`), and with the class/LJ values reported for
+each atom in the classical `out` table. The comparison uses the native
+units and the precision written into the resolved assignments. Partial
+or ambiguous tables, QM/CM1A output, or any change in an assignment stop
+parameter export with `boss_classical_lj_roundtrip_audit.json`. The
+manifest records the pass and the three file hashes. Zero LJ on a
+permitted hydrogen and the independent RESP charges are not changed.
+
+An unchanged assignment is not evidence that the original atom type was
+chemically correct; that requires separate reference data for the local
+environment. This check does not certify parameters from the separate
+LigParGen backend or legacy packages.
+
 This is not a general carbonyl rule. It does not change ester, carbamate,
 aldehyde, substituted urea, or imide typing; any existing imide-specific
 policy remains separate. It does not validate torsions, the LigParGen
@@ -46,5 +64,5 @@ Unit tests use synthetic records. For an optional native integration test:
 ```bash
 export BOSSdir=/path/to/authorized/boss
 CROSSPARGEN_RUN_BOSS_CARBONYL_INTEGRATION=1 \
-  python -m pytest -q tests/test_boss_carbonyl_lj.py
+  python -m pytest -q tests/test_boss_carbonyl_lj.py tests/test_boss_lj_roundtrip.py
 ```

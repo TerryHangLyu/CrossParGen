@@ -404,9 +404,12 @@ def parse_boss_zmat(path: Path) -> dict[str, Any]:
         if not match:
             break
         index = int(match.group(1))
+        if index in atoms:
+            raise BossBackendError(f"Duplicate BOSS Z-matrix atom {index} in {path.name}")
         atoms[index] = {
             "symbol": match.group(2),
             "atomic_number_or_type": int(match.group(3)),
+            "second_type": int(match.group(4)),
             "parent": int(match.group(5)),
             "angle_parent": int(match.group(7)),
             "dihedral_parent": int(match.group(9)),
@@ -2317,6 +2320,113 @@ def _audit_siloxane_terms(
     }
 
 
+def _read_classical_boss_lj(
+    lines: Sequence[str], real_ids: Iterable[int]
+) -> dict[int, tuple[str, float, float]]:
+    heading = "OPLS Force Field Parameters"
+    if sum(heading in line for line in lines) > 1:
+        raise BossBackendError("BOSS out contains multiple OPLS LJ tables")
+    real = set(real_ids)
+    rows = {}
+    for line in _section(lines, heading, "Net Charge"):
+        match = _BOSS_NONBONDED_ROW.match(line)
+        if match and (atom_id := int(match.group(2))) in real:
+            if atom_id in rows:
+                raise BossBackendError(f"Duplicate BOSS out LJ row for Z-matrix atom {atom_id}")
+            rows[atom_id] = (match.group(1) or "", float(match.group(4)), float(match.group(5)))
+    if rows.keys() != real:
+        raise BossBackendError(f"BOSS output lacks nonbonded rows for Z-matrix atoms {sorted(real - rows.keys())}")
+    return rows
+
+
+def _read_typed_zmat_lj(
+    path: Path, expected_ids: set[int],
+) -> tuple[dict[int, tuple[int, int]], dict[int, tuple[int, str, float, float]]]:
+    zmat = parse_boss_zmat(path)
+    if set(zmat["real_atom_ids"]) != expected_ids:
+        raise BossBackendError(f"{path.name} real-atom IDs do not match typed input")
+    header = "Final Non-Bonded Parameters for CrossParGen RESP-ready atoms:"
+    headings = [i for i, line in enumerate(zmat["lines"]) if line.strip() == header]
+    if len(headings) != 1:
+        raise BossBackendError(f"{path.name} lacks a unique CrossParGen custom LJ table")
+    custom = {}
+    for line in zmat["lines"][headings[0] + 1:]:
+        fields = line.split()
+        if not fields:
+            continue
+        try:
+            type_id, element = (int(value) for value in fields[:2])
+            _, sigma, epsilon = (float(value) for value in fields[3:])
+        except ValueError as exc:
+            raise BossBackendError(f"Malformed custom LJ row in {path.name}: {line.strip()}") from exc
+        if type_id in custom:
+            raise BossBackendError(f"Duplicate custom LJ type {type_id} in {path.name}")
+        custom[type_id] = (element, fields[2], sigma, epsilon)
+    types = {
+        atom_id: (zmat["atoms"][atom_id]["atomic_number_or_type"], zmat["atoms"][atom_id]["second_type"])
+        for atom_id in expected_ids
+    }
+    return types, custom
+
+
+def _audit_classical_lj_roundtrip(
+    typed_atoms: Sequence[dict[str, Any]], boss_to_source: dict[int, int],
+    input_path: Path, out_path: Path, sum_path: Path, audit_path: Path,
+) -> dict[str, Any]:
+    expected = {row["boss_zmat_id"]: row for row in typed_atoms}
+    failures: list[dict[str, Any]] = []
+
+    def compare(stage: str, atom_id: int, planned: Any, observed: Any) -> None:
+        if planned != observed:
+            failures.append({
+                "stage": stage,
+                "boss_zmat_id": atom_id,
+                "source_atom_index": boss_to_source[expected[atom_id]["boss_output_id"] - 1],
+                "expected": planned,
+                "observed": observed,
+            })
+
+    for path in (input_path, sum_path):
+        try:
+            if _BOSS_GENERATED_QM_OUTPUT.search(path.read_text(encoding="utf-8", errors="replace")):
+                raise BossBackendError("QM/CM1A output cannot provide classical LJ")
+            types, custom = _read_typed_zmat_lj(path, set(expected))
+            for atom_id, row in expected.items():
+                local_type = row["boss_local_type"]
+                compare(f"{path.name}:atom_types", atom_id, (local_type, local_type), types[atom_id])
+                compare(f"{path.name}:LJ", atom_id, (
+                    row["atomic_number"], row["class"], row["sigma_angstrom"], row["epsilon_kcal_mol"],
+                ), custom.get(local_type))
+        except BossBackendError as exc:
+            failures.append({"stage": path.name, "error": str(exc)})
+
+    try:
+        out_lines = out_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if any(_BOSS_GENERATED_QM_OUTPUT.search(line) for line in out_lines):
+            raise BossBackendError("QM/CM1A output cannot provide classical LJ")
+        used = _read_classical_boss_lj(out_lines, expected)
+        for atom_id, row in expected.items():
+            compare("out:LJ", atom_id, (row["class"], row["sigma_angstrom"], row["epsilon_kcal_mol"]), used[atom_id])
+    except BossBackendError as exc:
+        failures.append({"stage": out_path.name, "error": str(exc)})
+
+    audit = {
+        "policy": "boss_classical_lj_roundtrip_v1",
+        "atom_count": len(expected),
+        "units": {"sigma": "angstrom", "epsilon": "kcal/mol"},
+        "file_sha256": {path.name: _sha256(path) for path in (input_path, out_path, sum_path)},
+        "accepted": not failures,
+        "failures": failures,
+    }
+    _write_json(audit_path, audit)
+    if failures:
+        first = failures[0]
+        raise BossBackendError(
+            f"BOSS classical LJ round-trip failed ({first['stage']}): {first}; see {audit_path}"
+        )
+    return audit
+
+
 def parse_boss_parameters(
     molecule: Chem.Mol,
     *,
@@ -2348,17 +2458,9 @@ def parse_boss_parameters(
         sum_path.read_text(encoding="utf-8", errors="replace")
     ):
         raise BossBackendError("Direct BOSS cannot use QM/CM1A output as a classical LJ source")
-    boss_nb: dict[int, tuple[str, float, float]] = {}
-    for line in _section(out_lines, "OPLS Force Field Parameters", "Net Charge"):
-        match = _BOSS_NONBONDED_ROW.match(line)
-        if match and int(match.group(2)) in zmat_to_boss:
-            boss_nb[zmat_to_boss[int(match.group(2))]] = (
-                match.group(1) or "",
-                float(match.group(4)),
-                float(match.group(5)),
-            )
-    if set(boss_nb) != set(range(molecule.GetNumAtoms())):
-        raise BossBackendError("BOSS output lacks nonbonded rows for one or more atoms")
+    boss_nb = _read_classical_boss_lj(out_lines, real_ids)
+    if len(boss_nb) != molecule.GetNumAtoms():
+        raise BossBackendError("BOSS nonbonded row count does not match molecule atom count")
     if resp_charges is not None and len(resp_charges) != molecule.GetNumAtoms():
         raise BossBackendError("RESP charge count does not match molecule atom count")
     if resp_charges is not None and not resp_provenance:
@@ -2376,7 +2478,7 @@ def parse_boss_parameters(
     for boss_index, row in enumerate(typed):
         source = boss_to_source[boss_index]
         atom = molecule.GetAtomWithIdx(source)
-        boss_class, sigma, epsilon = boss_nb[boss_index]
+        boss_class, sigma, epsilon = boss_nb[real_ids[boss_index]]
         if boss_class != row["class"] or abs(sigma - row["sigma_angstrom"]) > 1e-6 or abs(epsilon - row["epsilon_kcal_mol"]) > 1e-6:
             raise BossBackendError("typeQLJ and BOSS disagree on class/LJ assignment")
         sigma, epsilon, repair = _resolve_boss_zero_lj(
@@ -2803,6 +2905,10 @@ class BossBackend:
         for required in ("out", "sum"):
             if not (work_dir / required).is_file():
                 raise BossBackendError(f"BOSS did not create required output {required}")
+        lj_roundtrip_audit = _audit_classical_lj_roundtrip(
+            typed_audit["atoms"], boss_to_source, work_dir / "optzmat", work_dir / "out",
+            work_dir / "sum", work_dir / "boss_classical_lj_roundtrip_audit.json",
+        )
         out_lines = (work_dir / "out").read_text(
             encoding="utf-8", errors="replace"
         ).splitlines()
@@ -3007,6 +3113,7 @@ class BossBackend:
             "input_atom_ordering": input_ordering_audit,
             "type_assignment": typed_audit,
             "typeqlj_resolution": typeqlj_resolution_audit,
+            "classical_lj_roundtrip": lj_roundtrip_audit,
             "atom_mapping": mapping_audit,
             "improper_topology": improper_topology_audit,
             "potential_problem_gate": potential_problem_audit,
